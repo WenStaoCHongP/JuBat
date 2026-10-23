@@ -123,6 +123,7 @@ function assemble_czm_system(
     damage_states=nothing,
     gp_damage_states=nothing,
     gp_trial_states=nothing,
+    gp_capture=nothing,
     geom_cache::Union{Nothing, Vector{CohesiveElementGeom}}=nothing,
     ws::Union{Nothing, CZMAssemblyWorkspace}=nothing,
     visc_beta::Float64=1.0,
@@ -139,6 +140,13 @@ function assemble_czm_system(
             throw(DimensionMismatch("GP trial history size mismatch"))
     elseif gp_trial_states !== nothing
         throw(ArgumentError("GP trial history requires GP committed history"))
+    end
+    if gp_capture !== nothing
+        gp_damage_states === nothing && throw(ArgumentError("GP output requires real GP history"))
+        all(a -> size(a) == size(gp_damage_states),
+            (gp_capture.separation_n, gp_capture.separation_t,
+             gp_capture.traction_n, gp_capture.traction_t)) ||
+            throw(DimensionMismatch("GP output and history sizes differ"))
     end
 
     # 使用或创建工作区
@@ -244,6 +252,12 @@ function assemble_czm_system(
                 δ_t = Λ * ws.δ_local[2]
 
                 T_n, T_t, _, new_state = bilinear_traction_state(δ_n, δ_t, damage_state, ip, czm_model; visc_beta=visc_beta)
+                if gp_capture !== nothing
+                    gp_capture.separation_n[i, g] = δ_n
+                    gp_capture.separation_t[i, g] = δ_t
+                    gp_capture.traction_n[i, g] = T_n
+                    gp_capture.traction_t[i, g] = T_t
+                end
                 if gp_trial_states !== nothing
                     gp_trial_states[i, g] = new_state
                 end

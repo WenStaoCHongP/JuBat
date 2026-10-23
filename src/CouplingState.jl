@@ -455,6 +455,8 @@ mutable struct CZMSnapshot
     phase::String                       # phase name
     displacement::Vector{Float64}       # ndof-length, normalized
     damage::Vector{Float64}             # n_coh-length, [0,1]
+    damage_visc::Vector{Float64}         # real accepted viscous damage
+    fractured::BitVector               # all actual GP flags, never a D threshold
     separation_n::Vector{Float64}       # n_coh-length, normalized
     separation_t::Vector{Float64}       # n_coh-length, normalized
     traction_n::Vector{Float64}         # n_coh-length, normalized
@@ -463,4 +465,14 @@ mutable struct CZMSnapshot
     iterations::Int
     residual_norm::Float64
     method::String                      # "basic", "load_substep", or "arc_length"
+    mechanical_dt_s::Float64            # actual accumulated mechanical interval [s]
+    czm_model::String                   # model used by this accepted step
+    gp_damage_states::Matrix{DamageState} # copied accepted history, indexed (COH element, GP)
+    gp_points::Vector{Float64}          # actual NCweight point order
+    gp_separation_n::Matrix{Float64}    # current separations, not history peaks
+    gp_separation_t::Matrix{Float64}
+    gp_traction_n::Matrix{Float64}      # fixed accepted history, visc_beta=0
+    gp_traction_t::Matrix{Float64}
+    plasticity::Bool
+    bulk_kappa::Union{Nothing,Matrix{Float64}} # separate (bulk element, bulk GP); absent with J2 off
 end

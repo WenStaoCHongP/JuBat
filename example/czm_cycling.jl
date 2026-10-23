@@ -289,42 +289,7 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     end
     println("\n  cycle_summary.csv / phase_summary.csv 已导出")
 
-    snapshot_rows = cycling_csv_snapshots(result)
-
-    # --- 逐元素全历史导出（选定循环）：element_map + damage/sep_n/sep_t 宽表 ---
-    if !isempty(result.czm_snapshots)
-        n_coh = length(result.czm_snapshots[1].damage)
-        open(joinpath(outdir, "element_map.csv"), "w") do io
-            println(io, "elem_id,interface,x_m,y_m")
-            for (j, elem) in enumerate(case.mesh["czm"].cohesive_elements)
-                ns = vcat(elem.nodes_bottom, elem.nodes_top)
-                x = sum(case.mesh["czm"].node[ns, 1]) / length(ns) * case.param.scale.L
-                y = sum(case.mesh["czm"].node[ns, 2]) / length(ns) * case.param.scale.L
-                println(io, "$j,$(string(elem.interface_type)),$x,$y")
-            end
-        end
-        δ_czm = case.param.scale.δ_czm
-        σ_czm = case.param.scale.σ_czm
-        snap_cycles_present = sort(unique([s.cycle for s in result.czm_snapshots]))
-        header = "t_s," * join(("e$j" for j in 1:n_coh), ",")
-        for cyc in snap_cycles_present
-            snaps = filter(row -> row.snapshot.cycle == cyc, snapshot_rows)
-            for (fname, getcol) in (
-                    ("damage_history_cyc$cyc.csv", s -> s.damage),
-                    ("sep_n_history_cyc$cyc.csv", s -> s.separation_n .* δ_czm),
-                    ("sep_t_history_cyc$cyc.csv", s -> s.separation_t .* δ_czm),
-                    ("traction_n_history_cyc$cyc.csv", s -> s.traction_n .* σ_czm),
-                    ("traction_t_history_cyc$cyc.csv", s -> s.traction_t .* σ_czm))
-                open(joinpath(outdir, fname), "w") do io
-                    println(io, header)
-                    for row in snaps
-                        println(io, string(row.time_s) * "," * join(getcol(row.snapshot), ","))
-                    end
-                end
-            end
-            @printf("  全历史已导出: 循环 %d（%d 步 × %d 单元）\n", cyc, length(snaps), n_coh)
-        end
-    end
+    snapshot_rows = write_czm_snapshot_csv(result,case,outdir;cohesive_long=export_field)
 
     # --- 场数据长表导出（JUBAT_EXPORT_FIELD_DATA=1，需 save_detailed 求解） ---
     if export_field && !isempty(result.cycle_results)
@@ -377,19 +342,6 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
                     t = tvec[k]
                     for e in 1:size(raw, 1)
                         println(f, "$(cr.cycle_idx),$pname,$t,$e,$(raw[e, k])")
-                    end
-                end
-            end
-        end
-
-        # cohesive_damage.csv（plot_czm 损伤云图契约：长表，含界面牵引 Pa）
-        if !isempty(result.czm_snapshots)
-            open(joinpath(outdir, "cohesive_damage.csv"), "w") do f
-                println(f, "cycle,phase,time_s,coh_id,D,sep_n_m,sep_t_m,traction_n_Pa,traction_t_Pa")
-                for row in snapshot_rows
-                    s = row.snapshot
-                    for j in 1:length(s.damage)
-                        println(f, "$(s.cycle),$(row.phase),$(row.time_s),$j,$(s.damage[j]),$(s.separation_n[j]*δ_czm),$(s.separation_t[j]*δ_czm),$(s.traction_n[j]*σ_czm),$(s.traction_t[j]*σ_czm)")
                     end
                 end
             end

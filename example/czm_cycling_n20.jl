@@ -388,37 +388,11 @@ function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
                 end
             end
         end
+        snapshot_rows = write_czm_snapshot_csv(result,case,casedir)
         if !isempty(result.czm_snapshots)
-            n_coh = length(result.czm_snapshots[1].damage)
-            open(joinpath(casedir, "element_map.csv"), "w") do io
-                println(io, "elem_id,interface,x_m,y_m")
-                for (j, elem) in enumerate(case.mesh["czm"].cohesive_elements)
-                    ns = vcat(elem.nodes_bottom, elem.nodes_top)
-                    x = sum(case.mesh["czm"].node[ns, 1]) / length(ns) * case.param.scale.L
-                    y = sum(case.mesh["czm"].node[ns, 2]) / length(ns) * case.param.scale.L
-                    println(io, "$j,$(string(elem.interface_type)),$x,$y")
-                end
-            end
-            δ_czm = case.param.scale.δ_czm
-            σ_czm = case.param.scale.σ_czm
-            snapshot_rows = cycling_csv_snapshots(result)
             snaps = [row.snapshot for row in snapshot_rows]
             t_abs = [row.time_s for row in snapshot_rows]
             phase_of_snap(i) = snapshot_rows[i].phase
-            header = "t_s," * join(("e$j" for j in 1:n_coh), ",")
-            for (fname, getcol) in (
-                    ("damage_history_cyc1.csv", s -> s.damage),
-                    ("sep_n_history_cyc1.csv", s -> s.separation_n .* δ_czm),
-                    ("sep_t_history_cyc1.csv", s -> s.separation_t .* δ_czm),
-                    ("traction_n_history_cyc1.csv", s -> s.traction_n .* σ_czm),
-                    ("traction_t_history_cyc1.csv", s -> s.traction_t .* σ_czm))
-                open(joinpath(casedir, fname), "w") do io
-                    println(io, header)
-                    for (i, s) in enumerate(snaps)
-                        println(io, string(t_abs[i]) * "," * join(getcol(s), ","))
-                    end
-                end
-            end
         end
         # —— 云图数据导出（Python 后处理契约，仿 run_boundary_current_clouds.jl）：
         #    损伤最大时刻瞬态（损伤/温度/电流）+ 网格 + 极耳窗口节点 + 起始信息 manifest

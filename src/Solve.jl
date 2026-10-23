@@ -370,6 +370,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
                     try
                         czm_result = update_czm_damage!(case, candidate_mech, step_variables, T_nodes_czm_current;
                             dt_seconds=candidate_pending_dt * case.param.scale.t0, czm_workspace=variables["czm_workspace"])
+                        mechanical_dt_s=candidate_pending_dt * case.param.scale.t0
                         candidate_pending_dt=0.0
                         step_variables = czm_output_to_variables(czm_result, step_variables;
                             committed_states=candidate_mech.damage_states)
@@ -380,21 +381,11 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
                         step_variables["czm δ_mean_n"] = [mean(δ_max_n_vals)]
 
                         if czm_snapshots !== nothing
-                            prepared_snapshot = CZMSnapshot(
-                                (t_candidate-t0) * case.param.scale.t0,
-                                czm_cycle,
-                                czm_phase,
-                                copy(czm_result.displacement),
-                                copy(czm_result.damage),
-                                copy(czm_result.separation_n),
-                                copy(czm_result.separation_t),
-                                copy(czm_result.traction_n),
-                                copy(czm_result.traction_t),
-                                czm_result.converged,
-                                czm_result.iterations,
-                                czm_result.residual_norm,
-                                case.opt.czm.iter_method
-                            )
+                            prepared_snapshot = CZMSnapshot(czm_result,candidate_mech,case.mesh["czm"],case.param;
+                                time_s=(t_candidate-t0) * case.param.scale.t0,
+                                mechanical_dt_s=mechanical_dt_s,cycle=czm_cycle,phase=czm_phase,
+                                method=case.opt.czm.iter_method,czm_model=case.opt.czm.model,
+                                plasticity=case.opt.czm.j2_plasticity,czm_workspace=variables["czm_workspace"])
                         end
                     finally
                         timing_totals["czm"] += (time_ns() - t_czm_ns) * 1e-9

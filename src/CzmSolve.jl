@@ -1,6 +1,8 @@
 mutable struct CZMResult
     displacement::Vector{Float64}
     damage::Vector{Float64}
+    damage_visc::Vector{Float64}
+    fractured::BitVector
     traction_n::Vector{Float64}
     traction_t::Vector{Float64}
     separation_n::Vector{Float64}
@@ -10,7 +12,7 @@ mutable struct CZMResult
     residual_norm::Float64
     
     CZMResult(ndof::Int, n_coh::Int) = new(
-        zeros(ndof), zeros(n_coh), zeros(n_coh), zeros(n_coh),
+        zeros(ndof), zeros(n_coh), zeros(n_coh), falses(n_coh), zeros(n_coh), zeros(n_coh),
         zeros(n_coh), zeros(n_coh), false, 0, Inf)
 end
 
@@ -349,9 +351,13 @@ function zero_czm_bc_entries!(v::AbstractVector{Float64}, bc_dofs::AbstractVecto
 end
 
 function fill_czm_result!(result::CZMResult, u::Vector{Float64}, damage_states::AbstractVector{DamageState}, separations::Vector{Tuple{Float64, Float64}}, tractions::Vector{Tuple{Float64, Float64}})
-    result.displacement = u
+    length(result.damage) == length(damage_states) == length(separations) == length(tractions) ||
+        throw(DimensionMismatch("CZM result fields must have the same element count"))
+    result.displacement = copy(u)
     for i in eachindex(damage_states)
         result.damage[i] = damage_states[i].D
+        result.damage_visc[i] = damage_states[i].D_visc
+        result.fractured[i] = damage_states[i].fractured
         result.separation_n[i] = separations[i][1]
         result.separation_t[i] = separations[i][2]
         result.traction_n[i] = tractions[i][1]
@@ -1493,13 +1499,7 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
         result.displacement = u
     end
 
-    for i in 1:n_coh
-        result.damage[i] = damage_states[i].D
-        result.separation_n[i] = separations[i][1]
-        result.separation_t[i] = separations[i][2]
-        result.traction_n[i] = tractions[i][1]
-        result.traction_t[i] = tractions[i][2]
-    end
+    fill_czm_result!(result, u, damage_states, separations, tractions)
 
     if result.converged
         commit_czm_state!(ms,czm_mesh,u,damage_states,gp_start,dT_elem,Δsoc_n_elem,Δsoc_p_elem;
