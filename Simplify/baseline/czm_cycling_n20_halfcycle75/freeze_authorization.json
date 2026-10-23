@@ -1,0 +1,13 @@
+{
+  "approval_date": "2026-10-23",
+  "approval": "User explicitly approved separate task75 60s and discharge-rest baselines; preserve old references and differences; use saved results only",
+  "head": "ce6ae09255fd3fe03a2490c6c9094ae1db9541c8",
+  "branch": "codex/src-physics-modularization",
+  "workspace_diff": {
+    "path": "docs/validation/task75/candidate_final.diff",
+    "sha256": "608b42de360f355cbb82d88e0399a893220bf24b76cef1033fa2e165512e446c"
+  },
+  "physical_reruns": 0,
+  "old_references_preserved": true,
+  "source_export_mode": "External runs were metadata-only; source snapshots and diff remain inside this workspace"
+}

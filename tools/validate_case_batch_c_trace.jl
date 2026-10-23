@@ -9,13 +9,14 @@ function mech_numbers(ms)
     return (;u=copy(ms.u_prev), damage=map(s->Tuple(getfield(s,f) for f in fieldnames(typeof(s))),ms.damage_states),
         gp=ms.gp_damage_states === nothing ? nothing : map(s->Tuple(getfield(s,f) for f in fieldnames(typeof(s))),ms.gp_damage_states),
         plastic=ms.plastic_states === nothing ? nothing : map(s->(;eps_p=s.eps_p,kappa=s.kappa,sigma=s.sigma),ms.plastic_states),
-        prestress=deepcopy(ms.winding_prestress),node_ref=deepcopy(ms.node_ref),initialized=ms.mechanics_initialized)
+        prestress=deepcopy(ms.winding_prestress),node_ref=deepcopy(ms.node_ref),initialized=ms.mechanics_initialized,
+        last_eigenstrain=deepcopy(ms.last_eigenstrain))
 end
 function numerical_result(result)
     Dict(k=>deepcopy(v) for (k,v) in result if !startswith(k,"timing ") && k!="final_state")
 end
-function fixture_c(kind)
-    p=JuBat.ChooseCell("Jellyroll")
+function fixture_c(kind; param=JuBat.ChooseCell("Jellyroll"))
+    p=param
     opt=JuBat.Option(model="SPMe",Nn=3,Ns=2,Np=3,Nrn=4,Nrp=4,
         thermalmodel="distributed2D",thermal_enabled=true,per_element_spme=true)
     opt.mechanicalmodel="none";opt.Current=t->0.5;opt.time=[0.0,0.03];opt.dt=[0.01,0.01];opt.dtType="constant"

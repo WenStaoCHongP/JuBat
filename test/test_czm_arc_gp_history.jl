@@ -36,7 +36,8 @@ history73_keys(ms) = (copy(ms.u_prev),
     [Tuple(getfield(s,f) for f in fieldnames(JuBat.DamageState)) for s in ms.damage_states],
     ms.gp_damage_states === nothing ? nothing :
         [Tuple(getfield(s,f) for f in fieldnames(JuBat.DamageState)) for s in ms.gp_damage_states],
-    deepcopy(ms.plastic_states),deepcopy(ms.winding_prestress),deepcopy(ms.node_ref),ms.mechanics_initialized)
+    deepcopy(ms.plastic_states),deepcopy(ms.winding_prestress),deepcopy(ms.node_ref),ms.mechanics_initialized,
+    deepcopy(ms.last_eigenstrain))
 
 function history73_displacement(param,mesh,selected,factors)
     elem=mesh.cohesive_elements[selected]
@@ -181,13 +182,15 @@ end
 @testset "73 cycle API preserves real weighted GP history" begin
     p,m,bc,e=history73_fixture(order=3)
     ms=JuBat.MechState(m)
-    ms.gp_damage_states=JuBat.gp_history_for_step(ms,m)
+    z=zeros(size(m.bulk_element,1))
+    initial=JuBat.solve_czm_step(m,ms,p,zeros(length(ms.u_prev)),JuBat.CzmOptions(iter_method="gp_basic");
+        czm_workspace=JuBat.CZMWorkspace(m,p),dT_elem=z,Δsoc_n_elem=z,Δsoc_p_elem=z,boundary=bc)
+    @test initial.converged
     for g in 1:3
         s=ms.gp_damage_states[1,g]
         s.D=0.1g;s.D_visc=0.05g;s.accumulated_damage=0.1g
     end
     ms.damage_states=JuBat.aggregate_gp_damage_states(ms.gp_damage_states,JuBat.NCweight(3)[1])
-    ms.mechanics_initialized=true
     before=history73_keys(ms);old_gp=ms.gp_damage_states;old_elements=ms.damage_states
     @test JuBat.accumulate_cycle_damage!(ms,0.0) === ms
     @test history73_keys(ms)==before
@@ -221,8 +224,10 @@ end
 @testset "73 auxiliary invalid input and saturation publish atomically" begin
     p,m,bc,_=history73_fixture(order=3)
     seed=JuBat.MechState(m)
-    seed.gp_damage_states=JuBat.gp_history_for_step(seed,m)
-    seed.mechanics_initialized=true
+    z=zeros(size(m.bulk_element,1))
+    initial=JuBat.solve_czm_step(m,seed,p,zeros(length(seed.u_prev)),JuBat.CzmOptions(iter_method="gp_basic");
+        czm_workspace=JuBat.CZMWorkspace(m,p),dT_elem=z,Δsoc_n_elem=z,Δsoc_p_elem=z,boundary=bc)
+    @test initial.converged
     for increment in (-0.1,NaN,Inf)
         ms=deepcopy(seed);before=history73_keys(ms)
         @test_throws ArgumentError JuBat.accumulate_cycle_damage!(ms,increment)

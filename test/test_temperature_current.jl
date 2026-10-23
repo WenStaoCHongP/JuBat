@@ -21,8 +21,11 @@ if !("--dt-scope-only" in ARGS)
         @test c.opt.Current===wave
         sr=r.solve_result;times=sr["time [s]"];current=sr["cell current [A]"]
         @test sr["thermal2D temperature at nodes [K]"][:,1]==before[idx]*c.param.scale.T_ref
-        @test all(isapprox.(current,sgn.*wave.(times);rtol=8eps(Float64),atol=0.0))
-        expected=sgn==0 ? 0.0 : (0.5*times[end]+times[end]^2)/3600
+        # The real BE interval uses its start forcing; subsequent CN samples
+        # use the candidate endpoint. Both retain the actual physical clock.
+        eval_times=copy(times);eval_times[2]=times[1]
+        @test all(isapprox.(current,sgn.*wave.(eval_times);rtol=8eps(Float64),atol=0.0))
+        expected=sgn==0 ? 0.0 : (0.5*times[end]+times[end]^2-times[2]*times[3])/3600
         @test isapprox(r.capacity,expected;rtol=8eps(Float64),atol=0.0)
         @test c.param.cell.T0==T0 && a.y==before
         @test maximum(JuBat.get_thermal_dofs(r.final_state.y,c))>T0+0.01
@@ -92,7 +95,8 @@ end
             @test c.opt.time===original_time && c.opt.time==original_time_contents
             @test phase_dt==[0.005,0.005] && c.opt.Current===original_current
             times=vec(result.solve_result["time [s]"])
-            @test length(times)>=3 && all(isapprox.(diff(times),0.005;rtol=8eps(Float64),atol=0.0))
+            @test length(times)>=3 && all(0 .< diff(times) .<= 0.005+8eps(Float64))
+            @test isapprox(times[2],36e-6;rtol=8eps(Float64),atol=0.0)
             phase_result=result
             @test isapprox(phase_result.duration,0.02;rtol=8eps(Float64),atol=0.0)
             a=phase_result.final_state

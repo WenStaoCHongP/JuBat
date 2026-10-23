@@ -350,13 +350,19 @@ end
 返回归一化到 `scale.σ_czm` 的 NamedTuple；调用方负责决定历史记录时刻。
 """
 function compute_macro_stress(case, mech::MechState, variables, T_nodes)
+    load=require_mechanical_load_history(mech)
+    load===nothing && error("compute_macro_stress: no successful mechanical solution")
     if case.opt.czm.j2_plasticity
         mech.plastic_states === nothing && error(
             "compute_macro_stress: J2 state is unavailable before the first converged mechanical solve")
         return project_bulk_stress(case.mesh["czm"], mech.plastic_states)
     end
     czm_mesh = case.mesh["czm"]
-    ε0 = macro_eigenstrain(case, variables, T_nodes)
+    mt=czm_mesh.czm_submesh.material_type
+    ne=length(mt)
+    all(a->length(a)==ne,(load.dT,load.Δsn,load.Δsp)) || throw(DimensionMismatch("mechanical eigenstrain history shape"))
+    all(a->all(isfinite,a),(load.dT,load.Δsn,load.Δsp)) || throw(ArgumentError("non-finite mechanical eigenstrain history"))
+    ε0=[eigenstrain_of(case.param,mt[e],load.dT[e],load.Δsn[e],load.Δsp[e]) for e in eachindex(mt)]
     sigma_xx, sigma_yy, sigma_xy, sigma_vm = recover_bulk_stress(
         czm_mesh.node, czm_mesh.bulk_element, czm_mesh.czm_submesh.material_type,
         mech.u_prev, ε0, case.param)

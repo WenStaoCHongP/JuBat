@@ -1,0 +1,703 @@
+{
+  "reference": "Simplify\\baseline\\czm_cycling_n20_halfcycle\\metrics.toml",
+  "candidate": "output\\check_czm_n20_halfcycle\\20261023_task75_final\\metrics.toml",
+  "reference_metadata": {
+    "source_head": "57755d4681b3719ad36f5d3672f36c95e01f6b2f",
+    "run_directory": "D:\\OneDrive\\Desktop\\Jubat For Cursor\\JuBat\\output\\check_czm_n20_halfcycle\\20261022_190021_ca21e2",
+    "scope": "Single Case2 discharge/rest baseline; not full physical acceptance or 73/74 acceptance"
+  },
+  "candidate_metadata": {
+    "source_head": "ce6ae09255fd3fe03a2490c6c9094ae1db9541c8",
+    "run_directory": "D:\\OneDrive\\Desktop\\Jubat For Cursor\\JuBat\\output\\check_czm_n20_halfcycle\\20261023_task75_final",
+    "scope": "Task75 Case2 discharge/rest candidate; not a full cycle or complete physical acceptance"
+  },
+  "passed": 77,
+  "total": 114,
+  "refrozen": false,
+  "checks": [
+    {
+      "name": "/damage_count_threshold",
+      "reference": "D > 0.0 (strictly positive)",
+      "candidate": "D > 0.0 (strictly positive)",
+      "passed": true
+    },
+    {
+      "name": "/exit_code",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/first_recorded_nonzero_element_damage_snapshot/global_s",
+      "reference": "2011.0",
+      "candidate": "2011.000036",
+      "passed": false
+    },
+    {
+      "name": "/first_recorded_nonzero_element_damage_snapshot/max_element_D",
+      "reference": "0.0005901158647954551",
+      "candidate": "0.0005900849677003135",
+      "passed": false
+    },
+    {
+      "name": "/first_recorded_nonzero_element_damage_snapshot/meaning",
+      "reference": "first recorded nonzero-damage snapshot, not exact continuous initiation time",
+      "candidate": "first recorded nonzero-damage snapshot, not exact continuous initiation time",
+      "passed": true
+    },
+    {
+      "name": "/first_recorded_nonzero_element_damage_snapshot/phase",
+      "reference": "rest1",
+      "candidate": "rest1",
+      "passed": true
+    },
+    {
+      "name": "/first_recorded_nonzero_element_damage_snapshot/phase_local_s",
+      "reference": "210.99999999999991",
+      "candidate": "211.0000359999999",
+      "passed": false
+    },
+    {
+      "name": "/first_recorded_nonzero_element_damage_snapshot/snapshot_index",
+      "reference": 265,
+      "candidate": 267,
+      "passed": false
+    },
+    {
+      "name": "/initial/T_max_K",
+      "reference": "298.15",
+      "candidate": "298.15",
+      "passed": true
+    },
+    {
+      "name": "/initial/T_min_K",
+      "reference": "298.15",
+      "candidate": "298.15",
+      "passed": true
+    },
+    {
+      "name": "/initial/element_D_max",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/initial/element_Dv_max",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/initial/gp_history_present",
+      "reference": false,
+      "candidate": false,
+      "passed": true
+    },
+    {
+      "name": "/initial/mechanics_initialized",
+      "reference": false,
+      "candidate": false,
+      "passed": true
+    },
+    {
+      "name": "/initial/t_global_s",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_NE_NCC/element_D_max",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_NE_NCC/element_D_mean",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_NE_NCC/element_Dv_max",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_NE_NCC/gp_D_max",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_NE_NCC/gp_D_mean",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_NE_NCC/gp_Dv_max",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_NE_NCC/n_elements",
+      "reference": 840,
+      "candidate": 840,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_NE_NCC/n_elements_D_gt0",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_NE_NCC/n_elements_fractured",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_NE_NCC/n_gp",
+      "reference": 1680,
+      "candidate": 1680,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_NE_NCC/n_gp_D_gt0",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_NE_NCC/n_gp_fractured",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_PE_PCC/element_D_max",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_PE_PCC/element_D_mean",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_PE_PCC/element_Dv_max",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_PE_PCC/gp_D_max",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_PE_PCC/gp_D_mean",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_PE_PCC/gp_Dv_max",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_PE_PCC/n_elements",
+      "reference": 840,
+      "candidate": 840,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_PE_PCC/n_elements_D_gt0",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_PE_PCC/n_elements_fractured",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_PE_PCC/n_gp",
+      "reference": 1680,
+      "candidate": 1680,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_PE_PCC/n_gp_D_gt0",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/discharge_PE_PCC/n_gp_fractured",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_NE_NCC/element_D_max",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_NE_NCC/element_D_mean",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_NE_NCC/element_Dv_max",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_NE_NCC/gp_D_max",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_NE_NCC/gp_D_mean",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_NE_NCC/gp_Dv_max",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_NE_NCC/n_elements",
+      "reference": 840,
+      "candidate": 840,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_NE_NCC/n_elements_D_gt0",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_NE_NCC/n_elements_fractured",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_NE_NCC/n_gp",
+      "reference": 1680,
+      "candidate": 1680,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_NE_NCC/n_gp_D_gt0",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_NE_NCC/n_gp_fractured",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_PE_PCC/element_D_max",
+      "reference": "0.3175081217681377",
+      "candidate": "0.317507803018804",
+      "passed": false
+    },
+    {
+      "name": "/interfaces/rest1_PE_PCC/element_D_mean",
+      "reference": "0.0015301269453038208",
+      "candidate": "0.0015301239941733348",
+      "passed": false
+    },
+    {
+      "name": "/interfaces/rest1_PE_PCC/element_Dv_max",
+      "reference": "0.3133819674474213",
+      "candidate": "0.31338164528024176",
+      "passed": false
+    },
+    {
+      "name": "/interfaces/rest1_PE_PCC/gp_D_max",
+      "reference": "0.6350162435362754",
+      "candidate": "0.635015606037608",
+      "passed": false
+    },
+    {
+      "name": "/interfaces/rest1_PE_PCC/gp_D_mean",
+      "reference": "0.0015301269453038208",
+      "candidate": "0.0015301239941733348",
+      "passed": false
+    },
+    {
+      "name": "/interfaces/rest1_PE_PCC/gp_Dv_max",
+      "reference": "0.6267639348948426",
+      "candidate": "0.6267632905604835",
+      "passed": false
+    },
+    {
+      "name": "/interfaces/rest1_PE_PCC/n_elements",
+      "reference": 840,
+      "candidate": 840,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_PE_PCC/n_elements_D_gt0",
+      "reference": 10,
+      "candidate": 10,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_PE_PCC/n_elements_fractured",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_PE_PCC/n_gp",
+      "reference": 1680,
+      "candidate": 1680,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_PE_PCC/n_gp_D_gt0",
+      "reference": 10,
+      "candidate": 10,
+      "passed": true
+    },
+    {
+      "name": "/interfaces/rest1_PE_PCC/n_gp_fractured",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/mesh/cohesive_elements",
+      "reference": 1680,
+      "candidate": 1680,
+      "passed": true
+    },
+    {
+      "name": "/mesh/mechanical_bulk_elements",
+      "reference": 3360,
+      "candidate": 3360,
+      "passed": true
+    },
+    {
+      "name": "/mesh/mechanical_nodes",
+      "reference": 5072,
+      "candidate": 5072,
+      "passed": true
+    },
+    {
+      "name": "/mesh/n_theta",
+      "reference": 20,
+      "candidate": 20,
+      "passed": true
+    },
+    {
+      "name": "/mesh/thermal_elements",
+      "reference": 420,
+      "candidate": 420,
+      "passed": true
+    },
+    {
+      "name": "/mesh/thermal_nodes",
+      "reference": 441,
+      "candidate": 441,
+      "passed": true
+    },
+    {
+      "name": "/phases/discharge/D_max_element",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/phases/discharge/D_max_gp",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/phases/discharge/D_mean_element",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/phases/discharge/Dv_max_gp",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/phases/discharge/T_max_K",
+      "reference": "306.93091925753527",
+      "candidate": "306.930919205578",
+      "passed": false
+    },
+    {
+      "name": "/phases/discharge/T_mean_end_K",
+      "reference": "306.80655798854093",
+      "candidate": "306.80655793725225",
+      "passed": false
+    },
+    {
+      "name": "/phases/discharge/V_end_V",
+      "reference": "3.22617285171737",
+      "candidate": "3.2261728517173647",
+      "passed": false
+    },
+    {
+      "name": "/phases/discharge/V_start_V",
+      "reference": "3.7674739081440656",
+      "candidate": "3.7674739081440656",
+      "passed": true
+    },
+    {
+      "name": "/phases/discharge/capacity_Ah",
+      "reference": "2.499999999999995",
+      "candidate": "2.499999999999995",
+      "passed": true
+    },
+    {
+      "name": "/phases/discharge/duration_s",
+      "reference": "1800.0",
+      "candidate": "1800.0",
+      "passed": true
+    },
+    {
+      "name": "/phases/discharge/hoop_max_Pa",
+      "reference": "198537060.4193464",
+      "candidate": "198537060.41944385",
+      "passed": false
+    },
+    {
+      "name": "/phases/discharge/hoop_min_Pa",
+      "reference": "-19517113.00423301",
+      "candidate": "-19517113.004263278",
+      "passed": false
+    },
+    {
+      "name": "/phases/discharge/n_fractured_gp",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/phases/discharge/n_recorded_mechanical_snapshots",
+      "reference": 209,
+      "candidate": 210,
+      "passed": false
+    },
+    {
+      "name": "/phases/discharge/n_recorded_times",
+      "reference": 210,
+      "candidate": 211,
+      "passed": false
+    },
+    {
+      "name": "/phases/discharge/n_time_intervals_excluding_initial",
+      "reference": 209,
+      "candidate": 210,
+      "passed": false
+    },
+    {
+      "name": "/phases/discharge/recovered_element_vm_max_history_Pa",
+      "reference": "197110640.26655713",
+      "candidate": "197110640.26660398",
+      "passed": false
+    },
+    {
+      "name": "/phases/discharge/shear_max_Pa",
+      "reference": "30372132.408883207",
+      "candidate": "30372132.408874728",
+      "passed": false
+    },
+    {
+      "name": "/phases/discharge/shear_min_Pa",
+      "reference": "-25076297.37593405",
+      "candidate": "-25076297.375872254",
+      "passed": false
+    },
+    {
+      "name": "/phases/discharge/t_end_s",
+      "reference": "1800.0",
+      "candidate": "1800.0",
+      "passed": true
+    },
+    {
+      "name": "/phases/discharge/t_start_s",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/phases/discharge/termination_reason",
+      "reference": "time_limit",
+      "candidate": "time_limit",
+      "passed": true
+    },
+    {
+      "name": "/phases/rest1/D_max_element",
+      "reference": "0.3175081217681377",
+      "candidate": "0.317507803018804",
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/D_max_gp",
+      "reference": "0.6350162435362754",
+      "candidate": "0.635015606037608",
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/D_mean_element",
+      "reference": "0.0007650634726519105",
+      "candidate": "0.0007650619970866674",
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/Dv_max_gp",
+      "reference": "0.6267639348948426",
+      "candidate": "0.6267632905604835",
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/T_max_K",
+      "reference": "306.93091925753527",
+      "candidate": "306.930919205578",
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/T_mean_end_K",
+      "reference": "301.062717273598",
+      "candidate": "301.0627174467122",
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/V_end_V",
+      "reference": "3.4486740696871747",
+      "candidate": "3.448674080582376",
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/V_start_V",
+      "reference": "3.3422373454389236",
+      "candidate": "3.3422373624953274",
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/capacity_Ah",
+      "reference": "0.0",
+      "candidate": "0.0",
+      "passed": true
+    },
+    {
+      "name": "/phases/rest1/duration_s",
+      "reference": "600.0",
+      "candidate": "600.0",
+      "passed": true
+    },
+    {
+      "name": "/phases/rest1/hoop_max_Pa",
+      "reference": "197979360.42177087",
+      "candidate": "197979356.47511986",
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/hoop_min_Pa",
+      "reference": "-10652324.75604358",
+      "candidate": "-10652324.60193687",
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/n_fractured_gp",
+      "reference": 0,
+      "candidate": 0,
+      "passed": true
+    },
+    {
+      "name": "/phases/rest1/n_recorded_mechanical_snapshots",
+      "reference": 95,
+      "candidate": 96,
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/n_recorded_times",
+      "reference": 96,
+      "candidate": 97,
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/n_time_intervals_excluding_initial",
+      "reference": 95,
+      "candidate": 96,
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/recovered_element_vm_max_history_Pa",
+      "reference": "197765176.45940796",
+      "candidate": "197765173.46710342",
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/shear_max_Pa",
+      "reference": "29135701.22651421",
+      "candidate": "29135700.653189637",
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/shear_min_Pa",
+      "reference": "-23714714.713721912",
+      "candidate": "-23714714.249588914",
+      "passed": false
+    },
+    {
+      "name": "/phases/rest1/t_end_s",
+      "reference": "2400.0",
+      "candidate": "2400.0",
+      "passed": true
+    },
+    {
+      "name": "/phases/rest1/t_start_s",
+      "reference": "1800.0",
+      "candidate": "1800.0",
+      "passed": true
+    },
+    {
+      "name": "/phases/rest1/termination_reason",
+      "reference": "time_limit",
+      "candidate": "time_limit",
+      "passed": true
+    },
+    {
+      "name": "/stress_definition",
+      "reference": "element-center recovered stress; vonMises history is not J2 GP maximum",
+      "candidate": "element-center recovered stress; vonMises history is not J2 GP maximum",
+      "passed": true
+    }
+  ]
+}

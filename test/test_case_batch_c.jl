@@ -17,11 +17,11 @@ if !("--entry-only" in ARGS)
         finally
             JuBat.mechanical_step_observer[]=nothing
         end
-        @test mechanical_dt==[0.02]
+        @test isapprox(mechanical_dt,[0.010036,0.019964];rtol=16eps(Float64),atol=1e-15)
         a=r.final_state
         @test state_numbers(a)==state_numbers(rt["accepted"])
         @test a !== rt["accepted"] && a.y !== rt["accepted"].y && a.mech !== rt["accepted"].mech
-        @test length(shots)==1
+        @test length(shots)==2
         @test shots[1].displacement !== a.mech.u_prev
         @test !isdefined(JuBat,:validate_mechanical_state)
         @test a.mech.mechanics_initialized
@@ -76,7 +76,7 @@ end
     @test observed[]
     @test c.opt.Current===original_current
     @test state_numbers(rt["accepted"])==before[]
-    @test rt["history"]==hist[]
+    @test isequal(rt["history"],hist[])
     @test isempty(shots)
     # A user callback after publication sees a committed state even if it throws.
     c=fixture_c("gp");rt=Dict{String,Any}(); seen=Ref{Any}()
@@ -167,7 +167,7 @@ end
     before=state_numbers(a);branchD=Any[]; rt=Dict{String,Any}()
     JuBat.branch_consumption_observer[]=ev->push!(branchD,copy(ev.D_elem))
     try
-        r=JuBat.solve_phase(c,JuBat.PHASE_REST,0.01,a;dt_range=[0.01,0.01],variables=rt)
+        r=JuBat.solve_phase(c,JuBat.PHASE_REST,0.0,a;dt_range=[0.01,0.01],variables=rt)
         @test mech_numbers(r.final_state.mech)==mech_numbers(ms)
         @test r.final_state.mech.node_ref !== ms.node_ref
         @test maximum(s.kappa for s in r.final_state.mech.plastic_states)==maximum(s.kappa for s in ms.plastic_states)

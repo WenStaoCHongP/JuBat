@@ -1,0 +1,68 @@
+{
+  "reference": "output\\check_czm_n20_halfcycle\\20261022_190021_ca21e2\\discharge_gp.csv",
+  "candidate": "output\\check_czm_n20_halfcycle\\20261023_task75_final\\discharge_gp.csv",
+  "total_rows": 3360,
+  "passed": 7,
+  "total": 10,
+  "refrozen": false,
+  "checks": [
+    {
+      "column": "cohesive",
+      "changed_rows": 0,
+      "total_rows": 3360,
+      "max_abs_difference": "0"
+    },
+    {
+      "column": "gp",
+      "changed_rows": 0,
+      "total_rows": 3360,
+      "max_abs_difference": "0"
+    },
+    {
+      "column": "interface",
+      "changed_rows": 0,
+      "total_rows": 3360
+    },
+    {
+      "column": "D",
+      "changed_rows": 0,
+      "total_rows": 3360,
+      "max_abs_difference": "0.0"
+    },
+    {
+      "column": "D_visc",
+      "changed_rows": 0,
+      "total_rows": 3360,
+      "max_abs_difference": "0.0"
+    },
+    {
+      "column": "fractured",
+      "changed_rows": 0,
+      "total_rows": 3360
+    },
+    {
+      "column": "delta_max_n",
+      "changed_rows": 2478,
+      "total_rows": 3360,
+      "max_abs_difference": "2.06455E-16"
+    },
+    {
+      "column": "delta_max_t",
+      "changed_rows": 2682,
+      "total_rows": 3360,
+      "max_abs_difference": "8.2584E-17"
+    },
+    {
+      "column": "delta_max_eff",
+      "changed_rows": 3152,
+      "total_rows": 3360,
+      "max_abs_difference": "2.0719E-16"
+    },
+    {
+      "column": "accumulated_damage",
+      "changed_rows": 0,
+      "total_rows": 3360,
+      "max_abs_difference": "0.0"
+    }
+  ]
+}

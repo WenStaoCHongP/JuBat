@@ -1,0 +1,24 @@
+[discharge]
+first_accepted_interval_s = 3.6e-5
+global_end_s = 1800.0
+last_eigenstrain_present = true
+local_end_s = 1800.0
+n_accepted_intervals = 210
+n_initial_columns = 1
+n_mechanical_snapshots = 210
+snapshot_times_match_accepted_endpoints = true
+
+[rest1]
+first_accepted_interval_s = 3.6e-5
+global_end_s = 2400.0
+last_eigenstrain_present = true
+local_end_s = 600.0
+n_accepted_intervals = 96
+n_initial_columns = 1
+n_mechanical_snapshots = 96
+snapshot_times_match_accepted_endpoints = true
+
+[stress_seam]
+all_successful_columns_finite = true
+fresh_initial_all_nan = true
+rest_initial_equals_discharge_final = true

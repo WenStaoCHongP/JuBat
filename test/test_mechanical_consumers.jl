@@ -63,7 +63,7 @@ end
 @testset "Unused histories are deferred until their real consumer" begin
     c=fixture_c("gp");a=JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,0.03,nothing;dt_range=[0.01,0.01]).final_state
     a.mech.gp_damage_states=nothing;a.mech.node_ref=zeros(1,2)
-    short=JuBat.solve_phase(c,JuBat.PHASE_REST,0.01,a;dt_range=[0.01,0.01])
+    short=JuBat.solve_phase(c,JuBat.PHASE_REST,0.0,a;dt_range=[0.01,0.01])
     @test short.final_state.mech.gp_damage_states===nothing
     @test size(short.final_state.mech.node_ref)==(1,2)
     rt=Dict{String,Any}();shots=JuBat.CZMSnapshot[];prior=Ref{Any}();history=Ref{Any}();history_values=Ref{Any}();history_aliases=Ref{Any}();numbers=Ref{Any}()

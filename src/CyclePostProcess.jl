@@ -47,7 +47,9 @@ function postprocess_phase_result(case::Case, phase_type::PhaseType, solve_resul
     voltage_hist = solve_result["cell voltage [V]"]
     isempty(time_hist) && error("postprocess_phase_result requires a non-empty time history")
     isempty(voltage_hist) && error("postprocess_phase_result requires a non-empty voltage history")
-    duration = time_hist[end]
+    final_state = solve_result["final_state"]
+    final_state isa NamedTuple || error("postprocess_phase_result requires NamedTuple")
+    duration = final_state.t_global-t_start
 
     V_start = voltage_hist[1]
     V_end = voltage_hist[end]
@@ -66,10 +68,6 @@ function postprocess_phase_result(case::Case, phase_type::PhaseType, solve_resul
         T_mean_end = T_hist_K[end]
     end
 
-    final_state = solve_result["final_state"]
-    final_state isa NamedTuple || error("postprocess_phase_result requires NamedTuple")
-    final_state=(;final_state...,t_global=t_start+duration)
-    solve_result["final_state"]=final_state
     ms=final_state.mech
 
     D_max_end = D_max_init

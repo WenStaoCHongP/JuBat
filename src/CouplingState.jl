@@ -172,6 +172,7 @@ mutable struct MechState
     winding_prestress::Union{Nothing, Vector{NTuple{3, Float64}}}  # 卷绕预应力 σ₀（Batch 2'；几何固定一次计算持久持有）
     node_ref::Union{Nothing, Matrix{Float64}}   # 初始螺旋节点快照（Δ_core 基准，永不重置）
     mechanics_initialized::Bool            # true after an actual successful mechanical advance
+    last_eigenstrain::Union{Nothing,NamedTuple{(:dT,:Δsn,:Δsp),Tuple{Vector{Float64},Vector{Float64},Vector{Float64}}}} # actual last successful bulk load
 end
 
 """便捷构造器：从 czm_mesh 初始化"""
@@ -179,7 +180,13 @@ function MechState(czm_mesh::CohesiveMesh)
     ndof = 2 * size(czm_mesh.node, 1)
     MechState(zeros(Float64, ndof),
               [DamageState() for _ in 1:length(czm_mesh.cohesive_elements)],
-              nothing, nothing, nothing, nothing, false)
+              nothing, nothing, nothing, nothing, false, nothing)
+end
+
+function require_mechanical_load_history(ms::MechState)
+    ms.mechanics_initialized && ms.last_eigenstrain===nothing &&
+        throw(ArgumentError("initialized mechanics lacks successful eigenstrain history"))
+    return ms.last_eigenstrain
 end
 
 """

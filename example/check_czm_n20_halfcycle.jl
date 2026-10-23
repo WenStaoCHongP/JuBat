@@ -1,6 +1,6 @@
 #= Case 2 of czm_cycling_n20: one discharge/rest half-cycle, no charge phase.
 
-Usage: julia -t1 --startup-file=no --project=. example/check_czm_n20_halfcycle.jl RUN_ID
+Usage: julia -t1 --startup-file=no --project=. example/check_czm_n20_halfcycle.jl RUN_ID [--source-metadata-only]
 Original setup/default parameters are shared; this entry only chooses two phases
 and saves their real states/results. It neither calibrates nor repairs the solver.
 =#
@@ -8,7 +8,7 @@ using Dates, SHA, Serialization, TOML, Statistics
 include(joinpath(@__DIR__, "czm_cycling_n20.jl"))
 
 savebin(path, x) = open(io -> serialize(io,x), path, "w")
-function source_identity(outdir)
+function source_identity(outdir; metadata_only=false)
     root=normpath(joinpath(@__DIR__,".."))
     paths=String[]
     for (dir,_,files) in walkdir(joinpath(root,"src")), file in files
@@ -22,9 +22,11 @@ function source_identity(outdir)
             println(io,replace(p,'\\'=>'/'),",",bytes2hex(sha256(read(joinpath(root,p)))))
         end
     end
-    write(joinpath(outdir,"source.diff"),read(`git -C $root diff -- src example`,String))
     write(joinpath(outdir,"git_status.txt"),read(`git -C $root status --short`,String))
-    write(joinpath(outdir,"parent_cycling_script.jl"),read(`git -C $root show HEAD:example/czm_cycling_n20.jl`))
+    if !metadata_only
+        write(joinpath(outdir,"source.diff"),read(`git -C $root diff -- src example`,String))
+        write(joinpath(outdir,"parent_cycling_script.jl"),read(`git -C $root show HEAD:example/czm_cycling_n20.jl`))
+    end
     return readchomp(`git -C $root rev-parse HEAD`)
 end
 
@@ -80,8 +82,10 @@ function phase_metrics(case,label,r)
 end
 
 function main()
-    length(ARGS)==1 || error("Supply one unique RUN_ID")
-    outdir=normpath(joinpath(@__DIR__,"..","output","check_czm_n20_halfcycle",ARGS[1]))
+    metadata_only="--source-metadata-only" in ARGS
+    run_ids=filter(!=("--source-metadata-only"),ARGS)
+    length(run_ids)==1 || error("Supply one unique RUN_ID and optional --source-metadata-only")
+    outdir=normpath(joinpath(@__DIR__,"..","output","check_czm_n20_halfcycle",only(run_ids)))
     mkpath(outdir)
     # Enumerate and remove external JUBAT overrides. The shared setup then uses
     # its original defaults, including max_iter=100; all choices are saved below.
@@ -89,11 +93,13 @@ function main()
     for key in keys(external)
         delete!(ENV,key)
     end
-    head=source_identity(outdir)
+    head=source_identity(outdir;metadata_only=metadata_only)
     metadata=Dict("head"=>head,"julia_version"=>string(VERSION),
         "julia_threads"=>Threads.nthreads(),"external_JUBAT_removed"=>external,
         "OPENBLAS_NUM_THREADS"=>ENV["OPENBLAS_NUM_THREADS"],"GKSwstype"=>ENV["GKSwstype"],
         "phase_order"=>["discharge","rest1"],"requested_seconds"=>[1800.0,600.0],
+        "source_evidence_mode"=>metadata_only ? "metadata_only" : "diff_and_parent_script",
+        "workspace_diff_path"=>metadata_only ? normpath(joinpath(@__DIR__,"..","docs","validation","task75","candidate_final.diff")) : "",
         "case"=>2,"strength_scale"=>0.085,"stiffness_scale"=>0.1,"gc_scale"=>2.0,
         "dt_cycle_seconds"=>[1.0,10.0],"SOC_init"=>0.65,"current_discharge_A"=>5.0)
     open(io->TOML.print(io,metadata),joinpath(outdir,"run_metadata.toml"),"w")

@@ -94,7 +94,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
         case.mesh["czm"] # Enabled mechanics requires its real topology.
     end
     global_time = if initial_state === nothing
-        0.0
+        case.opt.time[1]
     else
         initial_state.t_global
     end
@@ -132,7 +132,8 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
         mech0===nothing || throw(ArgumentError("mechanics requires CZM topology"))
     end
     a=(y=y0,mech=mech0,t_global=global_time)
-    # Mechanical scheduling restarts at each phase, as before; no pending flush.
+    mech0===nothing || require_mechanical_load_history(mech0)
+    # Scheduling is phase-local; every accepted physical interval is consumed.
     pending_dt=0.0
     mechanical_step_count=0
     if case.opt.solveType == "Crank-Nicolson"
@@ -146,8 +147,6 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     end
 
     dt = dt_min
-    dt_temp = 0
-    dt_temp_flag = false
     # 计算预期时间步数，添加安全限制避免内存溢出
     num_estimated = round(Int64, (t_end - t0)/dt * 1.5)
     # 限制最大预分配步数（避免内存溢出）
@@ -156,7 +155,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     else
         100000
     end
-    num = min(num_estimated, max_steps)
+    num = min(num_estimated+2, max_steps) # initial column and real BE interval
 
     if num_estimated > max_steps
         @warn "预期时间步数 $(num_estimated) 超过最大限制 $(max_steps)，将使用动态扩展策略"
@@ -211,31 +210,38 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     macro_stress_active = czm_active && (case.opt.czm.j2_plasticity || !(case.opt.czm.geo_nonlinear || case.opt.czm.winding_prestress))
     latest_macro_stress = if !macro_stress_active
         nothing
-    elseif case.opt.czm.j2_plasticity && a.mech.plastic_states === nothing && !a.mech.mechanics_initialized
+    elseif !a.mech.mechanics_initialized
         nothing
     else
         compute_macro_stress(case, a.mech, step_variables, T_nodes_carry)
     end
 
-    dt_init = 1e-8
     vc = 1:size(M_old,1)
-    y_c = (M_old - K_old * dt_init) \ (M_old * y0[vc] + F_old * dt_init)
-    y_old = vcat(y_c, y_phi)
-    all(isfinite,y_old) || error("non-finite initial numerical state")
     isfinite(step_variables["cell voltage"]*case.param.scale.phi) || error("non-finite initial terminal voltage")
-    # 任务63 5.7.4：初始化 BE 后同步发观察点（y0→y_c + M0/K0/F0）
-    if chemical_step_observer !== nothing
-        chemical_step_observer((; kind = :init_BE, h = dt_init, t_eval = t,
-            M = M_old, K = K_old, F = F_old, y_before = y0[vc], y_after = y_c))
+    # The BE startup changes physical chemistry/temperature, so it is a real
+    # first interval. Keep the original state/history at the actual start.
+    dt_init = min(1e-8,RunTime[vt]-t0,t_end-t0)
+    dt_init = min(t0+dt_init,RunTime[vt],t_end)-t0
+    initial_trial = if dt_init > 0.0
+        y_c = (M_old - K_old * dt_init) \ (M_old * y0[vc] + F_old * dt_init)
+        all(isfinite,y_c) || error("non-finite initial numerical state")
+        if chemical_step_observer !== nothing
+            chemical_step_observer((; kind=:init_BE,h=dt_init,t_eval=t,
+                t_start=t,t_end=t+dt_init,t_load=t,
+                M=M_old,K=K_old,F=F_old,y_before=y0[vc],y_after=y_c,step_variables))
+        end
+        vcat(y_c,y_phi)
+    else
+        nothing
     end
     latest_macro_stress===nothing || write_macro_stress!(step_variables,1,latest_macro_stress)
-    candidate=(y=copy(y_old),mech=a.mech,t_global=phase_time_origin+t*case.param.scale.t0)
+    candidate=(y=copy(y0),mech=a.mech,t_global=phase_time_origin)
     Variable_update!(history,step_variables,v;debug_coupling=case.opt.debug_coupling)
     variables["history"]=history
     czm_workspace===nothing || (variables["czm_workspace"]=czm_workspace)
     variables["accepted"]=candidate
     y_old=candidate.y
-    t += dt
+    first_step=true
     if case.opt.jacobi == "constant"
         RecordMatrix!(case, M_old, K_old)    # record system matrix information
     end
@@ -251,32 +257,42 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     termination_reason = "time_limit"  # 默认终止原因
 
     # run the model
-    while t <= t_end
+    while t < t_end
         # 电化学步
         # 5.7.4 返工 P2-2：候选开始（独立计数器）
         y_old=variables["accepted"].y
+        t_start=t
+        t_candidate=min(t+(first_step ? dt_init : dt),RunTime[vt],t_end)
+        h_used=t_candidate-t_start
+        t_eval=first_step ? t_start : t_candidate
+        theta_used=first_step ? 1.0 : theta
         chem_trial_idx += 1
         if chemical_step_observer !== nothing
-            chemical_step_observer((; kind = :attempt_begin, h = dt, t_eval = t,
+            chemical_step_observer((; kind = :attempt_begin, h = h_used, t_eval,
+                t_start,t_end=t_candidate,t_load=t_start,
                 trial_idx = chem_trial_idx))
         end
-        M_new, K_new, F_new, step_variables, y_phi = CallModel(case, y_old, t; jacobi="update",mech=variables["accepted"].mech)
-        timing_call_count += 1
-        accumulate_callmodel_timing!(timing_totals, step_variables)
-        # CallModel 返回当前 t 的 SOC 与温度；在求解覆盖活动温度前保留同一时间层。
+        if first_step
+            M_new,K_new,F_new=M_old,K_old,F_old
+        else
+            M_new, K_new, F_new, step_variables, y_phi = CallModel(case, y_old, t_eval; jacobi="update",mech=variables["accepted"].mech)
+            timing_call_count += 1
+            accumulate_callmodel_timing!(timing_totals, step_variables)
+        end
+        # SOC/temperature are sampled from the accepted left state; forcing
+        # uses t_eval. Preserve that explicit load before recording new T.
         T_nodes_czm_current = if multi_spme_enabled
             copy(vec(step_variables["thermal2D temperature at nodes"]))
         else
             T_nodes_carry
         end
-        Mt = M_new - theta * K_new * dt
-        Kt = (1 - theta) * K_old * dt + M_new
-        Ft = theta * F_new * dt + (1 - theta) * F_old * dt
-        y_c = convert(SparseMatrixCSC{Float64,Int}, Mt) \ (Kt * y_old[vc] + Ft)
-        y_new = vcat(y_c, y_phi)
+        Mt = M_new - theta_used * K_new * h_used
+        Kt = (1 - theta_used) * K_old * h_used + M_new
+        Ft = theta_used * F_new * h_used + (1 - theta_used) * F_old * h_used
+        y_c = first_step ? initial_trial[vc] : convert(SparseMatrixCSC{Float64,Int}, Mt) \ (Kt * y_old[vc] + Ft)
+        y_new = first_step ? initial_trial : vcat(y_c, y_phi)
         all(isfinite,y_new) || error("non-finite numerical state")
         isfinite(step_variables["cell voltage"]*case.param.scale.phi) || error("non-finite terminal voltage")
-        h_used = dt   # 5.7.4 返工：求解实际使用的步长（调步前保存，不被自适应/截断覆盖）
 
         # multi-SPMe：求解后提取温度自由度，用于记录/后处理
         if multi_spme_enabled
@@ -286,19 +302,59 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             T_nodes = get_thermal_dofs(y_c, case)
             step_variables["thermal2D temperature at nodes"] = T_nodes
         end
-        error_y = ErrorEstimation(case, y_old, y_new, dt_min/dt)
-        if error_y > 2 * case.opt.dtThreshold && case.opt.dtType == "auto" && dt >= dt_min * 4
+        error_y = ErrorEstimation(case, y_old, y_new, dt_min/h_used)
+        if !first_step && error_y > 2 * case.opt.dtThreshold && case.opt.dtType == "auto" && t_candidate >= t_start + dt_min * 4
             # reduce dt to dt/2 and recaculate y_new
             # 5.7.4 返工 P2-2：拒绝（独立计数，不计入库存/接受账本）
             if chemical_step_observer !== nothing
                 chemical_step_observer((; kind = :rejected, h_used = h_used,
-                    t_eval = t, error_y = error_y, trial_idx = chem_trial_idx))
+                    t_eval,t_start,t_end=t_candidate,t_load=t_start,
+                    voltage=step_variables["cell voltage"]*case.param.scale.phi,
+                    error_y = error_y, trial_idx = chem_trial_idx))
             end
-            dt = dt  /2
-            t -= dt
+            dt = h_used/2
         else
-            # CZM 在推进 t 前使用当前 CallModel 的 SOC 与当前温度场；应力与快照均
-            # 对应历史列记录的同一时刻。非更新步保留 latest_macro_stress。
+            # Cutoff decisions belong to accepted candidates. Determine the
+            # terminal interval before mechanics so its pending time is part
+            # of this same candidate transaction.
+            V_cell=step_variables["cell voltage"]*case.param.scale.phi
+            area_diag=multi_spme_enabled && step_variables["thermal2D Vsolve status"]==4.0
+            candidate_reason="time_limit"
+            if multi_spme_enabled && !area_diag
+                n_cutoff=Int(step_variables["thermal2D n_cutoff_elements"])
+                ne_total=size(case.mesh["thermal2D"].element,1)
+                if n_cutoff>0 && !first_cutoff_detected
+                    first_cutoff_detected=true
+                    first_cutoff_time=t_candidate*case.param.scale.t0
+                    first_cutoff_element=Int(step_variables["thermal2D cutoff_elements"][1])
+                    first_cutoff_ocv=step_variables["thermal2D cutoff_ocv"][1]
+                end
+                total_cutoff_count=n_cutoff
+                if ne_total>0 && n_cutoff>=ne_total
+                    candidate_reason="all_elements_cutoff"
+                elseif ne_total>0 && 0<n_cutoff<ne_total &&
+                       Int(step_variables["thermal2D n_active_elements"])==0
+                    I_now=step_variables["cell current"]
+                    if I_now!=0.0
+                        candidate_reason=I_now>0 ? "voltage_cutoff_low" : "voltage_cutoff_high"
+                    end
+                end
+            end
+            if candidate_reason=="time_limit" && !area_diag
+                if V_cell<v_l
+                    candidate_reason="voltage_cutoff_low"
+                elseif V_cell>v_h
+                    candidate_reason="voltage_cutoff_high"
+                elseif phase_type===PHASE_DISCHARGE && V_cell<=v_l
+                    candidate_reason="phase_target_low"
+                elseif phase_type===PHASE_CHARGE && V_cell>=v_h
+                    candidate_reason="phase_target_high"
+                end
+            end
+            terminal=t_candidate==t_end || candidate_reason!="time_limit"
+            # Keep the accepted left-state load; the mechanical dt accounts
+            # for elapsed accepted intervals, and its result is published at
+            # this candidate endpoint. This is explicit staggered coupling.
             a=variables["accepted"]
             candidate_mech=a.mech
             candidate_stress=latest_macro_stress
@@ -307,8 +363,8 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             candidate_pending_dt=pending_dt
             if czm_active
                 next_count += 1
-                candidate_pending_dt += dt
-                if next_count % case.opt.czm.update_interval == 0
+                candidate_pending_dt += h_used
+                if next_count % case.opt.czm.update_interval == 0 || terminal
                     candidate_mech=deepcopy(a.mech)
                     t_czm_ns = time_ns()
                     try
@@ -325,7 +381,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
 
                         if czm_snapshots !== nothing
                             prepared_snapshot = CZMSnapshot(
-                                t * case.param.scale.t0,
+                                (t_candidate-t0) * case.param.scale.t0,
                                 czm_cycle,
                                 czm_phase,
                                 copy(czm_result.displacement),
@@ -350,17 +406,18 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
                 end
             end
 
-            record_history = case.opt.outputType == "auto" || abs(t - RunTime[vt]) < 1e-7
+            step_variables["time"]=t_candidate
+            record_history = case.opt.outputType == "auto" || t_candidate==RunTime[vt] || terminal
             if record_history
                 candidate_stress===nothing || write_macro_stress!(step_variables,1,candidate_stress)
-                if abs(t - RunTime[vt]) < 1e-7
+                if t_candidate==RunTime[vt]
                     vt=min(vt+1,length(RunTime))
                 end
             end
             prepared_snapshot===nothing || sizehint!(czm_snapshots,length(czm_snapshots)+1)
 
             # adjust time incremental step dt
-            if  case.opt.dtType == "auto" && dt_temp_flag == false
+            if !first_step && t_candidate==t_start+dt && case.opt.dtType == "auto"
                 if error_y < 0.5 * case.opt.dtThreshold
                     dt = min(dt * 2, dt_max)
                 elseif error_y >= 1.5 * case.opt.dtThreshold
@@ -368,18 +425,10 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
                 elseif error_y > case.opt.dtThreshold
                     dt = max(dt / 2, dt_min)
                 end
-            elseif dt_temp_flag
-                dt = dt_temp
-                dt_temp_flag = false
-            end
-            if t + dt > RunTime[vt] && t < RunTime[vt]
-                dt_temp = dt
-                dt = abs(RunTime[vt] - t)
-                dt_temp_flag = true
             end
 
             # Publish only after chemistry, mechanics, stress, history and snapshot preparation succeed.
-            candidate=(y=copy(y_new),mech=candidate_mech,t_global=phase_time_origin+(t+dt)*case.param.scale.t0)
+            candidate=(y=copy(y_new),mech=candidate_mech,t_global=phase_time_origin+(t_candidate-t0)*case.param.scale.t0)
             prepared_K_old=copy(K_new);prepared_F_old=copy(F_new)
             prepared_T_nodes = if multi_spme_enabled
                 get_thermal_dofs(candidate.y,case)
@@ -403,88 +452,21 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             K_old=prepared_K_old; F_old=prepared_F_old
             if chemical_step_observer !== nothing
                 chem_accepted_idx += 1
-                chemical_step_observer((;kind=:accepted_commit,h_used=h_used,dt_next=dt,theta=theta,
-                    t_eval=t,trial_idx=chem_trial_idx,accepted_idx=chem_accepted_idx,
+                chemical_step_observer((;kind=:accepted_commit,h_used=h_used,dt_next=dt,theta=theta_used,
+                    t_eval,t_start,t_end=t_candidate,t_load=t_start,
+                    voltage=step_variables["cell voltage"]*case.param.scale.phi,
+                    trial_idx=chem_trial_idx,accepted_idx=chem_accepted_idx,
                     M_new=M_new,K_old=K_old_ref,K_new=K_new,F_old=F_old_ref,F_new=F_new,
                     y_before=y_before_ref,y_after=y_after_ref))
             end
-            t += dt
+            t=t_candidate
+            first_step=false
+            termination_reason=candidate_reason
+            terminal && break
         end
 
-        # ====================================================================
-        # 精细化截止电压检测（单元级别）
-        # 任务59 Q4：面积全失活静置诊断（status=4.0 且 I_total==0）绕过电压截止
-        # ====================================================================
-        V_cell = step_variables["cell voltage"] * case.param.scale.phi
-        t_phys = t * case.param.scale.t0  # 物理时间 (s)
-        area_diag = multi_spme_enabled && get(step_variables, "thermal2D Vsolve status", 0.0) == 4.0
-
-        # 检查是否有单元截止
-        if multi_spme_enabled && !area_diag
-            n_cutoff = Int(step_variables["thermal2D n_cutoff_elements"])
-
-            # 记录首个截止单元信息
-            if n_cutoff > 0 && !first_cutoff_detected
-                first_cutoff_detected = true
-                first_cutoff_time = t_phys
-
-                # 获取截止单元详细信息
-                first_cutoff_element = Int(step_variables["thermal2D cutoff_elements"][1])
-                first_cutoff_ocv = step_variables["thermal2D cutoff_ocv"][1]
-            end
-
-            total_cutoff_count = n_cutoff
-
-            # 获取总单元数
-            ne_total = size(case.mesh["thermal2D"].element, 1)
-
-            # 检查是否所有单元都截止
-            if ne_total > 0 && n_cutoff >= ne_total
-                termination_reason = "all_elements_cutoff"
-                break
-            end
-
-            # 任务59 R2 返工：正面积支路存在但活动集为空（面积失活+电压截止混合耗尽）——
-            # 带载时按电流方向消费既有电压截止终止语义，不得带载零电流按时间继续；
-            # n_cutoff/n_deactivated 保持真实数量，不伪造成全截止
-            if ne_total > 0 && 0 < n_cutoff < ne_total &&
-               Int(get(step_variables, "thermal2D n_active_elements", 0.0)) == 0
-                I_now = get(step_variables, "cell current", 0.0)
-                if I_now != 0.0
-                    termination_reason = if I_now > 0
-                        "voltage_cutoff_low"
-                    else
-                        "voltage_cutoff_high"
-                    end
-                    break
-                end
-            end
-        end
-
-        # 双侧越界检查与相位方向目标独立；诊断值不充当公共端电压。
-        if !area_diag && V_cell < v_l
-            termination_reason = "voltage_cutoff_low"
-            break
-        elseif !area_diag && V_cell > v_h
-            termination_reason = "voltage_cutoff_high"
-            break
-        end
-
-        if !area_diag && phase_type === PHASE_DISCHARGE && V_cell <= v_l
-            termination_reason = "phase_target_low"
-            break
-        elseif !area_diag && phase_type === PHASE_CHARGE && V_cell >= v_h
-            termination_reason = "phase_target_high"
-            break
-        end
     end
 
-    # 记录终止原因和截止信息
-    # 任务59 R2-A 返工：仅当循环内未确定其他终止原因（仍为默认 time_limit）时按时间耗尽收尾；
-    # 末步触发的截止（all_elements_cutoff / voltage_cutoff_low/high / 混合耗尽）不被覆盖
-    if t >= t_end && termination_reason == "time_limit"
-        termination_reason = "time_limit"
-    end
     result = PostProcessing(case, variables["history"], v)
     # 汇总耗时统计（用于识别主要瓶颈）
     timing_total = timing_totals["spme"] + timing_totals["branch"] + timing_totals["thermal"] + timing_totals["czm"]
@@ -544,7 +526,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     end
     print("finish the simulation\n")
     if return_final_state
-        result["final_state"]=deepcopy((;variables["accepted"]...,t_global=phase_time_origin+max(0.0,t*case.param.scale.t0)))
+        result["final_state"]=deepcopy(variables["accepted"])
     end
     return result
 end

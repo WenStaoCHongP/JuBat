@@ -191,6 +191,7 @@ function backtrack_line_search!(u::Vector{Float64}, Δu::Vector{Float64},czm_mes
 end
 
 function gp_history_for_step(ms::MechState, czm_mesh::CohesiveMesh)
+    require_mechanical_load_history(ms)
     length(ms.damage_states) == length(czm_mesh.cohesive_elements) || throw(DimensionMismatch(
         "element damage history length must equal $(length(czm_mesh.cohesive_elements))"))
     weights, _ = NCweight(czm_mesh.czm_submesh.mesh_bonded.gs.order)
@@ -258,6 +259,30 @@ end
 # Optional internal observer for bounded diagnostic capture. It is inert in
 # production and restored by the diagnostic entry point in a finally block.
 const mechanical_step_observer = Ref{Any}(nothing)
+
+# Prepare the actual successful load before publishing any mechanical field.
+# A geometric force-only solve defines zero eigenstrain; nongeometric solves
+# require the same three arrays that their load assembler consumed.
+function commit_czm_state!(ms, mesh, u, damage, gp, dT, Δsn, Δsp;
+        geo_nl=false, eigenstrain=nothing, plastic_states=ms.plastic_states)
+    ne=size(mesh.bulk_element,1)
+    load = if geo_nl
+        eigenstrain===nothing ? (dT=zeros(ne),Δsn=zeros(ne),Δsp=zeros(ne)) :
+            (dT=copy(eigenstrain.dT),Δsn=copy(eigenstrain.Δsn),Δsp=copy(eigenstrain.Δsp))
+    else
+        (dT=copy(dT),Δsn=copy(Δsn),Δsp=copy(Δsp))
+    end
+    all(a->length(a)==ne,(load.dT,load.Δsn,load.Δsp)) || throw(DimensionMismatch("successful mechanical load shape"))
+    all(a->all(isfinite,a),(load.dT,load.Δsn,load.Δsp)) || throw(ArgumentError("non-finite successful mechanical load"))
+    displacement=copy(u)
+    ms.u_prev=displacement
+    ms.damage_states=damage
+    ms.gp_damage_states=gp
+    ms.plastic_states=plastic_states
+    ms.last_eigenstrain=load
+    ms.mechanics_initialized=true
+    return ms
+end
 
 """
     solve_czm_step(czm_mesh, ms, param, F_ext, czm_opt; czm_workspace, dt_seconds=nothing, ...)
@@ -534,10 +559,9 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
         result.displacement = u
         fill_czm_result!(result, u, damage_states, separations, tractions)
         if converged
-            ms.damage_states = damage_states   # 收敛提交（D-提交语义）
-            ms.gp_damage_states = gp_states
-            ms.u_prev = copy(u)
-            plasticity && (ms.plastic_states = trial_plastic_states)
+            commit_czm_state!(ms,czm_mesh,u,damage_states,gp_states,dT_elem,Δsoc_n_elem,Δsoc_p_elem;
+                geo_nl=geo_nl,eigenstrain=eigenstrain,
+                plastic_states=plasticity ? trial_plastic_states : ms.plastic_states)
         end
         return result
     end
@@ -750,9 +774,8 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
                 czm_model=czm_model)
             last_residual = trial.residual_norm
             if last_residual < tol
-                ms.u_prev = copy(u)
-                ms.damage_states = trial.damage_states
-                ms.gp_damage_states = trial.gp_damage_states
+                commit_czm_state!(ms,czm_mesh,u,trial.damage_states,trial.gp_damage_states,
+                    dT_elem,Δsoc_n_elem,Δsoc_p_elem)
                 result.converged = true
                 result.iterations = corrections
                 result.residual_norm = last_residual
@@ -1112,9 +1135,8 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
                     total_iter += corrected.iterations
                     if corrected.converged
                         @debug "arc target correction accepted" load_start target_progress u_norm=norm(corrected.displacement) damage_max=maximum(s.D for s in trial_ms.gp_damage_states)
-                        ms.damage_states = trial_ms.damage_states
-                        ms.gp_damage_states = trial_ms.gp_damage_states
-                        ms.u_prev = trial_ms.u_prev
+                        commit_czm_state!(ms,czm_mesh,trial_ms.u_prev,trial_ms.damage_states,
+                            trial_ms.gp_damage_states,dT_elem,Δsoc_n_elem,Δsoc_p_elem)
                         corrected.iterations = total_iter
                         return corrected
                     end
@@ -1174,9 +1196,8 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
                 wall_time_limit_seconds=wall_time_limit_seconds)
             corrected.iterations += total_iter
             if corrected.converged
-                ms.damage_states = trial_ms.damage_states
-                ms.gp_damage_states = trial_ms.gp_damage_states
-                ms.u_prev = trial_ms.u_prev
+                commit_czm_state!(ms,czm_mesh,trial_ms.u_prev,trial_ms.damage_states,
+                    trial_ms.gp_damage_states,dT_elem,Δsoc_n_elem,Δsoc_p_elem)
             end
             return corrected
         end
@@ -1385,10 +1406,9 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
     end
 
     if result.converged
-        ms.damage_states = damage_states   # 收敛提交
-        ms.gp_damage_states = gp_start
-        ms.u_prev = copy(u)
-        plasticity && (ms.plastic_states = trial_plastic_states)
+        commit_czm_state!(ms,czm_mesh,u,damage_states,gp_start,dT_elem,Δsoc_n_elem,Δsoc_p_elem;
+            geo_nl=geo_nl,eigenstrain=eigenstrain,
+            plastic_states=plasticity ? trial_plastic_states : ms.plastic_states)
     end
     return result
 end
@@ -1679,10 +1699,9 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64},
     result.iterations = total_iter
     result.residual_norm = final_residual
     fill_czm_result!(result, u, damage_states, separations, tractions)
-    ms.damage_states = damage_states   # λ=1 平衡验收后提交
-    ms.gp_damage_states = committed_gp
-    ms.u_prev = copy(u)
-    plasticity && (ms.plastic_states = trial_plastic_states)
+    commit_czm_state!(ms,czm_mesh,u,damage_states,committed_gp,dT_elem,Δsoc_n_elem,Δsoc_p_elem;
+        geo_nl=true,eigenstrain=mix(1.0),
+        plastic_states=plasticity ? trial_plastic_states : ms.plastic_states)
     return result
 end
 
