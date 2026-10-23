@@ -113,9 +113,21 @@ end
                 # Resume from the true accepted state; only the target load
                 # changes. No mean-to-GP seed and no replacement displacement.
                 peak=deepcopy(ms)
+                accepted_force=copy(force)
                 for factor in (0.9,1.1)
                     target=factor*u
                     force=history73_force(p,m,bc,target,ms.gp_damage_states;geo=geo)
+                    if geo
+                        # 76's physical eigenstrain path keeps the reference
+                        # external load fixed. A changed manufactured force
+                        # cannot silently redefine an accepted reference.
+                        before=history73_keys(ms)
+                        @test_throws ArgumentError history73_solve(p,m,bc,ms,force,method;geo=geo)
+                        @test history73_keys(ms)==before
+                        force=copy(accepted_force)
+                        @test history73_solve(p,m,bc,ms,force,method;geo=geo).converged
+                        continue
+                    end
                     resumed=history73_solve(p,m,bc,ms,force,method;geo=geo)
                     @test resumed.converged
                     @test ms.u_prev ≈ target rtol=1e-5
@@ -131,7 +143,7 @@ end
                 failed=try
                     history73_solve(p,m,bc,ms,impossible,method;geo=geo,max_iter=geo ? 1 : 0)
                 catch err
-                    @test err isa ErrorException
+                    @test err isa (geo ? ArgumentError : ErrorException)
                     nothing
                 end
                 @test failed===nothing || !failed.converged

@@ -566,14 +566,32 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
         return result
     end
 
+    # A cylinder controls displacement length. Its direction therefore uses
+    # displacement cosine only, independently of the spherical lambda weight.
+    # The normalized dot-product rounding bound is separate from Newton tol.
+    cylindrical_arc_direction_tolerance(n::Int) = 8.0 * eps(Float64) * max(n, 1)
+
+    function cylindrical_arc_direction_cosine(path::Vector{Float64}, direction::Vector{Float64})
+        path_norm, direction_norm = norm(path), norm(direction)
+        isfinite(path_norm) && isfinite(direction_norm) &&
+            path_norm > 0.0 && direction_norm > 0.0 || return nothing
+        return dot(path ./ path_norm, direction ./ direction_norm)
+    end
+
+    function cylindrical_arc_forward(path::Vector{Float64}, direction::Vector{Float64})
+        cosine = cylindrical_arc_direction_cosine(path, direction)
+        return cosine !== nothing && cosine > cylindrical_arc_direction_tolerance(length(path))
+    end
+
     function cylindrical_arc_predictor(tangent::Vector{Float64}, load_start::Float64,
             step_size::Float64, previous_u_tangent::Union{Nothing,Vector{Float64}},
             previous_lambda_tangent::Float64, arc_length_alpha::Float64)
         delta_lambda = step_size
-        if previous_u_tangent !== nothing &&
-           dot(tangent, previous_u_tangent) +
-           arc_length_alpha^2 * previous_lambda_tangent < 0.0
-            delta_lambda = -delta_lambda
+        if previous_u_tangent !== nothing
+            cosine = cylindrical_arc_direction_cosine(tangent, previous_u_tangent)
+            cosine !== nothing && abs(cosine) >
+                cylindrical_arc_direction_tolerance(length(tangent)) || return nothing
+            cosine < 0.0 && (delta_lambda = -delta_lambda)
         end
         delta_u = tangent * delta_lambda
         return (delta_lambda=delta_lambda, delta_u=delta_u,
@@ -611,36 +629,46 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
         a > 0.0 || return nothing
         b = 2.0 * dot(du_bar, delta_u_F)
         c = dot(du_bar, du_bar) - radius_sq
+        coefficient_scale = max(abs(a), abs(b), abs(c))
+        isfinite(coefficient_scale) && coefficient_scale > 0.0 || return nothing
+        a, b, c = a / coefficient_scale, b / coefficient_scale, c / coefficient_scale
+        a > 0.0 || return nothing
         discriminant = b^2 - 4.0 * a * c
-        discriminant >= 0.0 || return nothing
+        # Only a negative discriminant within the arithmetic rounding bound
+        # represents a repeated real root; a genuinely negative one fails.
+        discriminant_roundoff = 8.0 * eps(Float64) * (b^2 + abs(4.0 * a * c))
+        discriminant >= -discriminant_roundoff || return nothing
+        discriminant = max(discriminant, 0.0)
         sqrt_disc = sqrt(discriminant)
-        roots = ((-b + sqrt_disc) / (2.0 * a),
-                 (-b - sqrt_disc) / (2.0 * a))
+        roots = if sqrt_disc == 0.0
+            root = -b / (2.0 * a)
+            (root, root)
+        else
+            q = -0.5 * (b + copysign(sqrt_disc, b))
+            (q / a, c / q)
+        end
+        all(isfinite, roots) || return nothing
         paths = (du_bar + roots[1] * delta_u_F,
                  du_bar + roots[2] * delta_u_F)
-        lambda_paths = (load_progress + roots[1] - load_start,
-                        load_progress + roots[2] - load_start)
-        scores = (dot(paths[1], direction_u) +
-                  arc_length_alpha^2 * lambda_paths[1] * direction_lambda,
-                  dot(paths[2], direction_u) +
-                  arc_length_alpha^2 * lambda_paths[2] * direction_lambda)
-        direction_norm = hypot(norm(direction_u),
-            arc_length_alpha * direction_lambda)
-        direction_norm > 0.0 || return nothing
-        angles = ntuple(2) do i
-            path_norm = hypot(norm(paths[i]), arc_length_alpha * lambda_paths[i])
-            acos(clamp(scores[i] / (path_norm * direction_norm), -1.0, 1.0))
-        end
-        selected = if scores[1] >= scores[2]
-            1
+        cosines = map(path -> cylindrical_arc_direction_cosine(path, direction_u), paths)
+        any(isnothing, cosines) && return nothing
+        direction_roundoff = cylindrical_arc_direction_tolerance(length(direction_u))
+        forward = map(cosine -> cosine > direction_roundoff, cosines)
+        any(forward) || return nothing
+        selected = if roots[1] == roots[2]
+            1 # The repeated root is one path, not an arbitrary branch choice.
+        elseif forward[1] && forward[2]
+            abs(cosines[1] - cosines[2]) > direction_roundoff || return nothing
+            cosines[1] > cosines[2] ? 1 : 2
         else
-            2
+            forward[1] ? 1 : 2
         end
+        angles = map(cosine -> acos(clamp(cosine, -1.0, 1.0)), cosines)
         delta_lambda_corr = roots[selected]
         delta_u_corr = delta_u_R + delta_lambda_corr * delta_u_F
         all(isfinite, delta_u_corr) && isfinite(delta_lambda_corr) || return nothing
         return (delta_u=delta_u_corr, delta_lambda=delta_lambda_corr,
-            scores=scores, angles=angles, selected_root=selected)
+            scores=cosines, angles=angles, selected_root=selected)
     end
 
     function cylindrical_arc_bordered_solve(K_bc::SparseMatrixCSC{Float64,Int64},
@@ -669,7 +697,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
         solution = try
             A \ rhs
         catch err
-            bc_dofs isa MechanicalBCDOFs && err isa ArgumentError && rethrow()
+            err isa SingularException || rethrow()
             return nothing
         end
         all(isfinite, solution) || return nothing
@@ -690,13 +718,14 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
             arc_length_alpha::Float64; bc_dofs=nothing)
         radius > 0.0 || return nothing
         tangent = cylindrical_arc_bordered_solve(K_bc, F_load_bc,
-            previous_u, previous_lambda, arc_length_alpha,
+            previous_u, 0.0, 0.0,
             zeros(length(F_load_bc)), 2.0; bc_dofs=bc_dofs)
         tangent === nothing && return nothing
         tangent_norm = norm(tangent.delta_u)
         tangent_norm > 0.0 || return nothing
         scale = radius / tangent_norm
         delta_u = scale * tangent.delta_u
+        cylindrical_arc_forward(delta_u, previous_u) || return nothing
         return (delta_u=delta_u, delta_lambda=scale * tangent.delta_lambda,
             radius_sq=dot(delta_u, delta_u),
             backward_error=tangent.backward_error)
@@ -708,6 +737,71 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
         g = dot(delta_u, delta_u) - radius_sq
         return cylindrical_arc_bordered_solve(K_bc, F_load_bc,
             delta_u, 0.0, 0.0, R_bc, -g; bc_dofs=bc_dofs)
+    end
+
+    # A singular initial tangent has no previously accepted branch direction.
+    # Later steps may use that real direction to make the augmented solve unique.
+    function spherical_arc_tangent(K_bc::SparseMatrixCSC{Float64,Int64},
+            f_hat::Vector{Float64}, previous_u::Union{Nothing,Vector{Float64}},
+            previous_lambda::Float64, alpha::Float64; bc_dofs=nothing)
+        delta_u = try
+            K_bc \ f_hat
+        catch err
+            err isa SingularException || rethrow()
+            nothing
+        end
+        delta_lambda = 1.0
+        if delta_u === nothing
+            previous_u === nothing && return nothing
+            bordered = cylindrical_arc_bordered_solve(K_bc, f_hat, previous_u,
+                previous_lambda, alpha, zeros(length(f_hat)), 2.0; bc_dofs=bc_dofs)
+            bordered === nothing && return nothing
+            delta_u, delta_lambda = bordered.delta_u, bordered.delta_lambda
+        end
+        all(isfinite,delta_u) && isfinite(delta_lambda) || error(
+            "spherical arc tangent produced a non-finite direction")
+        augmented_norm = hypot(norm(delta_u), alpha * delta_lambda)
+        isfinite(augmented_norm) && augmented_norm > 0.0 || error(
+            "spherical arc tangent has invalid norm $augmented_norm")
+        if previous_u !== nothing
+            previous_norm = hypot(norm(previous_u), alpha * previous_lambda)
+            previous_norm > 0.0 || return nothing
+            cosine = dot(delta_u ./ augmented_norm, previous_u ./ previous_norm) +
+                (alpha * delta_lambda / augmented_norm) * (alpha * previous_lambda / previous_norm)
+            abs(cosine) > cylindrical_arc_direction_tolerance(length(delta_u)+1) || return nothing
+            if cosine < 0.0
+                delta_u, delta_lambda = -delta_u, -delta_lambda
+            end
+        end
+        return (;delta_u,delta_lambda,augmented_norm)
+    end
+
+    function spherical_arc_corrector(K_bc::SparseMatrixCSC{Float64,Int64},
+            R_bc::Vector{Float64}, f_hat::Vector{Float64},
+            delta_u::Vector{Float64}, delta_lambda::Float64,
+            alpha::Float64, radius::Float64; bc_dofs=nothing)
+        split = try
+            (K_bc \ R_bc, K_bc \ f_hat)
+        catch err
+            err isa SingularException || rethrow()
+            nothing
+        end
+        if split !== nothing
+            delta_u_R,delta_u_F = split
+            all(isfinite,delta_u_R) && all(isfinite,delta_u_F) || error(
+                "spherical arc split solve produced a non-finite correction")
+            denominator = 2.0 * dot(delta_u,delta_u_F) + 2.0 * alpha^2 * delta_lambda
+            denominator_scale = 2.0 * (norm(delta_u) * norm(delta_u_F) + alpha^2 * abs(delta_lambda))
+            if abs(denominator) > eps(Float64) * max(1.0,denominator_scale)
+                return spherical_arc_length_correction(delta_u,delta_lambda,
+                    delta_u_R,delta_u_F,alpha,radius)
+            end
+        end
+        g = dot(delta_u,delta_u) + alpha^2 * delta_lambda^2 - radius^2
+        bordered = cylindrical_arc_bordered_solve(K_bc,f_hat,delta_u,delta_lambda,
+            alpha,R_bc,-g;bc_dofs=bc_dofs)
+        bordered === nothing && return nothing
+        return bordered.delta_u,bordered.delta_lambda,g
     end
 
     # Each Newton candidate derives its damage from the last accepted substep.
@@ -837,6 +931,8 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
         lowercase(get(ENV, "JUBAT_ARC_CORRECTOR", "split")) == "bordered"
 
     function solve_czm_arc_length_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, param, ms::MechState; czm_workspace::CZMWorkspace, dT_elem::Union{Vector{Float64}, Nothing}=nothing, Δsoc_n_elem::Union{Vector{Float64}, Nothing}=nothing, Δsoc_p_elem::Union{Vector{Float64}, Nothing}=nothing, max_iter::Int=50, tol::Float64=1e-8, n_load_steps::Int=10, arc_length_alpha::Float64=1.0, visc_beta::Float64=1.0, czm_model::String="model1", fix_inner::Bool=true, wall_time_limit_seconds::Float64=0.0, boundary=nothing)
+        isfinite(visc_beta) && visc_beta == 1.0 || throw(ArgumentError(
+            "nongeometric arc_length requires rate-independent visc_beta=1"))
         isfinite(wall_time_limit_seconds) && wall_time_limit_seconds >= 0.0 ||
             throw(ArgumentError("arc wall-time limit must be finite and nonnegative"))
         wall_started_ns = time_ns()
@@ -847,6 +943,8 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
         result = CZMResult(ndof, n_coh)
         u = copy(ms.u_prev)
         gp_states = gp_history_for_step(ms, czm_mesh)
+        any(s -> s.D_visc != s.D, gp_states) && throw(ArgumentError(
+            "nongeometric arc_length cannot advance lagged GP viscous damage without physical-time relaxation"))
         weights = NCweight(czm_mesh.czm_submesh.mesh_bonded.gs.order)[1]
         damage_states = aggregate_gp_damage_states(gp_states, weights)
 
@@ -934,7 +1032,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
             tangent = try
                 czm_linear_solve(K_bc, F_load_bc, bc_dofs; ws=ws)
             catch err
-                bc_dofs isa MechanicalBCDOFs && err isa ArgumentError && rethrow()
+                err isa SingularException || rethrow()
                 nothing
             end
 
@@ -958,8 +1056,12 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
                 end
             end
             if predictor === nothing
-                stop_reason = :invalid_predictor_solve
-                break
+                step_size *= 0.5
+                if step_size < step_size_min
+                    stop_reason = :invalid_predictor_solve
+                    break
+                end
+                continue
             end
             delta_lambda_pred = predictor.delta_lambda
             delta_u_pred = predictor.delta_u
@@ -1029,7 +1131,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
                 delta_u_R = try
                     czm_linear_solve(K_bc, R_bc, bc_dofs; ws=ws)
                 catch err
-                    bc_dofs isa MechanicalBCDOFs && err isa ArgumentError && rethrow()
+                    err isa SingularException || rethrow()
                     nothing
                 end
                 delta_u_F = nothing
@@ -1037,7 +1139,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
                     delta_u_F = try
                         czm_linear_solve(K_bc, F_load_bc, bc_dofs; ws=ws)
                     catch err
-                        bc_dofs isa MechanicalBCDOFs && err isa ArgumentError && rethrow()
+                        err isa SingularException || rethrow()
                         nothing
                     end
                 end
@@ -1066,10 +1168,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
                         K_bc, R_bc, F_load_bc, delta_u, arc_target_sq; bc_dofs=bc_dofs)
                     if bordered_candidate !== nothing
                         candidate_u = delta_u + bordered_candidate.delta_u
-                        candidate_lambda = delta_lambda + bordered_candidate.delta_lambda
-                        direction_score = dot(candidate_u, direction_u) +
-                            arc_length_alpha^2 * candidate_lambda * direction_lambda
-                        if direction_score >= 0.0
+                        if cylindrical_arc_forward(candidate_u, direction_u)
                             correction = bordered_candidate
                             @debug "arc bordered primary correction" load_start load_progress backward_error=correction.backward_error
                         end
@@ -1087,10 +1186,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
                         R_bc, F_load_bc, delta_u, arc_target_sq; bc_dofs=bc_dofs)
                     correction === nothing && break
                     candidate_u = delta_u + correction.delta_u
-                    candidate_lambda = delta_lambda + correction.delta_lambda
-                    direction_score = dot(candidate_u, direction_u) +
-                        arc_length_alpha^2 * candidate_lambda * direction_lambda
-                    direction_score >= 0.0 || break
+                    cylindrical_arc_forward(candidate_u, direction_u) || break
                     @debug "arc bordered correction" load_start load_progress backward_error=correction.backward_error
                 elseif correction === nothing
                     break
@@ -1420,7 +1516,8 @@ Crisfield 球面弧长 geo 路径（Theory §6.10；λ 缩放本征应变增量�
 约束为 `‖Δu‖² + α²Δλ² = Δl²`。平衡残差采用代码约定
 `R = F_ext - f_int`，故修正分解为 `δu = K⁻¹R + δλ K⁻¹f̂`，
 其中 `f̂ = ∂R/∂λ = -∂f_int/∂λ` 在每个当前迭代状态重新差分。
-失败子步回滚位移/λ；损伤和塑性状态只在最终 `λ=1` 平衡验收后提交。
+接受的率无关子步推进私有损伤/塑性历史；失败试算不晋级。
+外部 MechState 只在最终 `λ=1` 平衡验收后发布一次。
 """
 function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64},
         param, ms::MechState; czm_workspace::CZMWorkspace,
@@ -1431,6 +1528,8 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64},
         eigenstrain=nothing, eigenstrain_ref=nothing,
         plasticity::Bool=false, prestress=nothing, boundary=nothing)
     eigenstrain === nothing && error("solve_czm_arc_geo_step: geo 弧长需要 eigenstrain（λ 的缩放对象）")
+    isfinite(visc_beta) && visc_beta == 1.0 || throw(ArgumentError(
+        "geometric arc_length requires rate-independent visc_beta=1"))
     isfinite(arc_length_alpha) && arc_length_alpha > 0.0 || throw(ArgumentError(
         "solve_czm_arc_geo_step: arc_length_alpha must be finite and positive, got $arc_length_alpha"))
     max_iter > 0 || throw(ArgumentError(
@@ -1440,39 +1539,51 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64},
     isfinite(tol) && tol > 0.0 || throw(ArgumentError(
         "solve_czm_arc_geo_step: tol must be finite and positive, got $tol"))
     ndof = 2 * size(czm_mesh.node, 1)
+    ne = size(czm_mesh.bulk_element, 1)
     n_coh = length(czm_mesh.cohesive_elements)
     result = CZMResult(ndof, n_coh)
     u = copy(ms.u_prev)
     gp_start = gp_history_for_step(ms, czm_mesh)
+    any(s -> s.D_visc != s.D, gp_start) && throw(ArgumentError(
+        "geometric arc_length cannot advance lagged GP viscous damage without physical-time relaxation"))
     gp_trial_states = similar(gp_start)
     gp_weights = NCweight(czm_mesh.czm_submesh.mesh_bonded.gs.order)[1]
     damage_states = aggregate_gp_damage_states(gp_start, gp_weights)
     committed_plastic_states, trial_plastic_states =
         prepare_plastic_state_buffers(ms, czm_mesh, plasticity)
     bc_dofs, bc_vals = extract_bc_dofs(czm_mesh, param; fix_inner=fix_inner, boundary=boundary)
-        boundary === nothing || apply_czm_dirichlet!(u,bc_dofs,bc_vals)
     validate_mechanical_boundary_mode(boundary,true)
     zero_bc_vals = zeros(Float64, length(bc_vals))
-    apply_czm_dirichlet!(u, bc_dofs, bc_vals)
     ws = assembly_workspace(czm_mesh; czm_workspace=czm_workspace)
     geom_cache = cohesive_geometry(czm_mesh; czm_workspace=czm_workspace)
 
-    eig_kw = (
-        geo_nl=true, plasticity=plasticity,
-        committed_plastic_states=committed_plastic_states,
-        trial_plastic_states=trial_plastic_states,
-        prestress=prestress)
-    mix(lam) = (dT=eigenstrain_ref === nothing ? lam .* eigenstrain.dT :
-                    eigenstrain_ref.dT .+ lam .* (eigenstrain.dT .- eigenstrain_ref.dT),
-                Δsn=eigenstrain_ref === nothing ? lam .* eigenstrain.Δsn :
-                    eigenstrain_ref.Δsn .+ lam .* (eigenstrain.Δsn .- eigenstrain_ref.Δsn),
-                Δsp=eigenstrain_ref === nothing ? lam .* eigenstrain.Δsp :
-                    eigenstrain_ref.Δsp .+ lam .* (eigenstrain.Δsp .- eigenstrain_ref.Δsp))
-    function assemble_at(ul, lam)
+    successful_load = require_mechanical_load_history(ms)
+    if ms.mechanics_initialized
+        eigenstrain_ref === nothing || eigenstrain_ref == successful_load || throw(ArgumentError(
+            "geometric arc reference differs from the last successful mechanical load"))
+        eigenstrain_ref = successful_load
+    end
+    # A fresh explicit reference is an initialization input. Only a truly
+    # fresh state without that input has the defined zero-load reference.
+    if eigenstrain_ref === nothing
+        eigenstrain_ref = (dT=zeros(ne), Δsn=zeros(ne), Δsp=zeros(ne))
+    end
+    for load in (eigenstrain,eigenstrain_ref)
+        all(a -> length(a)==ne,(load.dT,load.Δsn,load.Δsp)) || throw(DimensionMismatch(
+            "geometric arc eigenstrain shape"))
+        all(a -> all(isfinite,a),(load.dT,load.Δsn,load.Δsp)) || throw(ArgumentError(
+            "geometric arc eigenstrain must be finite"))
+    end
+    mix(lam) = (dT=eigenstrain_ref.dT .+ lam .* (eigenstrain.dT .- eigenstrain_ref.dT),
+                Δsn=eigenstrain_ref.Δsn .+ lam .* (eigenstrain.Δsn .- eigenstrain_ref.Δsn),
+                Δsp=eigenstrain_ref.Δsp .+ lam .* (eigenstrain.Δsp .- eigenstrain_ref.Δsp))
+    function assemble_at(ul, lam; gp=gp_start, plastic=committed_plastic_states,
+            gp_trial=gp_trial_states, plastic_trial=trial_plastic_states, beta=visc_beta)
         return assemble_coupled_system(czm_mesh, ul, param; czm_workspace=czm_workspace,
-            damage_states=damage_states, gp_damage_states=gp_start, gp_trial_states=gp_trial_states,
-            geom_cache=geom_cache, ws=ws, visc_beta=visc_beta, czm_model=czm_model,
-            eig_kw..., eigenstrain=mix(lam))
+            damage_states=damage_states, gp_damage_states=gp, gp_trial_states=gp_trial,
+            geom_cache=geom_cache, ws=ws, visc_beta=beta, czm_model=czm_model,
+            geo_nl=true, plasticity=plasticity, committed_plastic_states=plastic,
+            trial_plastic_states=plastic_trial,prestress=prestress,eigenstrain=mix(lam))
     end
     function residual_at(f_int, ul)
         R = F_ext .- f_int
@@ -1500,7 +1611,26 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64},
     reference_iter = 0
     reference_converged = false
     zero_external = zeros(Float64, ndof)
-    for _ in 1:max_iter
+    if ms.mechanics_initialized
+        norm(u[bc_dofs] - bc_vals) <= tol || throw(ArgumentError(
+            "geometric arc reference displacement is incompatible with the current Dirichlet boundary"))
+        K0,f0,_,_ = assemble_at(u,0.0;gp_trial=nothing,beta=0.0)
+        R0 = residual_at(f0,u)
+        norm(R0) <= tol || throw(ArgumentError(
+            "geometric arc accepted reference is not in equilibrium under the current load/boundary " *
+            "(residual=$(norm(R0)), tol=$tol)"))
+        if plasticity
+            all(zip(trial_plastic_states,committed_plastic_states)) do (trial,committed)
+                history_roundoff = 16eps(Float64) * max(1.0,abs(committed.kappa))
+                abs(trial.kappa-committed.kappa) <= history_roundoff &&
+                    norm(collect(trial.eps_p).-collect(committed.eps_p)) <= history_roundoff
+            end || throw(ArgumentError("geometric arc accepted reference would advance plastic history"))
+        end
+        reference_converged = true
+    else
+        apply_czm_dirichlet!(u,bc_dofs,bc_vals)
+    end
+    for _ in 1:(reference_converged ? 0 : max_iter)
         K0, f0, _, _ = assemble_at(u, 0.0)
         R0 = residual_at(f0, u)
         R0_norm = norm(R0)
@@ -1539,19 +1669,35 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64},
     reference_converged || error(
         "solve_czm_arc_geo_step: reference state is not in equilibrium " *
         "after $max_iter iterations (residual=$(norm(R0)))")
+    if !ms.mechanics_initialized
+        # Explicit fresh initialization can itself create irreversible state.
+        # Accept that equilibrated reference privately before following its path.
+        assemble_at(u,0.0)
+        reference_gp = clone_damage_states(gp_trial_states)
+        reference_plastic = plasticity ? clone_plastic_states(trial_plastic_states) : nothing
+        K0,f0,_,_ = assemble_at(u,0.0;gp=reference_gp,plastic=reference_plastic,
+            gp_trial=nothing,plastic_trial=plasticity ? clone_plastic_states(reference_plastic) : nothing,beta=0.0)
+        R0 = residual_at(f0,u)
+        norm(R0) <= tol || error(
+            "solve_czm_arc_geo_step: committed fresh reference is not in equilibrium (residual=$(norm(R0)))")
+        gp_start = reference_gp
+        committed_plastic_states = reference_plastic
+        damage_states = aggregate_gp_damage_states(gp_start,gp_weights)
+    end
     f_hat0 = load_direction_at(u, 0.0)
     K0_bc, _ = apply_bc_czm(K0, zeros(Float64, ndof);
                             bc_dofs=bc_dofs, bc_vals=zero_bc_vals)
-    tangent0 = K0_bc \ f_hat0
-    tangent_norm0 = sqrt(dot(tangent0, tangent0) + arc_length_alpha^2)
-    isfinite(tangent_norm0) && tangent_norm0 > 0.0 || error(
-        "solve_czm_arc_geo_step: invalid initial augmented tangent norm $tangent_norm0")
+    tangent0 = spherical_arc_tangent(K0_bc,f_hat0,nothing,0.0,arc_length_alpha;bc_dofs=bc_dofs)
+    tangent0 === nothing && error(
+        "solve_czm_arc_geo_step: singular initial tangent has no accepted branch direction")
+    tangent_norm0 = tangent0.augmented_norm
 
     λ = 0.0
     Δl0 = tangent_norm0 / n_load_steps
     Δl = Δl0
     Δl_min = Δl0 / 128.0
-    previous_tangent = Vector{Float64}()
+    previous_u_tangent = nothing
+    previous_lambda_tangent = 0.0
     total_iter = reference_iter
     step_count = 0
     residual_history = Float64[]
@@ -1571,24 +1717,24 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64},
         f_hat_start = load_direction_at(u_start, λ_start)
         K_start_bc, _ = apply_bc_czm(K_start, zeros(Float64, ndof);
                                      bc_dofs=bc_dofs, bc_vals=zero_bc_vals)
-        tangent = K_start_bc \ f_hat_start
-        augmented_norm = sqrt(dot(tangent, tangent) + arc_length_alpha^2)
-        isfinite(augmented_norm) && augmented_norm > 0.0 || error(
-            "solve_czm_arc_geo_step: invalid augmented tangent at λ=$λ_start")
-
-        direction = 1.0
-        if !isempty(previous_tangent)
-            augmented_tangent = vcat(tangent, arc_length_alpha)
-            dot(augmented_tangent, previous_tangent) < 0.0 && (direction = -1.0)
+        tangent = spherical_arc_tangent(K_start_bc,f_hat_start,previous_u_tangent,
+            previous_lambda_tangent,arc_length_alpha;bc_dofs=bc_dofs)
+        if tangent === nothing
+            Δl *= 0.5
+            Δl >= Δl_min || error(
+                "solve_czm_arc_geo_step: no usable augmented predictor at λ=$λ_start")
+            continue
         end
-        dλ_pred = direction * Δl / augmented_norm
-        if direction > 0.0 && dλ_pred > 1.0 - λ_start
+        predictor_scale = Δl / tangent.augmented_norm
+        dλ_pred = predictor_scale * tangent.delta_lambda
+        if dλ_pred > 1.0 - λ_start
+            predictor_scale *= (1.0 - λ_start) / dλ_pred
             dλ_pred = 1.0 - λ_start
         end
-        Δl_step = abs(dλ_pred) * augmented_norm
+        Δl_step = predictor_scale * tangent.augmented_norm
         Δl_step > 0.0 || error(
             "solve_czm_arc_geo_step: zero predictor step at λ=$λ_start")
-        u .= u_start .+ dλ_pred .* tangent
+        u .= u_start .+ predictor_scale .* tangent.delta_u
         λ = λ_start + dλ_pred
         apply_czm_dirichlet!(u, bc_dofs, bc_vals)
 
@@ -1597,49 +1743,74 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64},
         last_step_error = nothing
         for _ in 1:max_iter
             total_iter += 1
-            try
-                K, f_int, _, _ = assemble_at(u, λ)
-                R = residual_at(f_int, u)
-                Δu_bar = u .- u_start
-                Δλ_bar = λ - λ_start
-                g = dot(Δu_bar, Δu_bar) +
-                    arc_length_alpha^2 * Δλ_bar^2 - Δl_step^2
-                last_residual = norm(R)
-                push!(residual_history, last_residual)
-                if last_residual <= arc_step_tol &&
-                   abs(g) <= arc_step_tol * max(Δl_step^2, eps(Float64))
-                    step_ok = true
-                    break
-                end
-
-                K_bc, R_bc = apply_bc_czm(
-                    K, R; bc_dofs=bc_dofs, bc_vals=zero_bc_vals)
-                f_hat = load_direction_at(u, λ)
-                delta_u_R = K_bc \ R_bc
-                delta_u_F = K_bc \ f_hat
-                Δu, dλ, _ = spherical_arc_length_correction(
-                    Δu_bar, Δλ_bar, delta_u_R, delta_u_F,
-                    arc_length_alpha, Δl_step)
-                u .+= Δu
-                λ += dλ
-                apply_czm_dirichlet!(u, bc_dofs, bc_vals)
-            catch err
-                err isa ErrorException || rethrow()
-                last_step_error = sprint(showerror, err)
+            K, f_int, _, _ = assemble_at(u, λ)
+            R = residual_at(f_int, u)
+            Δu_bar = u .- u_start
+            Δλ_bar = λ - λ_start
+            g = dot(Δu_bar, Δu_bar) +
+                arc_length_alpha^2 * Δλ_bar^2 - Δl_step^2
+            last_residual = norm(R)
+            isfinite(last_residual) || error(
+                "solve_czm_arc_geo_step: non-finite substep residual")
+            push!(residual_history, last_residual)
+            if last_residual <= arc_step_tol &&
+               abs(g) <= arc_step_tol * max(Δl_step^2, eps(Float64))
+                step_ok = true
                 break
             end
+
+            K_bc, R_bc = apply_bc_czm(
+                K, R; bc_dofs=bc_dofs, bc_vals=zero_bc_vals)
+            f_hat = load_direction_at(u, λ)
+            correction = spherical_arc_corrector(K_bc,R_bc,f_hat,Δu_bar,Δλ_bar,
+                arc_length_alpha,Δl_step;bc_dofs=bc_dofs)
+            if correction === nothing
+                last_step_error = "singular augmented correction"
+                break
+            end
+            Δu,dλ,_ = correction
+            u .+= Δu
+            λ += dλ
+            apply_czm_dirichlet!(u, bc_dofs, bc_vals)
         end
 
+        # Reaching/overshooting the endpoint supplies only a Newton guess.
+        # Its history is accepted only after the strict final tolerance gate.
+        step_ok && λ >= 1.0 && break
+
+        if step_ok
+            candidate_gp = clone_damage_states(gp_trial_states)
+            candidate_plastic = plasticity ? clone_plastic_states(trial_plastic_states) : nothing
+            _,f_committed,_,_ = assemble_at(u,λ;gp=candidate_gp,plastic=candidate_plastic,
+                gp_trial=nothing,plastic_trial=plasticity ? clone_plastic_states(candidate_plastic) : nothing,
+                beta=0.0)
+            last_residual = norm(residual_at(f_committed,u))
+            if last_residual <= arc_step_tol
+                gp_start = candidate_gp
+                committed_plastic_states = candidate_plastic
+                damage_states = aggregate_gp_damage_states(gp_start,gp_weights)
+            else
+                step_ok = false
+                last_step_error = "committed substep is not in equilibrium"
+            end
+        end
         if step_ok
             Δu_step = u .- u_start
             Δλ_step = λ - λ_start
-            previous_tangent = vcat(Δu_step, arc_length_alpha * Δλ_step)
-            previous_norm = norm(previous_tangent)
+            previous_norm = hypot(norm(Δu_step),arc_length_alpha * Δλ_step)
             previous_norm > 0.0 || error(
                 "solve_czm_arc_geo_step: accepted a zero arc step at λ=$λ")
-            previous_tangent ./= previous_norm
+            previous_u_tangent = Δu_step ./ previous_norm
+            previous_lambda_tangent = Δλ_step / previous_norm
             push!(lambda_history, λ)
             push!(step_history, Δl_step)
+            observer = mechanical_step_observer[]
+            if observer !== nothing
+                observer((phase=:arc_geo_substep,lambda=λ,u=copy(u),
+                    gp_damage_states=clone_damage_states(gp_start),
+                    plastic_states=plasticity ? clone_plastic_states(committed_plastic_states) : nothing,
+                    residual=last_residual,arc_radius=Δl_step,ms=ms))
+            end
             continue
         end
 
@@ -1688,10 +1859,10 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64},
     # actual final λ=1 assembly immediately above defines the accepted GP state.
     committed_gp = clone_damage_states(gp_trial_states)
     damage_states = aggregate_gp_damage_states(committed_gp, gp_weights)
-    _, f_committed, separations, tractions = assemble_coupled_system(
-        czm_mesh,u,param; czm_workspace=czm_workspace,damage_states=damage_states,
-        gp_damage_states=committed_gp,geom_cache=geom_cache,ws=ws,
-        visc_beta=0.0,czm_model=czm_model,eig_kw...,eigenstrain=mix(1.0))
+    committed_plastic = plasticity ? clone_plastic_states(trial_plastic_states) : ms.plastic_states
+    _, f_committed, separations, tractions = assemble_at(u,1.0;
+        gp=committed_gp,plastic=plasticity ? committed_plastic : nothing,gp_trial=nothing,
+        plastic_trial=plasticity ? clone_plastic_states(committed_plastic) : nothing,beta=0.0)
     final_residual = norm(residual_at(f_committed,u))
     final_residual <= tol || error(
         "solve_czm_arc_geo_step: committed damage is not in equilibrium (residual=$final_residual)")
@@ -1701,7 +1872,7 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64},
     fill_czm_result!(result, u, damage_states, separations, tractions)
     commit_czm_state!(ms,czm_mesh,u,damage_states,committed_gp,dT_elem,Δsoc_n_elem,Δsoc_p_elem;
         geo_nl=true,eigenstrain=mix(1.0),
-        plastic_states=plasticity ? trial_plastic_states : ms.plastic_states)
+        plastic_states=committed_plastic)
     return result
 end
 
@@ -1792,7 +1963,7 @@ function _solve_czm_step_impl(czm_mesh::CohesiveMesh, ms::MechState, param, F_ex
     gp_arc = method in ("arc_length", "arclength", "arc-length") &&
         !czm_opt.geo_nonlinear
     if gp_arc && ms.gp_damage_states !== nothing &&
-       any(s -> abs(s.D - s.D_visc) > 1e-12, ms.gp_damage_states)
+       any(s -> s.D_visc != s.D, ms.gp_damage_states)
         throw(ArgumentError("nongeometric arc_length cannot advance lagged GP viscous damage without physical-time relaxation"))
     end
     if czm_opt.viscous_enabled && czm_opt.viscous_tau > 0.0 && method != "gp_basic"
