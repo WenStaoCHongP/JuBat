@@ -1259,8 +1259,8 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
         converged_substep = false
         last_R_norm = Inf
 
-        for iter in 1:max_iter
-            total_iter += 1
+        for iter in 1:(max_iter + 1)
+            iter <= max_iter && (total_iter += 1)
 
             K_total, f_int_total, separations, tractions = assemble_coupled_system(
                 czm_mesh, u, param; czm_workspace=czm_workspace,
@@ -1273,14 +1273,15 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
 
             R_norm = norm(R)
             last_R_norm = R_norm
-            substep_tol = tol * 10.0
-
-            if R_norm < substep_tol
+            if R_norm < tol
                 converged_substep = true
                 load_progress = target_progress
                 step_size = min(step_size * 1.25, step_size_max)
                 break
             end
+
+            # The last pass only judges the last permitted correction.
+            iter > max_iter && break
 
             K_bc, R_bc = apply_bc_czm(K_total, R; bc_dofs=bc_dofs, bc_vals=bc_vals)
             # R1-d：geo 路径与 basic 统一走对角均衡化（装配切线量级失衡，未均衡化
@@ -1344,9 +1345,7 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
     set_czm_residual!(R, u, bc_dofs, bc_vals)
     R_norm = norm(R)
 
-    final_tol = tol * 100.0
-
-    result.converged = load_progress >= 1.0 - 1e-12 && R_norm < final_tol
+    result.converged = load_progress >= 1.0 - 1e-12 && R_norm < tol
     result.iterations = total_iter
     result.residual_norm = R_norm
     result.displacement = u
@@ -1361,7 +1360,7 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
         committed_R = F_target-committed_force
         set_czm_residual!(committed_R,u,bc_dofs,bc_vals)
         result.residual_norm = norm(committed_R)
-        result.converged = result.residual_norm < final_tol
+        result.converged = result.residual_norm < tol
         if result.converged
             damage_states = committed_damage
             gp_start = committed_gp
@@ -1640,13 +1639,14 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64},
     final_residual = Inf
     separations = Vector{Tuple{Float64,Float64}}(undef, n_coh)
     tractions = Vector{Tuple{Float64,Float64}}(undef, n_coh)
-    for _ in 1:max_iter
-        total_iter += 1
+    for iter in 1:(max_iter + 1)
+        iter <= max_iter && (total_iter += 1)
         K, f_int, separations, tractions = assemble_at(u, λ)
         R = residual_at(f_int, u)
         final_residual = norm(R)
         push!(residual_history, final_residual)
         final_residual <= tol && break
+        iter > max_iter && break
         K_bc, R_bc = apply_bc_czm(K, R;
             bc_dofs=bc_dofs, bc_vals=zero_bc_vals)
         Δu = K_bc \ R_bc

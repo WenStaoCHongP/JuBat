@@ -143,25 +143,26 @@ end
 end
 
 @testset "C active plastic checkpoint carries and unloads" begin
-    # Reuse the B default-parameter synthetic opposite-sign SOC load checkpoint,
-    # captured on the same ntheta=8 collector topology; no temporary yield factor.
-    evidence=deserialize(joinpath(@__DIR__,"..","output","validate_case_batch_b_j2","original_repeat_candidate","repeat.bin"))
+    # Generate the original opposite-sign SOC load on the actual ntheta=8
+    # production path. The old partial snapshot omitted required GP history.
     c=fixture_c("geo");c.opt.czm.winding_prestress=false
     c.opt.czm.iter_method="load_substep";c.opt.czm.max_iter=200;c.opt.czm.tol=1e-8
     m=c.mesh["czm"];ms=JuBat.MechState(m)
-    @test length(evidence.displacement)==length(ms.u_prev)
-    @test size(evidence.states)==(size(m.bulk_element,1),4)
-    ms.u_prev=copy(evidence.displacement)
-    ms.plastic_states=map(s->JuBat.PlasticState(s.eps_p,s.kappa,s.sigma),evidence.states)
-    for (s,values) in zip(ms.damage_states,evidence.damage)
-        for (f,v) in zip(fieldnames(JuBat.DamageState),values);setfield!(s,f,v);end
+    ne=size(m.bulk_element,1);w=JuBat.CZMWorkspace(m,c.param)
+    eig=(dT=zeros(ne),Δsn=fill(-1.0,ne),Δsp=fill(1.0,ne))
+    for _ in 1:2
+        seeded=JuBat.solve_czm_step(m,ms,c.param,zeros(length(ms.u_prev)),c.opt.czm;
+            czm_workspace=w,dT_elem=eig.dT,Δsoc_n_elem=eig.Δsn,
+            Δsoc_p_elem=eig.Δsp,eigenstrain=eig)
+        @test seeded.converged
     end
+    @test ms.mechanics_initialized
+    @test size(ms.gp_damage_states)==(length(m.cohesive_elements),length(JuBat.NCweight(m.czm_submesh.mesh_bonded.gs.order)[1]))
+    @test size(ms.plastic_states)==(ne,4)
     JuBat.ensure_node_ref!(c,ms)
     println("C_ACTIVE_RESTORE max_kappa=",maximum(s.kappa for s in ms.plastic_states)," max_D=",maximum(s.D for s in ms.damage_states))
     @test maximum(s.kappa for s in ms.plastic_states)>0
     a=(y=copy((c.opt.per_element_spme ? JuBat.ModelInitialisation_MultiSPMe(c) : JuBat.ModelInitialisation(c))),mech=deepcopy(ms),t_global=0.0)
-    ms.mechanics_initialized=true
-    a=(;a...,mech=deepcopy(ms))
     a=(;a...,t_global=0.1)
     before=state_numbers(a);branchD=Any[]; rt=Dict{String,Any}()
     JuBat.branch_consumption_observer[]=ev->push!(branchD,copy(ev.D_elem))
