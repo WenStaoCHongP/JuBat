@@ -37,7 +37,7 @@ function SetCase(param_dim::Params, opt::Option, y0::Array=[])
             index["electrolyte lithium concentration"] = v0 .+ collect(1:mesh_el.nlen)
             index["electrolyte lithium concentration in negative electrode"] = v0 .+ collect(1:mesh_el_ne.nlen)
             index["electrolyte lithium concentration in positive electrode"] = v0 + mesh_el.nlen .- collect(mesh_el_pe.nlen - 1:-1:0)
-            index["electrolyte lithium concentration in separator"] = v0 + mesh_el_ne.nlen .+ collect(1: mesh_el_sp.nlen)
+            index["electrolyte lithium concentration in separator"] = v0 + mesh_el_ne.nlen - 1 .+ collect(1: mesh_el_sp.nlen)
             v0 += mesh_el.nlen
         end
     elseif opt.model == "P2D"
