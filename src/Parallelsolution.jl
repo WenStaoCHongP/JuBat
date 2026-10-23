@@ -229,10 +229,9 @@ function newton_iteration(I_e, V, ne, w, I_total, coeffs; tol_V=1e-8, tol_I=1e-1
 	n_active = length(active_idx)
 	all_active = (n_active == ne)
 
-	# 如果没有活跃单元，直接返回
-	if n_active == 0
-		return V, true, 0
-	end
+	# Empty activity is a terminal diagnosis owned by solve_branch_currents,
+	# not a solved voltage/current system.
+	n_active > 0 || throw(ArgumentError("branch-current Newton requires a nonempty active set"))
 
 	for iter in 1:max_iters
 		last_iter = iter
@@ -370,6 +369,10 @@ NaN/越界 D 显式失败，不当作无损或零面积。
   Newton；V=各支路 OCV(C1) 算术均值（诊断值，非求解所得公共端电压），
   写 Vsolve status=4.0 / converged=0.0 / iters=0.0，上层据此绕过电压截止。
 
+# 有效面积非零但电压活动集耗尽
+- I_e 全 0，V 为 OCV 均值诊断；写 status=5.0 / converged=0.0 / iters=0.0。
+- 这不是满足外加电流的解；CallModel 在装配和化学推进前明确失败。
+
 # 参数
 - `case`: 案例对象
 - `variables`: 变量字典
@@ -385,7 +388,7 @@ NaN/越界 D 显式失败，不当作无损或零面积。
 # 返回
 - `variables`: 更新后的变量字典
 - `I_e`: 各单元电流
-- `V`: 公共端电压（全失活静置时为 OCV 均值诊断值）
+- `V`: 公共端电压（status 4/5 时为 OCV 均值诊断值）
 """
 function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Float64},Float64}}, yt::Array{Float64}, t::Float64, I_total::Float64, areas::Vector{Float64}, Te_prev::Vector{Float64}, x_prev::Union{Nothing,Vector{Float64}}=nothing; yt_chem, D_elem::Union{Nothing,Vector{Float64}}=nothing)
 	ne = length(areas)
@@ -428,6 +431,16 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 		local_concentrations["electrolyte lithium concentration at separator Gauss point"] = sum(mesh_sp.gs.Ni .* ce_sp[mesh_sp.element[mesh_sp.gs.ele, :]], dims = 2)
 		prefactors = compute_prefactors(local_concentrations, case.param, mesh_ne, mesh_pe, mesh_sp)
 		coeffs[e] = compute_element_coefficients(e, Te_prev[e], case.param, prefactors, case.param.cell.T0)
+		if case.opt.mechanicalmodel == "full"
+			# Same fixed-state particle-stress voltage as Mechanicaloutput.
+			# It is independent of trial current, so dV/dI is unchanged.
+			cn = yt_e[case.index["negative particle lithium concentration"]]
+			cp = yt_e[case.index["positive particle lithium concentration"]]
+			sn = Calstressdisp(case.param.NE, case.mesh["negative particle"], cn, Te_prev[e])[2]::Float64
+			sp = Calstressdisp(case.param.PE, case.mesh["positive particle"], cp, Te_prev[e])[2]::Float64
+			C1 = coeffs[e].C1 - (2/3)*sp*case.param.PE.Omega + (2/3)*sn*case.param.NE.Omega
+			coeffs[e] = merge(coeffs[e], (; C1))
+		end
 	end
 
 	deactivated_mask = .!area_active
@@ -500,20 +513,23 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 	# 初始化电流（非活跃单元置零）
 	I_e = initialize_currents(ne, w, I_density_target, x_prev; active_mask=active_mask)
 
-	# 初始电压（活跃单元平均，无活跃单元则用 OCV 均值——既有全截止路径，保留原语义）
-	V = if isempty(active_idx)
+	# The empty voltage-active set has only an OCV diagnosis, never a common
+	# voltage/current equilibrium. Positive-area zero-current rest is nonempty.
+	voltage_exhausted = isempty(active_idx)
+	V = if voltage_exhausted
 		mean([coeffs[e].C1 for e in 1:ne])
 	else
 		mean([branch_voltage(coeffs[e], I_e[e]) for e in active_idx])
 	end
 
-	# 牛顿迭代（统一路径，active_mask 为空时直接跳过）
-	converged, last_iter = true, 0
-	if !isempty(active_idx)
+	converged, last_iter = false, 0
+	if voltage_exhausted
+		isfinite(V) || error("voltage-cutoff OCV diagnosis is non-finite")
+	else
 		V, converged, last_iter = newton_iteration(I_e, V, ne, w, I_density_target, coeffs; active_mask=active_mask)
 		converged = converged && abs(sum(a .* I_e) - I_total) <= 1e-10
+		converged || error("branch-current Newton solver failed to converge after $last_iter iterations")
 	end
-	converged || error("branch-current Newton solver failed to converge after $last_iter iterations")
 
 	# 边界检查
 	voltage_in_bounds, cutoff_type_global, _, _ = check_voltage_bounds(V, V_MIN, V_MAX, phi_scale, I_total, w, I_e)
@@ -524,9 +540,9 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 	variables["thermal2D element branch current [A]"] = case.param.scale.I_typ .* a .* I_e
 	variables["thermal2D common voltage"] = V
 	variables["thermal2D common voltage V"] = V * phi_scale
-	variables["thermal2D Vsolve status"] = 3.0
+	variables["thermal2D Vsolve status"] = voltage_exhausted ? 5.0 : 3.0
 	variables["thermal2D Vsolve iters"] = Float64(last_iter)
-	variables["thermal2D Vsolve converged"] = 1.0
+	variables["thermal2D Vsolve converged"] = Float64(converged)
 	variables["thermal2D n_active_elements"] = Float64(sum(active_mask))
 	variables["thermal2D n_cutoff_elements"] = Float64(ci.n_cutoff)
 	variables["thermal2D n_deactivated_elements"] = Float64(sum(deactivated_mask))

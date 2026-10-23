@@ -7,11 +7,11 @@
 - 验证循环求解器可靠性
 
 循环参数：
-- 循环次数：1次（可调整）
+- 循环次数：10次（可调整）
 - 充放电倍率：1C (5A)
-- 放电：2000s 或 截止电压 2.5V
+- 放电：1800s 或 截止电压 2.5V
 - 静置1：1000s（锂扩散过程）
-- 充电：2000s 或 截止电压 4.2V
+- 充电：1800s 或 截止电压 4.2V
 - 静置2：1000s（锂扩散过程）
 
 输出：
@@ -27,9 +27,11 @@ using LinearAlgebra, SparseArrays, Statistics, Plots, Printf
 include(joinpath(@__DIR__, "../../src/JuBat.jl"))
 
 const OUTPUT_DIR = joinpath(@__DIR__, "..", "..", "output", "cycling_electrochem_thermal")
-mkpath(OUTPUT_DIR)
 
-function main()
+function main(; cycle_opt::JuBat.CycleOption=JuBat.CycleOption(
+        n_cycles=10, t_discharge=1800.0, t_rest1=1000.0,
+        t_charge=1800.0, t_rest2=1000.0, SOC_init=0.65,
+        dt_cycle=[1.0, 10.0]), plot_results::Bool=true)
     println("="^70)
     println("电化学-热耦合循环仿真验证")
     println("="^70)
@@ -65,7 +67,7 @@ function main()
     opt.thermal_dim = "2D"
     opt.cool_method = "tab"
     opt.czm.enabled = false
-    # 当 thermalmodel = "distributed2D" 时自动启用多SPMe并行模式
+    opt.per_element_spme = true  # 显式启用本示例的多SPMe模式
     
     println("OK: 参数设置完成")
     println("  模型: SPMe + 分布式热模型")
@@ -82,7 +84,7 @@ function main()
     # 热网格（使用较少单元数以加快验证速度）
     n_theta = 40  # 周向单元数
     mesh_data = JuBat.jellyroll_collector_seed_mesh(case.param; nθ=n_theta, gsorder=2)
-    JuBat.setup_thermal2D_mesh!(case, mesh_data)
+    case = JuBat.setup_thermal2D_mesh(case, mesh_data)
     mesh_th = case.mesh["thermal2D"]
     
     ne = size(mesh_th.element, 1)
@@ -99,17 +101,7 @@ function main()
     # ========================================================================
     println("\n[3/5] 设置循环参数...")
     
-    # 创建循环选项
-    # 循环顺序：放电 → 静置1 → 充电 → 静置2
-    cycle_opt = JuBat.CycleOption(
-        n_cycles = 10,           # 循环次数（验证用1次）
-        t_discharge = 1800.0,   # 放电时长 (s)
-        t_rest1 = 1000.0,       # 放电后静置 (s) - 锂扩散
-        t_charge = 1800.0,      # 充电时长 (s)
-        t_rest2 = 1000.0,       # 充电后静置 (s) - 锂扩散
-        SOC_init = 0.65,         # 初始SOC设为65%（避免过高初始SOC导致的异常库伦效率）
-        dt_cycle = [1.0, 10.0]  # 时间步长范围 [min, max] (s)
-    )
+    # 循环顺序：放电 → 静置1 → 充电 → 静置2；默认参数在main入口定义。
     
     println("OK: 循环参数设置完成")
     @printf("  循环次数: %d\n", cycle_opt.n_cycles)
@@ -132,12 +124,10 @@ function main()
     println("\n[4/5] 运行循环仿真...")
     println("  注意：静置阶段将继承电化学状态并继续锂扩散过程")
     
-    result = nothing
-    try
+    result = try
         # 不使用 CZM，传入 nothing
-        result = JuBat.solve_cycling(case, cycle_opt, nothing; 
-                                     verbose=true, save_detailed=true)
-        println("\nOK: 循环仿真完成")
+        JuBat.solve_cycling(case, cycle_opt, nothing;
+                           verbose=true, save_detailed=true)
     catch e
         println("\nERROR: 仿真失败: $e")
         println("\n详细错误信息:")
@@ -145,25 +135,17 @@ function main()
             showerror(stdout, exc, bt)
             println()
         end
-        return nothing
+        rethrow()
     end
-    
-    if result === nothing
-        println("仿真未返回结果")
-        return nothing
-    end
+    println("\nOK: 循环仿真完成")
     
     # ========================================================================
     # 5. 结果可视化
     # ========================================================================
-    println("\n[5/5] 生成结果图像...")
-    
-    # 确保输出目录存在
-    isdir(OUTPUT_DIR) || mkpath(OUTPUT_DIR)
-    
     cycles = result.cycle_idx
-    
-    if length(cycles) > 0
+    if plot_results && length(cycles) > 0
+        println("\n[5/5] 生成结果图像...")
+        mkpath(OUTPUT_DIR)
         # 图1: 容量和温度（主要验证图）
         p1 = plot(layout=(2, 1), size=(800, 600))
 
@@ -244,9 +226,11 @@ function main()
         end
     end
     
-    println("\n  【生成的图像】")
-    println("    1. ", joinpath(OUTPUT_DIR, "cycle_example_results.png"), " - 容量和温度")
-    println("    2. ", joinpath(OUTPUT_DIR, "cycle_example_ce.png"), " - 库伦效率")
+    if plot_results && length(cycles) > 0
+        println("\n  【生成的图像】")
+        println("    1. ", joinpath(OUTPUT_DIR, "cycle_example_results.png"), " - 容量和温度")
+        println("    2. ", joinpath(OUTPUT_DIR, "cycle_example_ce.png"), " - 库伦效率")
+    end
     
     println("\n" * "="^70)
     println("验证完成")
@@ -255,5 +239,7 @@ function main()
     return result
 end
 
-# 运行主函数
-result = main()
+# 直接执行保留默认示例；include只加载入口，允许明确的短工况与无图调用。
+if abspath(PROGRAM_FILE) == @__FILE__
+    result = main()
+end

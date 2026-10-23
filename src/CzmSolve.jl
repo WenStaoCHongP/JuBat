@@ -514,7 +514,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
                     czm_linear_solve(K_bc, R_bc, bc_dofs; ws=ws_basic)
                 end
             catch err
-                bc_dofs isa MechanicalBCDOFs && err isa ArgumentError && rethrow()
+                err isa Union{SingularException,ZeroPivotException} || rethrow()
                 break
             end
 
@@ -890,7 +890,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
             Δu = try
                 czm_linear_solve(K_bc, R_bc, bc_dofs; ws=ws)
             catch err
-                bc_dofs isa MechanicalBCDOFs && err isa ArgumentError && rethrow()
+                err isa Union{SingularException,ZeroPivotException} || rethrow()
                 break
             end
             all(isfinite, Δu) || break

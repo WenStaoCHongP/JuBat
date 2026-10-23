@@ -120,6 +120,16 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     variables, I_e, Vc = solve_branch_currents(case, variables, yt_representative, t, I_total, areas, Te_prev, nothing; D_elem=D_elem_area_loss, yt_chem=yt_chem)
     t_branch_s = (time_ns() - t_branch_ns) * 1e-9
 
+    # Voltage-exhausted positive area cannot carry the requested current.
+    # Keep status4's legitimate zero-current diffusion/thermal mode intact.
+    if variables["thermal2D Vsolve status"] == 5.0
+        n_active = variables["thermal2D n_active_elements"]
+        error("MultiSPMe voltage cutoff exhausted the active set: status=5, " *
+            "n_active=$n_active, " *
+            "I_total=$I_total (normalized), t=$t (normalized), " *
+            "time_s=$(t * case.param.scale.t0); refusing SPMe/thermal assembly")
+    end
+
     # 任务63 B2（R4/5.5）：可选分流消费观察点——每次实际消费后原位回调，惰性无开销。
     # 事件携带真实消费输入（D_elem、areas）与产出（I_e、w、A_eff、活动集），t 为归一化时间。
     obs_branch = branch_consumption_observer[]
