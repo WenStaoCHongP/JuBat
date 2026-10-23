@@ -47,8 +47,14 @@ end
     geo_nonlinear::Bool = false          # 完全 Green-Lagrange TL 残差 + 标准初应力 K_G（Batch 2）
     winding_prestress::Bool = false      # 卷绕预应力初始应力场 σ₀(r)，缺参即 error（Batch 2'）
     j2_plasticity::Bool = false          # PCC/NCC 平面应力一致 J2 返回映射，缺 sigma_y 即 error（Batch 3）
-    continuous_feedback::Bool = false    # 连续损伤–电–热反馈 + 界面热阻（Batch 6）
+    continuous_feedback::Bool = false    # 未实现的连续电热反馈/界面热阻；true在case/求解入口显式拒绝
     friction_mu::Float64 = 0.10          # SP Coulomb 摩擦系数（Batch 8 预留，当前无消费者）
+end
+
+function check_continuous_feedback(czm::CzmOptions)
+    czm.continuous_feedback && throw(ArgumentError(
+        "continuous_feedback=true is not implemented; damage-dependent interface thermal resistance remains disabled"))
+    return nothing
 end
 
 @with_kw mutable struct Option

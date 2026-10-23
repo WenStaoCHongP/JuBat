@@ -211,7 +211,7 @@ end
 - `CyclingResult`: 循环结果汇总
 """
 function solve_cycling(case::Case, cycle_opt::CycleOption, mechanical_seed=nothing;verbose::Bool=true, save_detailed::Bool=false,variables::Dict{String,Any}=Dict{String,Any}())
-
+    check_continuous_feedback(case.opt.czm)
     if case.opt.czm.enabled
         case.mesh["czm"] # Enabled mechanics requires its real topology.
     end
