@@ -261,7 +261,7 @@ function assemble_czm_system(
                 if gp_trial_states !== nothing
                     gp_trial_states[i, g] = new_state
                 end
-                dT_dδ = bilinear_tangent(δ_n, δ_t, damage_state, ip, czm_model; visc_beta=visc_beta)
+                dT_dδ = _bilinear_tangent(δ_n, δ_t, damage_state, new_state, ip, czm_model, visc_beta)
 
                 J = L / 2.0
                 wJ = w * J

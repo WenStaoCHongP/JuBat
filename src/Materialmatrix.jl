@@ -205,9 +205,15 @@ end
 function bilinear_tangent(δ_n::Float64, δ_t::Float64,
         damage_state::DamageState, ip::CurrentCollector, czm_model::String;
         visc_beta::Float64=1.0)
-    dT_dδ = zeros(Float64, 2, 2)
     _, _, _, trial = bilinear_traction_state(δ_n, δ_t, damage_state,
         ip, czm_model; visc_beta=visc_beta)
+    return _bilinear_tangent(δ_n, δ_t, damage_state, trial, ip, czm_model, visc_beta)
+end
+
+function _bilinear_tangent(δ_n::Float64, δ_t::Float64,
+        previous::DamageState, trial::DamageState, ip::CurrentCollector,
+        czm_model::String, visc_beta::Float64)
+    dT_dδ = zeros(Float64, 2, 2)
     retained = 1.0 - trial.D_visc
     dT_dδ[1, 1] = if δ_n >= 0.0
         retained * ip.K_n
@@ -220,7 +226,7 @@ function bilinear_tangent(δ_n::Float64, δ_t::Float64,
         retained * ip.K_t
     end
 
-    _, q_visc = bilinear_damage_gradient(δ_n, δ_t, damage_state,
+    _, q_visc = bilinear_damage_gradient(δ_n, δ_t, previous,
         trial, ip, czm_model, visc_beta)
     if δ_n > 0.0
         dT_dδ[1, 1] -= ip.K_n * δ_n * q_visc[1]
