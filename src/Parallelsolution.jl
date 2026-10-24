@@ -338,7 +338,7 @@ end
 # ========================================================================
 
 """
-	solve_branch_currents(case, variables, yt, t, I_total, areas, Te_prev, x_prev; yt_chem, D_elem=nothing)
+	solve_branch_currents(case, variables, t, I_total, areas, Te_prev, x_prev; yt_chem, D_elem=nothing)
 
 非线性分流求解器（精简版）。活动集 = 面积活跃 ∩ 电压截止活跃。
 
@@ -367,7 +367,6 @@ NaN/越界 D 显式失败，不当作无损或零面积。
 # 参数
 - `case`: 案例对象
 - `variables`: 变量字典
-- `yt`: 状态向量
 - `t`: 时间
 - `I_total`: 总电流（无量纲）
 - `areas`: 各单元面积
@@ -381,7 +380,7 @@ NaN/越界 D 显式失败，不当作无损或零面积。
 - `I_e`: 各单元电流
 - `V`: 公共端电压（status 4/5 时为 OCV 均值诊断值）
 """
-function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Float64},Float64}}, yt::Array{Float64}, t::Float64, I_total::Float64, areas::Vector{Float64}, Te_prev::Vector{Float64}, x_prev::Union{Nothing,Vector{Float64}}=nothing; yt_chem, D_elem::Union{Nothing,Vector{Float64}}=nothing)
+function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Float64},Float64}}, t::Float64, I_total::Float64, areas::Vector{Float64}, Te_prev::Vector{Float64}, x_prev::Union{Nothing,Vector{Float64}}=nothing; yt_chem, D_elem::Union{Nothing,Vector{Float64}}=nothing)
 	ne = length(areas)
 	# 渐进式有效面积损失：无阈值 factor = 1 - D（仅开关开启时消费 D）
 	if case.opt.czm.area_loss_enabled && D_elem !== nothing

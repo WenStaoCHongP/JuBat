@@ -44,7 +44,7 @@ function activity_branch(c,y; current=0.5,damage=nothing,heterogeneous=false)
     end
     T=fill(c.param.cell.T0,ne)
     vars=JuBat.StandardVariables(c,1)
-    JuBat.solve_branch_currents(c,vars,mean(local_y),0.0,current,
+    JuBat.solve_branch_currents(c,vars,0.0,current,
         c.mesh["thermal2D element area"],T,nothing;yt_chem=local_y,D_elem=damage)
 end
 

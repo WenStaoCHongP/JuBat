@@ -1,4 +1,52 @@
+# 多 SPMe 输出按热单元顺序保存；场量在历史矩阵中按单元连续排列行。
+# PostProcessing 将场量恢复为（内部自由度，单元，时间），标量为（单元，时间）。
+const SPME_ELEMENT_CHEMICAL_OUTPUT_KEYS = (
+    "negative particle lithium concentration",
+    "positive particle lithium concentration",
+    "negative particle surface lithium concentration",
+    "positive particle surface lithium concentration",
+    "electrolyte lithium concentration",
+    "electrolyte lithium concentration in negative electrode",
+    "electrolyte lithium concentration in positive electrode",
+    "electrolyte lithium concentration in separator",
+    "electrolyte lithium concentration at negative electrode Gauss point",
+    "electrolyte lithium concentration at positive electrode Gauss point",
+    "electrolyte lithium concentration at separator Gauss point",
+    "negative electrode exchange current density",
+    "positive electrode exchange current density",
+    "negative electrode interfacial current density",
+    "positive electrode interfacial current density",
+    "negative electrode overpotential",
+    "positive electrode overpotential",
+    "negative electrode open circuit potential",
+    "positive electrode open circuit potential",
+)
+
+const SPME_ELEMENT_MECHANICAL_OUTPUT_KEYS = (
+    "negative particle center radial stress",
+    "positive particle center radial stress",
+    "negative particle surface tangential stress",
+    "positive particle surface tangential stress",
+    "negative particle surface displacement",
+    "positive particle surface displacement",
+    "negative particle stress coupling diffusion coefficient",
+    "positive particle stress coupling diffusion coefficient",
+    "negative particle concentration at gauss point",
+    "positive particle concentration at gauss point",
+)
+
+function spme_element_output_keys(case::Case)
+    if case.opt.mechanicalmodel == "full"
+        return (SPME_ELEMENT_CHEMICAL_OUTPUT_KEYS..., SPME_ELEMENT_MECHANICAL_OUTPUT_KEYS...)
+    end
+    return SPME_ELEMENT_CHEMICAL_OUTPUT_KEYS
+end
+
 function StandardVariables(case::Case, num::Int64)
+    n_spme = 1
+    if case.opt.model == "SPMe" && case.opt.thermalmodel == "distributed2D"
+        n_spme = size(case.mesh["thermal2D"].element, 1)
+    end
     Nrn = case.mesh["negative particle"].nlen
     Nrp = case.mesh["positive particle"].nlen
     if case.opt.model == "SPM" || case.opt.model == "SPMe"
@@ -14,36 +62,36 @@ function StandardVariables(case::Case, num::Int64)
     end
 
     variables = Dict{String, Union{Array{Float64}, Float64}}(
-        "negative particle lithium concentration" => zeros(Float64, Nrn, num),
-        "positive particle lithium concentration" => zeros(Float64, Nrp, num),
+        "negative particle lithium concentration" => zeros(Float64, Nrn * n_spme, num),
+        "positive particle lithium concentration" => zeros(Float64, Nrp * n_spme, num),
         "negative particle averaged lithium concentration" => zeros(Float64, Nn, num),
         "positive particle averaged lithium concentration" => zeros(Float64, Np, num),
-        "negative particle surface lithium concentration" => zeros(Float64, Nn, num),
-        "positive particle surface lithium concentration" => zeros(Float64, Np, num),
+        "negative particle surface lithium concentration" => zeros(Float64, Nn * n_spme, num),
+        "positive particle surface lithium concentration" => zeros(Float64, Np * n_spme, num),
         "negative electrode porosity" => zeros(Float64, Nn, num),
         "positive electrode porosity" => zeros(Float64, Np, num),
         "negative electrode temperature" => zeros(Float64, Nn, num),
         "positive electrode temperature" => zeros(Float64, Np, num),
-        "negative electrode exchange current density" => zeros(Float64, Nn, num),
-        "positive electrode exchange current density" => zeros(Float64, Np, num),
-        "negative electrode interfacial current density" => zeros(Float64, Nn, num),
-        "positive electrode interfacial current density" => zeros(Float64, Np, num),
-        "negative electrode overpotential" => zeros(Float64, Nn, num),
-        "positive electrode overpotential" => zeros(Float64, Np, num),
-        "negative electrode open circuit potential" => zeros(Float64, Nn, num),
-        "positive electrode open circuit potential" => zeros(Float64, Np, num),
-        "negative particle center radial stress" => zeros(Float64, Nn, num),
-        "positive particle center radial stress" => zeros(Float64, Np, num),
-        "negative particle surface tangential stress" => zeros(Float64, Nn, num),
-        "positive particle surface tangential stress" => zeros(Float64, Np, num),
-        "negative particle surface displacement" => zeros(Float64, Nn, num),
-        "positive particle surface displacement" => zeros(Float64, Np, num),
-        "negative particle concentration at gauss point" => zeros(Float64,  Nn* case.opt.Nrn* case.opt.gsorder, num),
-        "positive particle concentration at gauss point" => zeros(Float64,  Np* case.opt.Nrp* case.opt.gsorder, num),
+        "negative electrode exchange current density" => zeros(Float64, Nn * n_spme, num),
+        "positive electrode exchange current density" => zeros(Float64, Np * n_spme, num),
+        "negative electrode interfacial current density" => zeros(Float64, Nn * n_spme, num),
+        "positive electrode interfacial current density" => zeros(Float64, Np * n_spme, num),
+        "negative electrode overpotential" => zeros(Float64, Nn * n_spme, num),
+        "positive electrode overpotential" => zeros(Float64, Np * n_spme, num),
+        "negative electrode open circuit potential" => zeros(Float64, Nn * n_spme, num),
+        "positive electrode open circuit potential" => zeros(Float64, Np * n_spme, num),
+        "negative particle center radial stress" => zeros(Float64, Nn * n_spme, num),
+        "positive particle center radial stress" => zeros(Float64, Np * n_spme, num),
+        "negative particle surface tangential stress" => zeros(Float64, Nn * n_spme, num),
+        "positive particle surface tangential stress" => zeros(Float64, Np * n_spme, num),
+        "negative particle surface displacement" => zeros(Float64, Nn * n_spme, num),
+        "positive particle surface displacement" => zeros(Float64, Np * n_spme, num),
+        "negative particle concentration at gauss point" => zeros(Float64, Nn * case.opt.Nrn * case.opt.gsorder * n_spme, num),
+        "positive particle concentration at gauss point" => zeros(Float64, Np * case.opt.Nrp * case.opt.gsorder * n_spme, num),
         "negative particle surface tangential stress at gauss point" => zeros(Float64, Ne_ngs, num),
         "positive particle surface tangential stress at gauss point" => zeros(Float64, Ne_pgs, num),
-        "negative particle stress coupling diffusion coefficient" => zeros(Float64, Nn, num),
-        "positive particle stress coupling diffusion coefficient" => zeros(Float64, Np, num),
+        "negative particle stress coupling diffusion coefficient" => zeros(Float64, Nn * n_spme, num),
+        "positive particle stress coupling diffusion coefficient" => zeros(Float64, Np * n_spme, num),
         "cell voltage" => zeros(Float64, 1, num),
         "time" => zeros(Float64, 1, num),
         "cell current" => zeros(Float64, 1, num),
@@ -57,13 +105,13 @@ function StandardVariables(case::Case, num::Int64)
         Ne_ngs = case.opt.Nn * case.opt.gsorder
         Ne_pgs = case.opt.Np * case.opt.gsorder
         Ne_spgs = case.opt.Ns * case.opt.gsorder
-        variables["electrolyte lithium concentration"] = zeros(Float64, Ne, num)
-        variables["electrolyte lithium concentration in negative electrode"] = zeros(Float64, Ne_n, num)
-        variables["electrolyte lithium concentration in positive electrode"] = zeros(Float64, Ne_p, num)
-        variables["electrolyte lithium concentration in separator"] = zeros(Float64, Ne_sp, num)
-        variables["electrolyte lithium concentration at negative electrode Gauss point"] = zeros(Float64, Ne_ngs, num)
-        variables["electrolyte lithium concentration at positive electrode Gauss point"] = zeros(Float64, Ne_pgs, num)
-        variables["electrolyte lithium concentration at separator Gauss point"] = zeros(Float64, Ne_spgs, num)
+        variables["electrolyte lithium concentration"] = zeros(Float64, Ne * n_spme, num)
+        variables["electrolyte lithium concentration in negative electrode"] = zeros(Float64, Ne_n * n_spme, num)
+        variables["electrolyte lithium concentration in positive electrode"] = zeros(Float64, Ne_p * n_spme, num)
+        variables["electrolyte lithium concentration in separator"] = zeros(Float64, Ne_sp * n_spme, num)
+        variables["electrolyte lithium concentration at negative electrode Gauss point"] = zeros(Float64, Ne_ngs * n_spme, num)
+        variables["electrolyte lithium concentration at positive electrode Gauss point"] = zeros(Float64, Ne_pgs * n_spme, num)
+        variables["electrolyte lithium concentration at separator Gauss point"] = zeros(Float64, Ne_spgs * n_spme, num)
     end
     # extra variables for P2D
     if case.opt.model == "P2D"

@@ -74,7 +74,7 @@ function compare_voltage_state(record)
     nchem = c.index["SPMe chemical block length"]
     local_y = [copy(y[(e - 1) * nchem + 1:e * nchem]) for e in 1:ne]
     variables = JuBat.StandardVariables(c, 1)
-    vars, currents, vc = JuBat.solve_branch_currents(c, variables, mean(local_y),
+    vars, currents, vc = JuBat.solve_branch_currents(c, variables,
         t, event.I_total, event.areas, event.Te_prev, nothing;
         D_elem=event.D_elem, yt_chem=local_y)
     # Replayed diagnostics are explicitly distinguished from the actual event.
@@ -170,7 +170,7 @@ function instant_voltage_check(c, y, t, label)
     areas = c.mesh["thermal2D element area"]
     total = c.opt.Current(t*c.param.scale.t0)/c.param.scale.I_typ
     vars, currents, vc = JuBat.solve_branch_currents(c, JuBat.StandardVariables(c,1),
-        mean(local_y), t, total, areas, te, nothing; D_elem=nothing, yt_chem=local_y)
+        t, total, areas, te, nothing; D_elem=nothing, yt_chem=local_y)
     local_v = zeros(ne); zero_v = zeros(ne); delta = zeros(ne); derivative = zeros(ne)
     stress_types = Set{String}()
     for e in 1:ne

@@ -1,20 +1,45 @@
 function PostProcessing(case::Case, variables::Dict{String, Union{Array{Float64},Float64}}, v::Int64)
     result = Dict()
+    multi_spme = case.opt.model == "SPMe" && case.opt.thermalmodel == "distributed2D"
     result["time [s]"]= variables["time"][1:v] * case.param.scale.t0
     result["cell voltage [V]"]= variables["cell voltage"][1:v] * case.param.scale.phi
     result["cell current [A]"]= variables["cell current"][1:v] * case.param_dim.cell.I1C
     result["temperature [K]"] = variables["temperature"][1:v] * case.param_dim.scale.T_ref
-    result["negative particle center radial stress[Pa]"] = variables["negative particle center radial stress"][:,1:v] * case.param.scale.E_n
-    result["positive particle center radial stress[Pa]"] = variables["positive particle center radial stress"][:,1:v] * case.param.scale.E_p
-    result["negative particle surface tangential stress[Pa]"] = variables["negative particle surface tangential stress"][:,1:v] * case.param.scale.E_n
-    result["positive particle surface tangential stress[Pa]"] = variables["positive particle surface tangential stress"][:,1:v] * case.param.scale.E_p
-    result["negative particle surface displacement[m]"] = variables["negative particle surface displacement"][:,1:v] * case.param.scale.r0
-    result["positive particle surface displacement[m]"] = variables["positive particle surface displacement"][:,1:v] * case.param.scale.r0
+    if !multi_spme || case.opt.mechanicalmodel == "full"
+        result["negative particle center radial stress[Pa]"] = variables["negative particle center radial stress"][:,1:v] * case.param.scale.E_n
+        result["positive particle center radial stress[Pa]"] = variables["positive particle center radial stress"][:,1:v] * case.param.scale.E_p
+        result["negative particle surface tangential stress[Pa]"] = variables["negative particle surface tangential stress"][:,1:v] * case.param.scale.E_n
+        result["positive particle surface tangential stress[Pa]"] = variables["positive particle surface tangential stress"][:,1:v] * case.param.scale.E_p
+        result["negative particle surface displacement[m]"] = variables["negative particle surface displacement"][:,1:v] * case.param.scale.r0
+        result["positive particle surface displacement[m]"] = variables["positive particle surface displacement"][:,1:v] * case.param.scale.r0
+    end
     if case.opt.model == "SPM"
         result["negative particle lithium concentration [mol/m^3]"] = variables["negative particle lithium concentration"][:,1:v] * case.param.scale.cn_max
         result["positive particle lithium concentration [mol/m^3]"] = variables["positive particle lithium concentration"][:,1:v] * case.param.scale.cp_max
         result["negative particle surface lithium concentration [mol/m^3]"] = variables["negative particle surface lithium concentration"][1:v] * case.param.scale.cn_max
         result["positive particle surface lithium concentration [mol/m^3]"] = variables["positive particle surface lithium concentration"][1:v] * case.param.scale.cp_max
+    elseif multi_spme
+        ne = size(case.mesh["thermal2D"].element, 1)
+        # 历史行按单元连续存储，公开场量显式恢复内部自由度与单元两个维度。
+        for (key, ndof, scale) in (
+            ("negative particle lithium concentration", case.mesh["negative particle"].nlen, case.param.scale.cn_max),
+            ("positive particle lithium concentration", case.mesh["positive particle"].nlen, case.param.scale.cp_max),
+            ("electrolyte lithium concentration", case.mesh["electrolyte"].nlen, case.param.scale.ce),
+        )
+            result[key * " [mol/m^3]"] = reshape(variables[key][:, 1:v], ndof, ne, v) .* scale
+        end
+        for (electrode, c_scale) in (("negative", case.param.scale.cn_max), ("positive", case.param.scale.cp_max))
+            key = electrode * " particle surface lithium concentration"
+            result[key * " [mol/m^3]"] = variables[key][:, 1:v] * c_scale
+            for quantity in ("exchange current density", "interfacial current density")
+                key = electrode * " electrode " * quantity
+                result[key * " [A/m^2]"] = variables[key][:, 1:v] * case.param.scale.j
+            end
+            for quantity in ("overpotential", "open circuit potential")
+                key = electrode * " electrode " * quantity
+                result[key * " [V]"] = variables[key][:, 1:v] * case.param.scale.phi
+            end
+        end
     elseif case.opt.model == "SPMe"
         result["negative particle lithium concentration [mol/m^3]"] = variables["negative particle lithium concentration"][:,1:v] * case.param.scale.cn_max
         result["positive particle lithium concentration [mol/m^3]"] = variables["positive particle lithium concentration"][:,1:v] * case.param.scale.cp_max

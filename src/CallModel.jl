@@ -57,7 +57,7 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     nT = mesh_th.nlen
     param = case.param
     
-    # 初始化 variables（提前，以便后续缓存/读取中使用）
+    # 唯一完整输出容器；电化学量由各单元真实结果填入。
     variables = StandardVariables(case, 1)
     
     # 1) 解析状态向量
@@ -72,7 +72,6 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     
     # 2) 使用缓存的元素面积（网格不变量）
     areas = case.mesh["thermal2D element area"]
-    variables["thermal2D element area"] = areas
     
     Te_prev = zeros(Float64, ne)
     @inbounds for e in 1:ne
@@ -81,21 +80,11 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     end
     # 3) 分流求解（获取 I_e）
     # 使用与 SPMe 变量一致的电流无量纲尺度（param.scale.I_typ）
-    I_total = case.opt.Current(t * case.param.scale.t0) / case.param.scale.I_typ
+    I_applied = case.opt.Current(t * case.param.scale.t0)
+    I_total = I_applied / case.param.scale.I_typ
     
-    # 更新 variables（用于传递给分流求解器）
-    variables["cell current"] = I_total
-    variables["thermal2D temperature at nodes"] = T_nodes
-    variables["thermal2D element area"] = areas
-    
-    # 平均状态仅用于顶层代表量；分流电压显式使用各支路 yt_chem[e] 和 Te_prev[e]。
-    yt_representative = mean(yt_chem)
-    T_rep = mean(Te_prev)
-    vars_rep = SPMe_variables(case, yt_representative, t; I_app=I_total, T_e=T_rep, workspace=StandardVariables(case, 1))
-    for (k, v) in vars_rep
-        variables[k] = v
-    end
-    # 保留热相关场
+    # 结果电流沿用 I1C 尺度；分流方程使用上面的 I_typ 尺度。
+    variables["cell current"] = I_applied / case.param_dim.cell.I1C
     variables["thermal2D temperature at nodes"] = T_nodes
     variables["thermal2D element area"] = areas
 
@@ -117,7 +106,7 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     end
 
     t_branch_ns = time_ns()
-    variables, I_e, Vc = solve_branch_currents(case, variables, yt_representative, t, I_total, areas, Te_prev, nothing; D_elem=D_elem_area_loss, yt_chem=yt_chem)
+    variables, I_e, Vc = solve_branch_currents(case, variables, t, I_total, areas, Te_prev, nothing; D_elem=D_elem_area_loss, yt_chem=yt_chem)
     t_branch_s = (time_ns() - t_branch_ns) * 1e-9
 
     # Voltage-exhausted positive area cannot carry the requested current.
@@ -166,7 +155,7 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
         M_elems[e] = M_e
         K_elems[e] = K_e
         F_elems[e] = vec(F_e)
-        variables_elems[e] = copy_element_results(vars_e)
+        variables_elems[e] = copy_element_results(case, vars_e)
     end
     t_spme_s = (time_ns() - t_spme_ns) * 1e-9
     
@@ -204,8 +193,18 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     # 保存辅助变量（用于调试）；M0：体积平均改用 NE/PE 对应 particle 径向网格
     mesh_np = case.mesh["negative particle"]
     mesh_pp = case.mesh["positive particle"]
+    element_output_keys = spme_element_output_keys(case)
     for e in 1:ne
         vars_e = variables_elems[e]
+        for key in element_output_keys
+            value = vars_e[key]
+            if value isa Float64
+                variables[key][e, 1] = value
+            else
+                n = size(variables[key], 1) ÷ ne
+                variables[key][((e - 1) * n + 1):(e * n), 1] = vec(value)
+            end
+        end
         variables["thermal2D eta_n_e"][e] = vars_e["negative electrode overpotential"][1]
         variables["thermal2D eta_p_e"][e] = vars_e["positive electrode overpotential"][end]
         cn_surf_e = vars_e["negative particle surface lithium concentration"][1]
@@ -292,32 +291,17 @@ function CallModel(case::Case, yt::Array{Float64}, t::Float64; jacobi::String, m
 end
 
 """
-    copy_element_results(vars_e)
+    copy_element_results(case, vars_e)
 
-从 workspace Dict 中提取下游代码需要的键，返回轻量级独立 Dict。
-状态提取键（通过 case.index 原位写入 workspace）必须 copy()。
-计算结果键（通过 = 赋值，每次创建新数组/标量）可安全引用拷贝。
+从 workspace Dict 中保留逐单元输出及热源所需的结果。
+这些键均由 SPMe_variables / Mechanicaloutput 替换赋值，后续 workspace
+复用不会原位修改已保存数组；包括 full 模式真实颗粒应力结果。
 """
-function copy_element_results(vars_e)
-    Dict{String, Union{Array{Float64},Float64}}(
-        # ── 计算结果键：每次 = 赋值创建新对象，引用安全 ──
-        "negative electrode overpotential"             => vars_e["negative electrode overpotential"],
-        "positive electrode overpotential"             => vars_e["positive electrode overpotential"],
-        "cell voltage"                                 => vars_e["cell voltage"],
-        "negative electrode exchange current density"  => vars_e["negative electrode exchange current density"],
-        "positive electrode exchange current density"  => vars_e["positive electrode exchange current density"],
-        "negative electrode interfacial current density" => vars_e["negative electrode interfacial current density"],
-        "positive electrode interfacial current density" => vars_e["positive electrode interfacial current density"],
-        "negative electrode open circuit potential"    => vars_e["negative electrode open circuit potential"],
-        "positive electrode open circuit potential"    => vars_e["positive electrode open circuit potential"],
-        "temperature"                                  => vars_e["temperature"],
-        "electrolyte lithium concentration at negative electrode Gauss point" => vars_e["electrolyte lithium concentration at negative electrode Gauss point"],
-        "electrolyte lithium concentration at positive electrode Gauss point" => vars_e["electrolyte lithium concentration at positive electrode Gauss point"],
-        "electrolyte lithium concentration at separator Gauss point" => vars_e["electrolyte lithium concentration at separator Gauss point"],
-        # ── 状态提取键：替换赋值，workspace 不再持有引用，直接传递 ──
-        "negative particle surface lithium concentration" => vars_e["negative particle surface lithium concentration"],
-        "positive particle surface lithium concentration" => vars_e["positive particle surface lithium concentration"],
-        "negative particle lithium concentration"      => vars_e["negative particle lithium concentration"],
-        "positive particle lithium concentration"      => vars_e["positive particle lithium concentration"],
+function copy_element_results(case::Case, vars_e)
+    result = Dict{String, Union{Array{Float64},Float64}}(
+        key => vars_e[key] for key in spme_element_output_keys(case)
     )
+    result["cell voltage"] = vars_e["cell voltage"]
+    result["temperature"] = vars_e["temperature"]
+    return result
 end
