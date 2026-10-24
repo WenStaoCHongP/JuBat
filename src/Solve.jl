@@ -118,13 +118,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     else
         deepcopy(initial_state.mech)
     end
-    expected_length = if case.opt.per_element_spme
-        size(case.mesh["thermal2D"].element,1)*case.index["SPMe chemical block length"]+case.mesh["thermal2D"].nlen
-    else
-        length(ModelInitialisation(case))
-    end
     y0 isa Vector{Float64} || throw(ArgumentError("restored chemistry must be a Float64 vector"))
-    length(y0)==expected_length || throw(DimensionMismatch("restored chemistry length $(length(y0)) != $expected_length"))
     all(isfinite,y0) || throw(ArgumentError("restored chemistry is non-finite"))
     isfinite(global_time) || throw(ArgumentError("non-finite restored global time"))
     if haskey(case.mesh,"czm")

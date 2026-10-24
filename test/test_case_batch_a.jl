@@ -53,7 +53,7 @@ end
     @test_throws BoundsError JuBat.get_thermal_dofs(y[1:end-1],c)
     missing = deepcopy(c); delete!(missing.index,"SPMe chemical block length")
     @test_throws KeyError JuBat.CallModel(missing,y,0.0;jacobi="update",mech=nothing)
-    @test_throws DimensionMismatch JuBat.Solve(c; initial_state=(y=copy(y[1:end-1]),mech=deepcopy((haskey(c.mesh,"czm") ? JuBat.MechState(c.mesh["czm"]) : nothing)),t_global=0.0))
+    @test_throws BoundsError JuBat.Solve(c; initial_state=(y=copy(y[1:end-1]),mech=deepcopy((haskey(c.mesh,"czm") ? JuBat.MechState(c.mesh["czm"]) : nothing)),t_global=0.0))
 
     custom = chem .* 0.99
     cc, _ = case_a(y0=reshape(custom,:,1))

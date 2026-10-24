@@ -154,10 +154,6 @@ end
     layer::Float64 = 0.0
     lambda_r::Float64 = 0.0
     lambda_t::Float64 = 0.0
-    # Thermal mesh divisions for jellyroll top-view (optional)
-    Nr_th::Int = 0
-    Nθ_th::Int = 0
-    n_windings::Int = 0
 end
 
 @with_kw mutable struct Tab

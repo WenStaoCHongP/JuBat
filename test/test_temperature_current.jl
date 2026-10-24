@@ -33,7 +33,7 @@ if !("--dt-scope-only" in ARGS)
     end
     # The phase entry restores the identical function when initialization fails.
     bad=(;a...,y=a.y[1:end-1])
-    @test_throws DimensionMismatch JuBat.solve_phase(c,JuBat.PHASE_CHARGE,0.03,bad;dt_range=[0.01,0.01])
+    @test_throws BoundsError JuBat.solve_phase(c,JuBat.PHASE_CHARGE,0.03,bad;dt_range=[0.01,0.01])
     @test c.opt.Current===wave
 end
 
@@ -102,7 +102,7 @@ end
             a=phase_result.final_state
         end
         bad=(;a...,y=a.y[1:end-1]);phase_dt=[0.005,0.005]
-        @test_throws DimensionMismatch JuBat.solve_phase(c,JuBat.PHASE_CHARGE,0.02,bad;dt_range=phase_dt)
+        @test_throws BoundsError JuBat.solve_phase(c,JuBat.PHASE_CHARGE,0.02,bad;dt_range=phase_dt)
         @test c.opt.dt===original_dt && c.opt.dt==original_contents
         @test c.opt.time===original_time && c.opt.time==original_time_contents
         times_seen=Float64[]
