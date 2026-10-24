@@ -28,7 +28,6 @@ end
     model::String = "model1"             # "model1" or "mix"
     update_interval::Int64 = 1           # CZM损伤更新间隔（时间步数），1=每步更新
     soh_threshold::Float64 = 0.8         # SOH终止阈值，SOH≤此值时终止循环
-    inner_exit_only::Bool = true         # 断裂时仅内圈单元退出电化学反应
     fix_inner::Bool = true               # 固定/释放内圈；nothing 端点选项沿用既有规则
     outer_bc::Symbol = :fixed_xy         # :fixed_xy | :radial_slide（参考径向固定、切向自由）
     fix_start::Union{Nothing,Bool} = nothing # 所有材料层起点额外二维固定；nothing=沿用旧规则

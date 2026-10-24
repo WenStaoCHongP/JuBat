@@ -56,13 +56,6 @@ struct CzmSubmesh
     phi_keep::Vector{Int}                    # 未合并节点中保留的行（升序原索引），用于 raw→bonded 对应
 end
 
-# 兼容 v1.5 前公开的 5 参数构造方式；旧调用者没有合并拓扑信息时保持原网格。
-function CzmSubmesh(mesh::Mesh, material_type::Vector{Symbol}, winding_turn::Vector{Int},
-                    thermal_elem_map::Vector{Int}, phi_pairs::Vector{Tuple{Int,Int}})
-    return CzmSubmesh(mesh, material_type, winding_turn, thermal_elem_map,
-                      phi_pairs, mesh, collect(1:mesh.nlen))
-end
-
 mutable struct CohesiveMesh
     node::Matrix{Float64}
     bulk_element::Matrix{Int64}

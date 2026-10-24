@@ -66,7 +66,7 @@ end
 
     # Local SPMe must consume only chemistry despite global indices beyond its length.
     for T in (c.param.cell.T0, c.param.cell.T0+0.01)
-        a = JuBat.SPMe_element(c,chem,0.0,1; I_e=0.1,T_e=T)
+        a = JuBat.SPMe_element(c,chem,0.0,1; I_e=0.1,T_e=T,workspace=JuBat.StandardVariables(c,1))
         b = JuBat.SPMe_element(c,chem,0.0,1; I_e=0.1,T_e=T,workspace=JuBat.create_element_workspace(c))
         @test a[1:3] == b[1:3]
         @test a[4]["temperature"] == b[4]["temperature"] == T
@@ -93,6 +93,11 @@ end
         c, _ = case_a(model=model,thermal=thermal,multi=false)
         @test !haskey(c.index,"SPMe chemical block length")
         @test !haskey(c.index,"thermal2D temperature")
+        if model == "SPMe" && thermal == "distributed2D"
+            @test_throws ArgumentError JuBat.ModelInitialisation(c)
+            @test_throws ArgumentError JuBat.CallModel(c,Float64[],0.0;jacobi="update")
+            continue
+        end
         y = JuBat.ModelInitialisation(c)
         vars = model == "SPM" ? JuBat.SPM_variables(c,y,0.0) :
             model == "SPMe" ? JuBat.SPMe_variables(c,y,0.0) : JuBat.P2D_variables(c,y,0.0)

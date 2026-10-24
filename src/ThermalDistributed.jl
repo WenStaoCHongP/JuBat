@@ -292,7 +292,7 @@ function ThermalRing2D_BC(KT, FT, case::Case, outer_nodes, t::Float64)
     return apply_convection_bc(KT, FT, mesh, is_outer, case)
 end
 
-function compute_heat_sources(case::Case, variables::Dict,variables_elems::Union{Vector{<:Dict}, Nothing},I_e::Vector{Float64}, T_e::Vector{Float64},areas::Vector{Float64}; per_element_spme::Bool=false)
+function compute_heat_sources(case::Case, variables::Dict,variables_elems::Vector{<:Dict},I_e::Vector{Float64}, T_e::Vector{Float64},areas::Vector{Float64})
     mesh = case.mesh["thermal2D"]
     ne = size(mesh.element, 1)
     param = case.param
@@ -301,15 +301,10 @@ function compute_heat_sources(case::Case, variables::Dict,variables_elems::Union
     area_sum = sum(areas)
     length(areas) == ne && all(x -> isfinite(x) && x > 0.0, areas) && isfinite(area_sum) && area_sum > 0.0 ||
         throw(ArgumentError("Q_EL requires positive parent element areas"))
-    if per_element_spme
-        A_eff = variables["thermal2D effective area"]
-        length(A_eff) == ne && all(e -> isfinite(A_eff[e]) && 0.0 <= A_eff[e] <= areas[e], 1:ne) ||
-            throw(ArgumentError("Q_EL effective areas differ from the branch support"))
-        a = A_eff / area_sum
-    else
-        case.opt.czm.area_loss_enabled && throw(ArgumentError("Q_EL single-model broadcast requires area feedback OFF"))
-        a = areas / area_sum
-    end
+    A_eff = variables["thermal2D effective area"]
+    length(A_eff) == ne && all(e -> isfinite(A_eff[e]) && 0.0 <= A_eff[e] <= areas[e], 1:ne) ||
+        throw(ArgumentError("Q_EL effective areas differ from the branch support"))
+    a = A_eff / area_sum
 
     # 从 variables 获取预分配的数组
     q_rxn_ne = variables["thermal2D q_rxn_ne"]
@@ -335,35 +330,20 @@ function compute_heat_sources(case::Case, variables::Dict,variables_elems::Union
     q_total = zeros(Float64, ne)
 
     for e in 1:ne
-        # 获取电化学变量（根据 per_element_spme 判断）
-        if per_element_spme
-            vars_e = variables_elems[e]
-            eta_n = vars_e["negative electrode overpotential"][1]
-            eta_p = vars_e["positive electrode overpotential"][end]
-            j_n = vars_e["negative electrode interfacial current density"]
-            j_p = vars_e["positive electrode interfacial current density"]
-            cn_surf = vars_e["negative particle surface lithium concentration"][1]
-            cp_surf = vars_e["positive particle surface lithium concentration"][end]
-            ce_n_gs = vars_e["electrolyte lithium concentration at negative electrode Gauss point"]
-            ce_p_gs = vars_e["electrolyte lithium concentration at positive electrode Gauss point"]
-            ce_sp_gs = vars_e["electrolyte lithium concentration at separator Gauss point"]
-            mesh_ne = case.mesh["negative electrode"]
-            mesh_pe = case.mesh["positive electrode"]
-            mesh_sp = case.mesh["separator"]
-        else
-            eta_n = variables["negative electrode overpotential"][1]
-            eta_p = variables["positive electrode overpotential"][end]
-            j_n = variables["negative electrode interfacial current density"]
-            j_p = variables["positive electrode interfacial current density"]
-            cn_surf = variables["negative particle surface lithium concentration"][1]
-            cp_surf = variables["positive particle surface lithium concentration"][end]
-            ce_n_gs = variables["electrolyte lithium concentration at negative electrode Gauss point"]
-            ce_p_gs = variables["electrolyte lithium concentration at positive electrode Gauss point"]
-            ce_sp_gs = variables["electrolyte lithium concentration at separator Gauss point"]
-            mesh_ne = case.mesh["negative electrode"]
-            mesh_pe = case.mesh["positive electrode"]
-            mesh_sp = case.mesh["separator"]
-        end
+        # 获取逐单元电化学变量
+        vars_e = variables_elems[e]
+        eta_n = vars_e["negative electrode overpotential"][1]
+        eta_p = vars_e["positive electrode overpotential"][end]
+        j_n = vars_e["negative electrode interfacial current density"]
+        j_p = vars_e["positive electrode interfacial current density"]
+        cn_surf = vars_e["negative particle surface lithium concentration"][1]
+        cp_surf = vars_e["positive particle surface lithium concentration"][end]
+        ce_n_gs = vars_e["electrolyte lithium concentration at negative electrode Gauss point"]
+        ce_p_gs = vars_e["electrolyte lithium concentration at positive electrode Gauss point"]
+        ce_sp_gs = vars_e["electrolyte lithium concentration at separator Gauss point"]
+        mesh_ne = case.mesh["negative electrode"]
+        mesh_pe = case.mesh["positive electrode"]
+        mesh_sp = case.mesh["separator"]
 
         T = T_e[e]
         I_local = I_e[e]
@@ -454,13 +434,3 @@ function compute_heat_sources(case::Case, variables::Dict,variables_elems::Union
     return variables
 end
 
-"""
-	compute_heat_sources_with_czm(case, variables, variables_elems, I_e, T_e, areas, czm_mesh, mesh_data)
-
-统一热源薄包装（任务59 P1）：直接委托 `compute_heat_sources`，按实际 I_e 计算各分量与总量。
-不再消费 fractured/D>=0.99（停流统一由无阈值面积失活承担），不覆写 heat_source_fields
-或总热源。保留原公开签名；`active_elements` 等活动诊断键由分流结果提供，本函数不改动。
-"""
-function compute_heat_sources_with_czm(case::Case, variables::Dict, variables_elems::Union{Vector{<:Dict}, Nothing}, I_e::Vector{Float64}, T_e::Vector{Float64}, areas::Vector{Float64}, czm_mesh, mesh_data)
-    return compute_heat_sources(case, variables, variables_elems, I_e, T_e, areas; per_element_spme=true)
-end

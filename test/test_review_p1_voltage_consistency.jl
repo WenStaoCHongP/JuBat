@@ -84,7 +84,7 @@ function compare_voltage_state(record)
     for e in 1:ne
         yt = local_y[e]; temperature = event.Te_prev[e]; current = currents[e]
         ws = JuBat.create_element_workspace(c)
-        base = JuBat.SPMe_variables!(ws, c, yt, t; I_app=current, T_e=temperature)
+        base = JuBat.SPMe_variables(c, yt, t; I_app=current, T_e=temperature, workspace=ws)
         vbase = base["cell voltage"]
         pref = JuBat.compute_prefactors(base, c.param, c.mesh["negative electrode"],
             c.mesh["positive electrode"], c.mesh["separator"])

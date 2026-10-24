@@ -1,4 +1,6 @@
 function ModelInitialisation(case::Case)
+    case.opt.model == "SPMe" && case.opt.thermalmodel == "distributed2D" &&
+        throw(ArgumentError("single SPMe with distributed2D is unsupported; set per_element_spme=true and use ModelInitialisation_MultiSPMe"))
     if isempty(case.opt.y0)
         if case.opt.model == "SPM"
             Nrn = case.mesh["negative particle"].nlen
@@ -28,7 +30,7 @@ function ModelInitialisation(case::Case)
             phis_n = zeros(Float64, Np, 1)
             y0 = [csn0;  csp0; ce0]
         else
-            error( "Error: $(case.opt.model{1}) model has not been implemented!\n ")
+            error( "Error: $(case.opt.model) model has not been implemented!\n ")
         end
         if case.opt.thermalmodel == "lumped"
             y0 =[y0; case.param.cell.T0]

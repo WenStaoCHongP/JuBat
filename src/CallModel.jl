@@ -91,7 +91,7 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     # 平均状态仅用于顶层代表量；分流电压显式使用各支路 yt_chem[e] 和 Te_prev[e]。
     yt_representative = mean(yt_chem)
     T_rep = mean(Te_prev)
-    vars_rep = SPMe_variables(case, yt_representative, t; I_app=I_total, T_e=T_rep)
+    vars_rep = SPMe_variables(case, yt_representative, t; I_app=I_total, T_e=T_rep, workspace=StandardVariables(case, 1))
     for (k, v) in vars_rep
         variables[k] = v
     end
@@ -180,7 +180,7 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     t_czm_model_s = 0.0
     if case.opt.czm.enabled == true && haskey(case.mesh, "czm")
         t_czm_ns = time_ns()
-        variables = compute_heat_sources_with_czm(case, variables, variables_elems, I_e, Te_prev, areas, case.mesh["czm"], mesh_th)
+        variables = compute_heat_sources(case, variables, variables_elems, I_e, Te_prev, areas)
         t_czm_model_s = (time_ns() - t_czm_ns) * 1e-9
         # 记录 CZM 摘要统计
         length(mech.damage_states)==length(case.mesh["czm"].cohesive_elements) || throw(DimensionMismatch("CZM summary damage count"))
@@ -198,7 +198,7 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
         variables["czm δ_mean_n"] = [mean(δ_max_n_vals)]
         variables["czm n_fractured"] = [Float64(stats.n_fractured)]
     else
-        variables = compute_heat_sources(case, variables, variables_elems, I_e, Te_prev, areas; per_element_spme=true)
+        variables = compute_heat_sources(case, variables, variables_elems, I_e, Te_prev, areas)
     end
 
     # 保存辅助变量（用于调试）；M0：体积平均改用 NE/PE 对应 particle 径向网格
@@ -231,8 +231,6 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     # 7) 装配热学矩阵
     MT, KT, FT = ThermalDistributed2D(case, variables)
     # 统一时间尺度：电化学和热模型使用相同时间尺度 t0，时间比为 1
-    t_ratio = 1.0
-    MT = MT .* t_ratio
     KT, FT = ThermalDistributed2D_BC(KT, FT, case, t)
     t_thermal_s = (time_ns() - t_thermal_ns) * 1e-9
     

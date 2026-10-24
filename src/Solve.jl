@@ -144,7 +144,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     elseif case.opt.solveType == "backward"
         theta = 1
     else
-        error( "Error: $(opt.solve_type) difference scheme has not been implemented!\n ")
+        error( "Error: $(case.opt.solveType) difference scheme has not been implemented!\n ")
     end
 
     dt = dt_min
@@ -462,17 +462,16 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     result = PostProcessing(case, variables["history"], v)
     # 汇总耗时统计（用于识别主要瓶颈）
     timing_total = timing_totals["spme"] + timing_totals["branch"] + timing_totals["thermal"] + timing_totals["czm"]
-    call_count_safe = max(timing_call_count, 1)
 
     result["timing SPMe solve total [s]"] = timing_totals["spme"]
     result["timing branch solver total [s]"] = timing_totals["branch"]
     result["timing thermal distributed total [s]"] = timing_totals["thermal"]
     result["timing CZM model total [s]"] = timing_totals["czm"]
 
-    result["timing SPMe solve avg [ms]"] = 1000.0 * timing_totals["spme"] / call_count_safe
-    result["timing branch solver avg [ms]"] = 1000.0 * timing_totals["branch"] / call_count_safe
-    result["timing thermal distributed avg [ms]"] = 1000.0 * timing_totals["thermal"] / call_count_safe
-    result["timing CZM model avg [ms]"] = 1000.0 * timing_totals["czm"] / call_count_safe
+    result["timing SPMe solve avg [ms]"] = 1000.0 * timing_totals["spme"] / timing_call_count
+    result["timing branch solver avg [ms]"] = 1000.0 * timing_totals["branch"] / timing_call_count
+    result["timing thermal distributed avg [ms]"] = 1000.0 * timing_totals["thermal"] / timing_call_count
+    result["timing CZM model avg [ms]"] = 1000.0 * timing_totals["czm"] / timing_call_count
     result["timing CallModel calls"] = Float64(timing_call_count)
 
     if timing_total > 0

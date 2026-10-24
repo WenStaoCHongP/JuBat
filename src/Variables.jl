@@ -201,7 +201,7 @@ function create_element_workspace(case::Case)
 
     ws = Dict{String, Union{Array{Float64}, Float64}}()
 
-    # ── 状态提取键（case.index 对应，SPMe_variables! 从 yt 原位覆写）──
+    # ── 状态提取键（case.index 对应，SPMe_variables 的 workspace 模式从 yt 原位覆写）──
     ws["negative particle lithium concentration"] = zeros(Float64, Nrn, 1)
     ws["positive particle lithium concentration"] = zeros(Float64, Nrp, 1)
     ws["negative particle surface lithium concentration"] = zeros(Float64, Nn, 1)
@@ -224,7 +224,7 @@ function create_element_workspace(case::Case)
 
     ws["temperature"] = 0.0
 
-    # ── SPMe_variables! 计算结果键 ──
+    # ── SPMe_variables 的 workspace 模式计算结果键 ──
     ws["cell voltage"] = 0.0
     ws["time"] = 0.0
     ws["cell current"] = 0.0

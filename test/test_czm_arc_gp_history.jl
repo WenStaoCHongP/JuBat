@@ -176,19 +176,18 @@ end
     end
 end
 
-@testset "73 exported basic API defaults to real GP history" begin
+@testset "73 exported basic API requires real GP history" begin
     p,m,bc,_=history73_fixture()
-    a=JuBat.MechState(m);b=deepcopy(a);z=zeros(size(m.bulk_element,1));force=zeros(length(a.u_prev))
+    a=JuBat.MechState(m);z=zeros(size(m.bulk_element,1));force=zeros(length(a.u_prev))
     kwargs=(boundary=bc,dT_elem=z,Δsoc_n_elem=z,Δsoc_p_elem=z)
     r1=JuBat.solve_czm_basic_step(m,force,p,a;czm_workspace=JuBat.CZMWorkspace(m,p),kwargs...)
-    r2=JuBat.solve_czm_basic_step(m,force,p,b;czm_workspace=JuBat.CZMWorkspace(m,p),gp_history=true,kwargs...)
-    @test r1.converged && r2.converged
-    @test history73_keys(a)==history73_keys(b)
-    @test r1.displacement==r2.displacement && r1.damage==r2.damage && r1.residual_norm==r2.residual_norm
-    before=history73_keys(a)
-    @test_throws ArgumentError JuBat.solve_czm_basic_step(m,force,p,a;
-        czm_workspace=JuBat.CZMWorkspace(m,p),gp_history=false,kwargs...)
-    @test history73_keys(a)==before
+    @test r1.converged
+    @test a.mechanics_initialized
+    @test a.gp_damage_states !== nothing
+    bad=deepcopy(a);bad.gp_damage_states=nothing;before=history73_keys(bad)
+    @test_throws ArgumentError JuBat.solve_czm_basic_step(m,force,p,bad;
+        czm_workspace=JuBat.CZMWorkspace(m,p),kwargs...)
+    @test history73_keys(bad)==before
 end
 
 @testset "73 cycle API preserves real weighted GP history" begin

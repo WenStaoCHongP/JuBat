@@ -1,4 +1,5 @@
 function SPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi::String)
+    case.opt.thermalmodel == "distributed2D" && throw(ArgumentError("single SPMe with distributed2D is unsupported; set per_element_spme=true and use the MultiSPMe entry point"))
     variables = SPMe_variables(case, yt, t)
     if case.opt.mechanicalmodel == "full"
         variables = Mechanicaloutput(case,variables)
@@ -36,11 +37,7 @@ end
 
 function SPMe_element(case::Case, yt_e, t::Float64, e::Int; I_e::Float64, T_e::Float64, jacobi::String="update",workspace::Union{Nothing, Dict{String, Union{Array{Float64},Float64}}}=nothing)
     # 1) 使用 workspace 或创建新 variables
-    if workspace !== nothing
-        variables_e = SPMe_variables!(workspace, case, yt_e, t; I_app=I_e, T_e=T_e)
-    else
-        variables_e = SPMe_variables(case, vec(yt_e), t; I_app=I_e, T_e=T_e)
-    end
+    variables_e = SPMe_variables(case, vec(yt_e), t; I_app=I_e, T_e=T_e, workspace=workspace)
     
     # 2) 力学耦合（如果启用）
     if case.opt.mechanicalmodel == "full"
@@ -92,100 +89,6 @@ function SPMe_element(case::Case, yt_e, t::Float64, e::Int; I_e::Float64, T_e::F
     return M_e, K_e, F_e, variables_e
 end
 
-"""
-    SPMe_variables!(ws, case, yt, t; I_app, T_e)
-
-SPMe_variables 的原位变体：直接写入预分配 workspace，不创建新 Dict。
-计算逻辑与 SPMe_variables 完全一致，仅省去 StandardVariables 分配。
-"""
-function SPMe_variables!(ws::Dict{String, Union{Array{Float64},Float64}},case::Case, yt, t::Float64;I_app::Union{Nothing,Float64}=nothing,T_e::Union{Nothing,Float64}=nothing)
-    param = case.param
-
-    if isnothing(I_app)
-        I_app = case.opt.Current(t * case.param.scale.t0) / param.scale.I_typ
-    end
-
-    j_n = I_app / param.NE.as / param.NE.thickness
-    j_p = -I_app / param.PE.as / param.PE.thickness
-    mesh_ne = case.mesh["negative electrode"]
-    mesh_pe = case.mesh["positive electrode"]
-    mesh_sp = case.mesh["separator"]
-
-    # 单元向量只含化学状态；全局温度索引不能用于局部向量。
-    for i in ("negative particle lithium concentration",
-        "positive particle lithium concentration",
-        "negative particle surface lithium concentration",
-        "positive particle surface lithium concentration",
-        "electrolyte lithium concentration",
-        "electrolyte lithium concentration in negative electrode",
-        "electrolyte lithium concentration in positive electrode",
-        "electrolyte lithium concentration in separator")
-        ws[i] = yt[case.index[i]]
-    end
-
-    # 温度：单元温度注入优先；未注入时热模型关闭取环境初温、启用取状态平均温度
-    if T_e !== nothing
-        T = T_e
-    elseif case.opt.thermalmodel == "none"
-        T = case.param.cell.T0
-    else
-        T = only(yt[case.index["temperature"]])
-    end
-
-    # ── 以下计算逻辑与 SPMe_variables 逐行一致 ──
-    cn_surf = ws["negative particle surface lithium concentration"]
-    cp_surf = ws["positive particle surface lithium concentration"]
-    ce_n = ws["electrolyte lithium concentration in negative electrode"]
-    ce_p = ws["electrolyte lithium concentration in positive electrode"]
-    ce_sp = ws["electrolyte lithium concentration in separator"]
-
-    ce_n_gs = sum(mesh_ne.gs.Ni .* ce_n[mesh_ne.element[mesh_ne.gs.ele, :]], dims = 2)
-    ce_p_gs = sum(mesh_pe.gs.Ni .* ce_p[mesh_pe.element[mesh_pe.gs.ele, :]], dims = 2)
-    ce_sp_gs = sum(mesh_sp.gs.Ni .* ce_sp[mesh_sp.element[mesh_sp.gs.ele, :]], dims = 2)
-
-    j0_n_gs =  param.NE.k * Arrhenius(param.NE.Eac_k, T) .* abs.(cn_surf .* (1.0 .- cn_surf) .* ce_n_gs) .^ 0.5
-    j0_p_gs =  param.PE.k * Arrhenius(param.PE.Eac_k, T) .* abs.(cp_surf .* (1.0 .- cp_surf) .* ce_p_gs) .^ 0.5
-    j0_n_av = IntV(j0_n_gs, mesh_ne) / param.NE.thickness
-    j0_p_av = IntV(j0_p_gs, mesh_pe) / param.PE.thickness
-    eta_n = 2.0 * T * asinh.(j_n / 2.0 / j0_n_av)
-    eta_p = 2.0 * T * asinh.(j_p / 2.0 / j0_p_av)
-
-    dphi_S = I_app / 3 * (param.NE.thickness / (param.NE.sig * param.NE.eps_s) + param.PE.thickness / (param.PE.sig * param.PE.eps_s))
-    kappa_ne_gs = param.EL.kappa(ce_n_gs, T) * param.NE.eps ^ param.NE.brugg
-    kappa_pe_gs = param.EL.kappa(ce_p_gs, T) * param.PE.eps ^ param.PE.brugg
-    kappa_sp_gs = param.EL.kappa(ce_sp_gs, T) * param.SP.eps ^ param.SP.brugg
-    kappa_ne_av = IntV(kappa_ne_gs, mesh_ne) / param.NE.thickness
-    kappa_pe_av = IntV(kappa_pe_gs, mesh_pe) / param.PE.thickness
-    kappa_sp_av = IntV(kappa_sp_gs, mesh_sp) / param.SP.thickness
-    R_EL = param.NE.thickness / (3.0 * kappa_ne_av) + param.SP.thickness / kappa_sp_av + param.PE.thickness / (3.0 * kappa_pe_av)
-    csn_av = IntV(ce_n_gs, mesh_ne) / param.NE.thickness
-    csp_av = IntV(ce_p_gs, mesh_pe) / param.PE.thickness
-    dphi_e = 2.0 * T * (1 - param.EL.tplus) * (csp_av - csn_av) / param.EL.ce0 - I_app * R_EL - dphi_S
-
-    u_n = param.NE.U(cn_surf) .+ (T .- case.param.cell.T0) .* param.NE.dUdT(cn_surf)
-    u_p = param.PE.U(cp_surf) .+ (T .- case.param.cell.T0) .* param.PE.dUdT(cp_surf)
-    V_cell = u_p - u_n + eta_p - eta_n + dphi_e
-
-    # ── 写入 workspace ──
-    ws["cell voltage"] = V_cell[1]
-    ws["negative electrode exchange current density"] = j0_n_av
-    ws["positive electrode exchange current density"] = j0_p_av
-    ws["negative electrode interfacial current density"] = j_n
-    ws["positive electrode interfacial current density"] = j_p
-    ws["negative electrode overpotential"] = eta_n
-    ws["positive electrode overpotential"] = eta_p
-    ws["negative electrode open circuit potential"] = u_n
-    ws["positive electrode open circuit potential"] = u_p
-    ws["electrolyte lithium concentration at negative electrode Gauss point"] = ce_n_gs
-    ws["electrolyte lithium concentration at positive electrode Gauss point"] = ce_p_gs
-    ws["electrolyte lithium concentration at separator Gauss point"] = ce_sp_gs
-    ws["time"] = t
-    ws["temperature"] = T
-    ws["cell current"] = case.opt.Current(t * case.param.scale.t0) / case.param_dim.cell.I1C
-
-    return ws
-end
-
 function SPMe_BC(case::Case, variables::Dict{String, Union{Array{Float64},Float64}})
     param = case.param
     j_n = variables["negative electrode interfacial current density"]
@@ -211,9 +114,20 @@ function SPMe_BC(case::Case, variables::Dict{String, Union{Array{Float64},Float6
     return flux
 end
 
-function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_app::Union{Nothing,Float64}=nothing, T_e::Union{Nothing,Float64}=nothing)
+"""
+    SPMe_variables(case, yt, t; I_app=nothing, T_e=nothing, workspace=nothing)
+
+计算 SPMe 变量；distributed2D 模式必须提供 workspace，直接覆写并返回该字典；其他热模式创建完整 StandardVariables 字典。
+I_app 和 T_e 分别注入无量纲电流与单元温度；未注入温度时，关闭热模型取初温，否则读取唯一温度状态。
+"""
+function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_app::Union{Nothing,Float64}=nothing, T_e::Union{Nothing,Float64}=nothing, workspace::Union{Nothing,Dict{String,Union{Array{Float64},Float64}}}=nothing)
     param = case.param
-    variables = StandardVariables(case, 1)
+    thermal_distributed = case.opt.thermalmodel == "distributed2D"
+    if thermal_distributed
+        variables = workspace
+    else
+        variables = StandardVariables(case, 1)
+    end
     # 允许外部覆盖无量纲电流与温度
     if isnothing(I_app)
         I_app = case.opt.Current(t * case.param.scale.t0) / param.scale.I_typ
@@ -234,7 +148,7 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
         "electrolyte lithium concentration in separator")
         variables[i] = yt[case.index[i]]
     end
-    # 温度：单元温度注入优先；未注入时热模型关闭取环境初温、启用取状态平均温度
+    # 温度：单元温度注入优先；未注入时热模型关闭取环境初温、启用取唯一温度状态
     if T_e !== nothing
         T = T_e
     elseif case.opt.thermalmodel == "none"
@@ -292,7 +206,6 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
     variables["time"] = t
     variables["temperature"] = T
     variables["cell current"] = case.opt.Current(t * case.param.scale.t0) / case.param_dim.cell.I1C
-    thermal_distributed = case.opt.thermal_enabled && case.opt.thermalmodel == "distributed2D"
     if !thermal_distributed
         variables["thermal2D element current"] = I_app * (param.scale.I_typ / case.param_dim.cell.I1C)
     end
