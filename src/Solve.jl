@@ -376,9 +376,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
                         step_variables = czm_output_to_variables(czm_result, step_variables;
                             committed_states=candidate_mech.damage_states)
                         δ_max_n_vals = [s.δ_max_n for s in candidate_mech.damage_states]
-                        δ_max_eff_vals = [s.δ_max_eff for s in candidate_mech.damage_states]
                         step_variables["czm δ_max_n"] = [maximum(δ_max_n_vals)]
-                        step_variables["czm δ_max_eff"] = [maximum(δ_max_eff_vals)]
                         step_variables["czm δ_mean_n"] = [mean(δ_max_n_vals)]
 
                         if czm_snapshots !== nothing
@@ -427,9 +425,11 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             else
                 T_nodes_carry
             end
-            y_before_ref=y_old[vc]
-            y_after_ref=candidate.y[vc]
-            K_old_ref=K_old; F_old_ref=F_old
+            if chemical_step_observer !== nothing
+                y_before_ref=y_old[vc]
+                y_after_ref=candidate.y[vc]
+                K_old_ref=K_old; F_old_ref=F_old
+            end
             if record_history
                 Variable_update!(variables["history"],step_variables,v+1;debug_coupling=case.opt.debug_coupling)
                 v += 1

@@ -62,7 +62,7 @@ function compute_prefactors(variables, param, mesh_ne, mesh_pe, mesh_sp)
 end
 
 """计算单个单元的电化学系数"""
-function compute_element_coefficients(e, T_e, param, prefactors, T_ref)
+function compute_element_coefficients(T_e, param, prefactors, T_ref)
 	# 交换电流密度
 	arr_n = Arrhenius(param.NE.Eac_k, T_e)
 	arr_p = Arrhenius(param.PE.Eac_k, T_e)
@@ -87,15 +87,6 @@ function compute_element_coefficients(e, T_e, param, prefactors, T_ref)
 	C5 = R_EL + prefactors.c_sigma
 
 	return (C1=C1, C2=C2, alpha_p=alpha_p, alpha_n=alpha_n, C5=C5)
-end
-
-"""批量计算所有单元的系数"""
-function compute_all_coefficients(ne, Te_prev, param, prefactors, T_ref)
-	coeffs = Vector{NamedTuple{(:C1,:C2,:alpha_p,:alpha_n,:C5)}}(undef, ne)
-	for e in 1:ne
-		coeffs[e] = compute_element_coefficients(e, Te_prev[e], param, prefactors, T_ref)
-	end
-	return coeffs
 end
 
 # 分支电压模型
@@ -136,7 +127,7 @@ function initialize_currents(ne, w, I_total, x_prev; active_mask=trues(ne))
 end
 
 """检查电压边界"""
-function check_voltage_bounds(V, V_MIN, V_MAX, phi_scale, I_total, w, I_e, context="")
+function check_voltage_bounds(V, V_MIN, V_MAX, phi_scale)
 	V_phys = V * phi_scale
 	V_MIN_phys = V_MIN * phi_scale
 	V_MAX_phys = V_MAX * phi_scale
@@ -430,7 +421,7 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 		local_concentrations["electrolyte lithium concentration at positive electrode Gauss point"] = sum(mesh_pe.gs.Ni .* ce_p[mesh_pe.element[mesh_pe.gs.ele, :]], dims = 2)
 		local_concentrations["electrolyte lithium concentration at separator Gauss point"] = sum(mesh_sp.gs.Ni .* ce_sp[mesh_sp.element[mesh_sp.gs.ele, :]], dims = 2)
 		prefactors = compute_prefactors(local_concentrations, case.param, mesh_ne, mesh_pe, mesh_sp)
-		coeffs[e] = compute_element_coefficients(e, Te_prev[e], case.param, prefactors, case.param.cell.T0)
+		coeffs[e] = compute_element_coefficients(Te_prev[e], case.param, prefactors, case.param.cell.T0)
 		if case.opt.mechanicalmodel == "full"
 			# Same fixed-state particle-stress voltage as Mechanicaloutput.
 			# It is independent of trial current, so dV/dI is unchanged.
@@ -463,7 +454,7 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 		isfinite(V) || error(
 			"solve_branch_currents: 全失活静置诊断 OCV 均值非有限（NaN/Inf），拒绝发布诊断电压")
 		ci = detect_cutoff_elements(coeffs, ne, V_MIN, V_MAX, I_total, phi_scale)
-		voltage_in_bounds, cutoff_type_global, _, _ = check_voltage_bounds(V, V_MIN, V_MAX, phi_scale, I_total, zeros(ne), I_e)
+		voltage_in_bounds, cutoff_type_global, _, _ = check_voltage_bounds(V, V_MIN, V_MAX, phi_scale)
 
 		variables["thermal2D branch weight"] = zeros(Float64, ne)
 		variables["thermal2D effective area"] = A_eff
@@ -532,7 +523,7 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 	end
 
 	# 边界检查
-	voltage_in_bounds, cutoff_type_global, _, _ = check_voltage_bounds(V, V_MIN, V_MAX, phi_scale, I_total, w, I_e)
+	voltage_in_bounds, cutoff_type_global, _, _ = check_voltage_bounds(V, V_MIN, V_MAX, phi_scale)
 
 	# 写入 variables
 	variables["thermal2D element current"] = I_e

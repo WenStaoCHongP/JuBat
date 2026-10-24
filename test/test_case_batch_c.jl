@@ -5,6 +5,48 @@ mkpath(OUT_C)
 state_numbers(a)=(;y=copy(a.y),mech=mech_numbers(a.mech),t=a.t_global)
 
 if !("--entry-only" in ARGS)
+@testset "C accepted observer slices preserve publication and off/on results" begin
+    c=fixture_c("gp")
+    seed=(y=copy(JuBat.ModelInitialisation_MultiSPMe(c)),
+        mech=JuBat.MechState(c.mesh["czm"]),t_global=0.0)
+    seed_before=state_numbers(seed)
+    off=JuBat.Solve(c;initial_state=seed,return_final_state=true)
+    rt=Dict{String,Any}(); previous=Ref{Any}(); previous_values=Ref{Any}()
+    published_times=Float64[]
+    observer=ev->begin
+        if ev.kind==:attempt_begin
+            previous[]=rt["accepted"]
+            previous_values[]=state_numbers(previous[])
+            @test previous[].t_global ≈ ev.t_start*c.param.scale.t0
+        elseif ev.kind==:accepted_commit
+            vc=1:length(ev.y_before)
+            accepted=rt["accepted"]; accepted_before=state_numbers(accepted)
+            @test ev.y_before == previous_values[].y[vc]
+            @test ev.y_after == accepted.y[vc]
+            @test accepted !== previous[]
+            @test ev.y_before !== ev.y_after
+            @test ev.t_end > ev.t_start
+            @test ev.h_used == ev.t_end-ev.t_start
+            @test ev.t_load == ev.t_start
+            @test accepted.t_global ≈ ev.t_end*c.param.scale.t0
+            push!(published_times,accepted.t_global)
+            @test ev.accepted_idx == length(published_times)
+            fill!(ev.y_before,-123.0)
+            fill!(ev.y_after,-456.0)
+            @test state_numbers(accepted) == accepted_before
+            @test state_numbers(previous[]) == previous_values[]
+        end
+    end
+    on=JuBat.Solve(c;initial_state=seed,variables=rt,return_final_state=true,
+        chemical_step_observer=observer)
+    @test length(published_times)>1
+    @test all(diff(published_times).>0)
+    @test last(published_times)==on["final_state"].t_global
+    @test state_numbers(seed)==seed_before
+    @test isequal(state_numbers(off["final_state"]),state_numbers(on["final_state"]))
+    @test isequal(numerical_result(off),numerical_result(on))
+end
+
 @testset "C real ownership and restoration contracts" begin
     @test fieldnames(JuBat.Case)==(:param_dim,:param,:opt,:mesh,:index)
     @test !(:contact in fieldnames(JuBat.MechState))

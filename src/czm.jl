@@ -810,10 +810,6 @@ function assemble_bulk_residual_tangent(
             size(trial_plastic_states) == (ne0, 4) || throw(DimensionMismatch(
                 "assemble_bulk_residual_tangent: trial state size $(size(trial_plastic_states)) must equal ($ne0, 4)"))
         end
-        I_idx = Int64[]; J_idx = Int64[]; K_vals = Float64[]
-        sizehint!(I_idx, ne0 * 64); sizehint!(J_idx, ne0 * 64); sizehint!(K_vals, ne0 * 64)
-        I_mat = split_KG ? Int64[] : nothing; J_mat = split_KG ? Int64[] : nothing; V_mat = split_KG ? Float64[] : nothing
-        I_G = split_KG ? Int64[] : nothing; J_G = split_KG ? Int64[] : nothing; V_G = split_KG ? Float64[] : nothing
         f_gl = zeros(Float64, ndof)
         gp_cache = bulk_gauss_geometry(czm_mesh; czm_workspace=czm_workspace)
         if !split_KG
@@ -840,6 +836,8 @@ function assemble_bulk_residual_tangent(
             # 缓冲区本体仅阶段二内部使用
             return f_gl, SparseMatrixCSC(ndof, ndof, cache.colptr, cache.rowval, copy(cache.nzval))
         end
+        I_mat = Int64[]; J_mat = Int64[]; V_mat = Float64[]
+        I_G = Int64[]; J_G = Int64[]; V_G = Float64[]
         for e in 1:ne0
             mt = submesh.material_type[e]
             local D_mat::Matrix{Float64}, plastic_params
@@ -869,18 +867,13 @@ function assemble_bulk_residual_tangent(
                 u_e[2*k-1] = u[2*n-1]
                 u_e[2*k] = u[2*n]
             end
-            res_gl = gl_element_residual_tangent(x_e, y_e, u_e, D_mat, ε0, 2;
+            f_e, K_mat_e, K_G_e = gl_element_residual_tangent(x_e, y_e, u_e, D_mat, ε0, 2;
                                                    committed_gp_states=plasticity ? view(committed_plastic_states, e, :) : nothing,
                                                    trial_gp_states=plasticity ? view(trial_plastic_states, e, :) : nothing,
                                                    plastic_params=plastic_params,
                                                    sigma0=prestress === nothing ? (0.0, 0.0, 0.0) : prestress[e],
-                                                   split_KG=split_KG,
+                                                   split_KG=true,
                                                    gp_geom=gp_cache[e])
-            if split_KG
-                f_e, K_mat_e, K_G_e = res_gl
-            else
-                f_e, K_e = res_gl
-            end
             dofs = Int64[]
             for n in elem_nodes
                 push!(dofs, 2*n - 1)
@@ -889,19 +882,12 @@ function assemble_bulk_residual_tangent(
             for a in 1:8
                 f_gl[dofs[a]] += f_e[a]
                 for b in 1:8
-                    if split_KG
-                        push!(I_mat, dofs[a]); push!(J_mat, dofs[b]); push!(V_mat, K_mat_e[a, b])
-                        push!(I_G, dofs[a]); push!(J_G, dofs[b]); push!(V_G, K_G_e[a, b])
-                    else
-                        push!(I_idx, dofs[a]); push!(J_idx, dofs[b]); push!(K_vals, K_e[a, b])
-                    end
+                    push!(I_mat, dofs[a]); push!(J_mat, dofs[b]); push!(V_mat, K_mat_e[a, b])
+                    push!(I_G, dofs[a]); push!(J_G, dofs[b]); push!(V_G, K_G_e[a, b])
                 end
             end
         end
-        if split_KG
-            return f_gl, sparse(I_mat, J_mat, V_mat, ndof, ndof), sparse(I_G, J_G, V_G, ndof, ndof)
-        end
-        return f_gl, sparse(I_idx, J_idx, K_vals, ndof, ndof)
+        return f_gl, sparse(I_mat, J_mat, V_mat, ndof, ndof), sparse(I_G, J_G, V_G, ndof, ndof)
     else
         K_tangent = K_bulk_cached !== nothing ? K_bulk_cached :
                     assemble_bulk_stiffness(czm_mesh, param)

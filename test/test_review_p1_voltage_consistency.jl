@@ -88,7 +88,7 @@ function compare_voltage_state(record)
         vbase = base["cell voltage"]
         pref = JuBat.compute_prefactors(base, c.param, c.mesh["negative electrode"],
             c.mesh["positive electrode"], c.mesh["separator"])
-        coeff = JuBat.compute_element_coefficients(e, temperature, c.param, pref, c.param.cell.T0)
+        coeff = JuBat.compute_element_coefficients(temperature, c.param, pref, c.param.cell.T0)
         vb = JuBat.branch_voltage(coeff, current)
         sn = onevalue(JuBat.Calstressdisp(c.param.NE, c.mesh["negative particle"],
             base["negative particle lithium concentration"], temperature)[2])
@@ -180,7 +180,7 @@ function instant_voltage_check(c, y, t, label)
         local_v[e] = v["cell voltage"]
         pref = JuBat.compute_prefactors(v, c.param, c.mesh["negative electrode"],
             c.mesh["positive electrode"], c.mesh["separator"])
-        coeff = JuBat.compute_element_coefficients(e, te[e], c.param, pref, c.param.cell.T0)
+        coeff = JuBat.compute_element_coefficients(te[e], c.param, pref, c.param.cell.T0)
         derivative[e] = JuBat.branch_dVdI(coeff, currents[e])
         _, _, _, z = JuBat.SPMe_element(c, local_y[e], t, e;
             I_e=0.0, T_e=te[e], jacobi="update",
