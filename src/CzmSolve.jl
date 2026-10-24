@@ -535,14 +535,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
             damage_states = clone_damage_states(ms.damage_states)   # 未收敛不触碰 ms（试探态丢弃）
         end
 
-        if converged
-            _, _, separations, tractions = assemble_czm_system(
-                czm_mesh, u, param; damage_states=damage_states,
-                gp_damage_states=gp_states,
-                geom_cache=geom_cache, ws=ws_basic,
-                visc_beta=0.0,
-                czm_model=czm_model)
-        else
+        if !converged
             _, f_int_total, separations, tractions = assemble_coupled_system(
                 czm_mesh, u, param; czm_workspace=czm_workspace, damage_states=damage_states,
                 gp_damage_states=gp_states,
