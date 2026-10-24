@@ -97,7 +97,7 @@ function compare_voltage_state(record)
         delta = (2 / 3) * (sn * c.param.NE.Omega - sp * c.param.PE.Omega)
         stressed = JuBat.Mechanicaloutput(c, base)
         vm = stressed["cell voltage"]
-        _, _, _, actual = JuBat.SPMe_element(c, yt, t, e;
+        _, _, _, actual = JuBat.SPMe(c, yt, t; e=e,
             I_e=current, T_e=temperature, jacobi="update",
             workspace=JuBat.create_element_workspace(c))
         rows[e] = (branch=e, active=event.active_mask[e] == 1.0,
@@ -174,7 +174,7 @@ function instant_voltage_check(c, y, t, label)
     local_v = zeros(ne); zero_v = zeros(ne); delta = zeros(ne); derivative = zeros(ne)
     stress_types = Set{String}()
     for e in 1:ne
-        _, _, _, v = JuBat.SPMe_element(c, local_y[e], t, e;
+        _, _, _, v = JuBat.SPMe(c, local_y[e], t; e=e,
             I_e=currents[e], T_e=te[e], jacobi="update",
             workspace=JuBat.create_element_workspace(c))
         local_v[e] = v["cell voltage"]
@@ -182,7 +182,7 @@ function instant_voltage_check(c, y, t, label)
             c.mesh["positive electrode"], c.mesh["separator"])
         coeff = JuBat.compute_element_coefficients(te[e], c.param, pref, c.param.cell.T0)
         derivative[e] = JuBat.branch_dVdI(coeff, currents[e])
-        _, _, _, z = JuBat.SPMe_element(c, local_y[e], t, e;
+        _, _, _, z = JuBat.SPMe(c, local_y[e], t; e=e,
             I_e=0.0, T_e=te[e], jacobi="update",
             workspace=JuBat.create_element_workspace(c))
         zero_v[e] = z["cell voltage"]

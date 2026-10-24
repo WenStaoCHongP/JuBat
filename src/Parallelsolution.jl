@@ -405,7 +405,7 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 	# 伏特/phi_scale = 无量纲，单位一致；不引入第二套阈值。
 	V_MIN, V_MAX = case.param.cell.v_l / phi_scale, case.param.cell.v_h / phi_scale
 
-	# 沿用现有系数函数；生产路径逐支路消费与 SPMe_element 相同的状态、温度。
+	# 沿用现有系数函数；生产路径逐支路消费与 SPMe 分布式单元装配相同的状态、温度。
 	mesh_ne, mesh_pe, mesh_sp = case.mesh["negative electrode"], case.mesh["positive electrode"], case.mesh["separator"]
 	length(yt_chem) == ne || throw(DimensionMismatch("local chemistry branch count"))
 	coeffs = Vector{NamedTuple{(:C1,:C2,:alpha_p,:alpha_n,:C5)}}(undef, ne)

@@ -188,7 +188,7 @@ end
 """
     create_element_workspace(case)
 
-创建精简型单元工作区 Dict，仅包含 SPMe_element 调用链实际需要的键。
+创建精简型单元工作区 Dict，仅包含 SPMe 分布式单元调用链实际需要的键。
 排除 distributed2D 专用的 ~30 个 thermal2D 键（由 CallModel_MultiSPMe
 在单元循环外独立管理）。比 StandardVariables(case, 1) 减少约 60% 数组分配。
 """
@@ -237,7 +237,7 @@ function create_element_workspace(case::Case)
     ws["negative electrode open circuit potential"] = zeros(Float64, Nn, 1)
     ws["positive electrode open circuit potential"] = zeros(Float64, Np, 1)
 
-    # ── 高斯点浓度键（SPMe_element L52-53 无条件读取）──
+    # ── 高斯点浓度键（SPMe 装配无条件读取）──
     # 注意：用 opt.Nrn/Nrp（单元数）而非 mesh.nlen（节点数）来计算高斯点数
     ws["negative particle concentration at gauss point"] = zeros(Float64, Nn * case.opt.Nrn * case.opt.gsorder, 1)
     ws["positive particle concentration at gauss point"] = zeros(Float64, Np * case.opt.Nrp * case.opt.gsorder, 1)

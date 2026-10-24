@@ -1,18 +1,35 @@
-function SPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi::String)
-    case.opt.thermalmodel == "distributed2D" && throw(ArgumentError("single SPMe with distributed2D is unsupported; set per_element_spme=true and use the MultiSPMe entry point"))
-    variables = SPMe_variables(case, yt, t)
+function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Nothing,Int}=nothing, I_e::Union{Nothing,Float64}=nothing, T_e::Union{Nothing,Float64}=nothing, workspace::Union{Nothing,Dict{String,Union{Array{Float64},Float64}}}=nothing)
+    thermal_distributed = case.opt.thermalmodel == "distributed2D"
+    if thermal_distributed
+        variables = SPMe_variables(case, vec(yt), t; I_app=I_e, T_e=T_e, workspace=workspace)
+    else
+        variables = SPMe_variables(case, yt, t)
+    end
     if case.opt.mechanicalmodel == "full"
         variables = Mechanicaloutput(case,variables)
         theta_Mn = variables["negative particle stress coupling diffusion coefficient"][1]
         theta_Mp = variables["positive particle stress coupling diffusion coefficient"][1]
-        else
+    else
         theta_Mn = 0.0
         theta_Mp = 0.0
     end
     csn_gs = variables["negative particle concentration at gauss point"]
     csp_gs = variables["positive particle concentration at gauss point"]
     param = case.param
-    if jacobi == "constant" && param.NE.M_d != [] # no need to update M and K
+    if thermal_distributed
+        M_np = case.mesh["SPMe M_np"]
+        M_pp = case.mesh["SPMe M_pp"]
+        if case.opt.mechanicalmodel == "none"
+            K_np = case.mesh["SPMe K_np none"]
+            K_pp = case.mesh["SPMe K_pp none"]
+        else
+            mesh_np = case.mesh["negative particle"]
+            mesh_pp = case.mesh["positive particle"]
+            K_np = electrode_diffusion_stiffness(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn)
+            K_pp = electrode_diffusion_stiffness(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp)
+        end
+    # 单 SPMe 缓存已归一化，直接复用；不与分布式单元缓存混用。
+    elseif jacobi == "constant" && param.NE.M_d != []
         M_np = param.NE.M_d
         K_np = param.NE.K_d
         M_pp = param.PE.M_d
@@ -22,71 +39,42 @@ function SPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi::String)
         mesh_pp = case.mesh["positive particle"]
         M_np, K_np = ElectrodeDiffusion(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn)
         M_pp, K_pp = ElectrodeDiffusion(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp)
-    M_np = M_np .* param.scale.ts_n / case.param_dim.scale.t0
-    M_pp = M_pp .* param.scale.ts_p / case.param_dim.scale.t0
+        M_np = M_np .* param.scale.ts_n / case.param_dim.scale.t0
+        M_pp = M_pp .* param.scale.ts_p / case.param_dim.scale.t0
     end
-    mesh_el = case.mesh["electrolyte"]        
-    M_el, K_el = ElectrolyteDiffusion(param, mesh_el, mesh_el.nlen, variables)   
-    M_el = M_el .* param.scale.te / case.param_dim.scale.t0 
+    mesh_el = case.mesh["electrolyte"]
+    if thermal_distributed
+        M_el = case.mesh["SPMe M_el"]
+        K_el = electrolyte_diffusion_stiffness(param, mesh_el, mesh_el.nlen, variables)
+    else
+        M_el, K_el = ElectrolyteDiffusion(param, mesh_el, mesh_el.nlen, variables)
+        M_el = M_el .* param.scale.te / case.param_dim.scale.t0
+    end
     F = SPMe_BC(case, variables)
     M = blockdiag(M_np, M_pp, M_el)
     K = blockdiag(K_np, K_pp, K_el)
-
+    if thermal_distributed
+        variables["element index"] = Float64(e)
+    end
     return M, K, F, variables
 end
 
-function SPMe_element(case::Case, yt_e, t::Float64, e::Int; I_e::Float64, T_e::Float64, jacobi::String="update",workspace::Union{Nothing, Dict{String, Union{Array{Float64},Float64}}}=nothing)
-    # 1) 使用 workspace 或创建新 variables
-    variables_e = SPMe_variables(case, vec(yt_e), t; I_app=I_e, T_e=T_e, workspace=workspace)
-    
-    # 2) 力学耦合（如果启用）
-    if case.opt.mechanicalmodel == "full"
-        variables_e = Mechanicaloutput(case, variables_e)
-        theta_Mn = variables_e["negative particle stress coupling diffusion coefficient"][1]
-        theta_Mp = variables_e["positive particle stress coupling diffusion coefficient"][1]
-    else
-        theta_Mn = 0.0
-        theta_Mp = 0.0
-    end
-    
-    # 3) 提取高斯点浓度（用于扩散系数计算）
-    csn_gs = variables_e["negative particle concentration at gauss point"]
-    csp_gs = variables_e["positive particle concentration at gauss point"]
+function initialize_spme_matrices!(case::Case)
+    # 冻结参数/网格下的只读装配缓存保存在 mesh；消费者不得原位修改。
     param = case.param
-    
-    # 4) 粒子扩散矩阵
-    # 注意：在多线程环境下，应使用 jacobi="update" 避免竞争 param.NE.M_d
-    if jacobi == "constant" && !isempty(param.NE.M_d) && !isempty(param.NE.K_d)
-        M_np = param.NE.M_d
-        K_np = param.NE.K_d
-        M_pp = param.PE.M_d
-        K_pp = param.PE.K_d
-    else
-        mesh_np = case.mesh["negative particle"]
-        mesh_pp = case.mesh["positive particle"]
-        M_np, K_np = ElectrodeDiffusion(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn)
-        M_pp, K_pp = ElectrodeDiffusion(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp)
-    end
-    # 时间尺度归一化
-    M_np = M_np .* param.scale.ts_n / case.param_dim.scale.t0
-    M_pp = M_pp .* param.scale.ts_p / case.param_dim.scale.t0
-    
-    # 5) 电解液扩散矩阵
+    mesh_np = case.mesh["negative particle"]
+    mesh_pp = case.mesh["positive particle"]
     mesh_el = case.mesh["electrolyte"]
-    M_el, K_el = ElectrolyteDiffusion(param, mesh_el, mesh_el.nlen, variables_e)
-    M_el = M_el .* param.scale.te / case.param_dim.scale.t0
-    
-    # 6) 边界条件（源项）
-    F_e = SPMe_BC(case, variables_e)
-    
-    # 7) 装配该单元的局部系统矩阵
-    M_e = blockdiag(M_np, M_pp, M_el)
-    K_e = blockdiag(K_np, K_pp, K_el)
-    
-    # 8) 可选：添加单元编号到 variables_e（用于调试）
-    variables_e["element index"] = Float64(e)
-    
-    return M_e, K_e, F_e, variables_e
+    case.mesh["SPMe M_np"] = electrode_diffusion_mass(mesh_np, mesh_np.nlen) .* param.scale.ts_n / case.param_dim.scale.t0
+    case.mesh["SPMe M_pp"] = electrode_diffusion_mass(mesh_pp, mesh_pp.nlen) .* param.scale.ts_p / case.param_dim.scale.t0
+    shape_ne = (length(case.mesh["negative electrode"].gs.ele), 1)
+    shape_sp = (length(case.mesh["separator"].gs.ele), 1)
+    shape_pe = (length(case.mesh["positive electrode"].gs.ele), 1)
+    case.mesh["SPMe M_el"] = electrolyte_diffusion_mass(param, mesh_el, mesh_el.nlen, shape_ne, shape_sp, shape_pe) .* param.scale.te / case.param_dim.scale.t0
+    # 预存无应力常数 K，支持 full case 的现有 deepcopy→none 对照；full 路径不消费它。
+    case.mesh["SPMe K_np none"] = electrode_diffusion_stiffness(mesh_np, mesh_np.nlen, param.NE.Ds * Arrhenius(param.NE.Eac_D, 1.0))
+    case.mesh["SPMe K_pp none"] = electrode_diffusion_stiffness(mesh_pp, mesh_pp.nlen, param.PE.Ds * Arrhenius(param.PE.Eac_D, 1.0))
+    return case
 end
 
 function SPMe_BC(case::Case, variables::Dict{String, Union{Array{Float64},Float64}})

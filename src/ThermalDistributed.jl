@@ -1,4 +1,4 @@
-function ThermalDistributed2D(case::Case, variables::Dict{String,<:Any})
+function initialize_thermal_matrices!(case::Case)
     mesh = case.mesh["thermal2D"]
     param = case.param  # 只使用无量纲参数
     nnode = mesh.nlen
@@ -35,7 +35,21 @@ function ThermalDistributed2D(case::Case, variables::Dict{String,<:Any})
     KT_yy = Assemble(Vi, Vj, dNdy, dNdy, cyy, nnode)
 
     KT = KT_xx + KT_xy + KT_yx + KT_yy
+    # 参数和最终热网格冻结后缓存于 mesh 并只读；边界处理复制 KT 后再修改。
+    case.mesh["thermal2D MT"] = MT
+    case.mesh["thermal2D KT"] = KT
+    return case
+end
 
+function ThermalDistributed2D(case::Case, variables::Dict{String,<:Any})
+    mesh = case.mesh["thermal2D"]
+    nnode = mesh.nlen
+    Ni = mesh.gs.Ni
+    wJ = mesh.gs.weight .* mesh.gs.detJ
+    Vi = mesh.element[mesh.gs.ele, :]
+    ele_of_gp = mesh.gs.ele
+    MT = case.mesh["thermal2D MT"]
+    KT = case.mesh["thermal2D KT"]
     # ========== 载荷向量 ==========
     FT = zeros(Float64, nnode)
     q_elem = variables["heat_source_fields"]

@@ -544,6 +544,7 @@ function setup_thermal2D_mesh(case, mesh_data; use_merged::Union{Bool,Nothing}=n
 
     case_new.mesh["thermal2D element area"] = areas
     case_new.mesh["thermal2D layer weights"] = layer_weights
+    initialize_thermal_matrices!(case_new)
     case_new.mesh["thermal2D boundary edges"] = boundary_cache
     case_new.mesh["thermal2D interface pairs"] = interface_pairs
     if case_new.opt.model == "SPMe" && case_new.opt.per_element_spme

@@ -92,6 +92,9 @@ function SetCase(param_dim::Params, opt::Option, y0::Array=[])
         index["electrolyte potential in separator"] =  v0 + mesh_el_ne.nlen - 1 .+ collect(1: mesh_el_sp.nlen)
     end
     case = Case(param_dim, param, opt, mesh, index)
+    if opt.model == "SPMe" && opt.per_element_spme
+        initialize_spme_matrices!(case)
+    end
     return case
 end
 

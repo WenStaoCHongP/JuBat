@@ -142,6 +142,7 @@ function case66(X, E; kind=:ratio)
     c.mesh["thermal2D"] = m
     ne = size(E,1)
     c.mesh["thermal2D layer weights"] = weights66(p,ne,kind)
+    JuBat.initialize_thermal_matrices!(c)
     c.mesh["thermal2D boundary edges"] = JuBat.BoundaryEdgeCache(Tuple{Int,Int}[],Float64[])
     return c
 end
