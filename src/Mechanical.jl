@@ -512,37 +512,31 @@ function assemble_bonded_elastic(case::Case, variables::Dict{String, Union{Array
 
     Vi_u = zeros(Int64, ngs, 4)
     Vi_v = zeros(Int64, ngs, 4)
-    Vj_u = zeros(Int64, ngs, 4)
-    Vj_v = zeros(Int64, ngs, 4)
     @inbounds for g in 1:ngs
         for i in 1:4
             node = mesh.element[ele_of_gp[g], i]
             Vi_u[g, i] = 2 * node - 1
             Vi_v[g, i] = 2 * node
-            Vj_u[g, i] = 2 * node - 1
-            Vj_v[g, i] = 2 * node
         end
     end
 
     wJ_D11 = wJ .* D11
     wJ_D33 = wJ .* D33
-    K_uu = Assemble(Vi_u, Vj_u, dNdx, dNdx, wJ_D11, ndof) + Assemble(Vi_u, Vj_u, dNdy, dNdy, wJ_D33, ndof)
-    K_vv = Assemble(Vi_v, Vj_v, dNdy, dNdy, wJ_D11, ndof) + Assemble(Vi_v, Vj_v, dNdx, dNdx, wJ_D33, ndof)
+    K_uu = Assemble(Vi_u, Vi_u, dNdx, dNdx, wJ_D11, ndof) + Assemble(Vi_u, Vi_u, dNdy, dNdy, wJ_D33, ndof)
+    K_vv = Assemble(Vi_v, Vi_v, dNdy, dNdy, wJ_D11, ndof) + Assemble(Vi_v, Vi_v, dNdx, dNdx, wJ_D33, ndof)
     wJ_D12 = wJ .* D12
-    K_uv = Assemble(Vi_u, Vj_v, dNdx, dNdy, wJ_D12, ndof) + Assemble(Vi_u, Vj_v, dNdy, dNdx, wJ_D33, ndof)
-    K_vu = Assemble(Vi_v, Vj_u, dNdy, dNdx, wJ_D12, ndof) + Assemble(Vi_v, Vj_u, dNdx, dNdy, wJ_D33, ndof)
+    K_uv = Assemble(Vi_u, Vi_v, dNdx, dNdy, wJ_D12, ndof) + Assemble(Vi_u, Vi_v, dNdy, dNdx, wJ_D33, ndof)
+    K_vu = Assemble(Vi_v, Vi_u, dNdy, dNdx, wJ_D12, ndof) + Assemble(Vi_v, Vi_u, dNdx, dNdy, wJ_D33, ndof)
     K_mech = K_uu + K_vv + K_uv + K_vu
 
-    coeff_u = Vector{Float64}(undef, ngs)
-    coeff_v = Vector{Float64}(undef, ngs)
+    coeff = Vector{Float64}(undef, ngs)
     @inbounds for g in 1:ngs
         e = ele_of_gp[g]
         E_e, ν_e = moduli_of(param, submesh.material_type[e])
         factor = E_e / (1.0 - ν_e^2) * ε0[e] * (1.0 + ν_e) * wJ[g]
-        coeff_u[g] = factor
-        coeff_v[g] = factor
+        coeff[g] = factor
     end
-    F_mech = Assemble1D(Vi_u, dNdx, coeff_u, ndof) + Assemble1D(Vi_v, dNdy, coeff_v, ndof)
+    F_mech = Assemble1D(Vi_u, dNdx, coeff, ndof) + Assemble1D(Vi_v, dNdy, coeff, ndof)
     return K_mech, F_mech
 end
 
