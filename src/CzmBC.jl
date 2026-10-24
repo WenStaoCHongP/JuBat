@@ -132,36 +132,7 @@ function identify_bc_nodes_czm(czm_mesh::CohesiveMesh, param; opt=nothing, fix_i
     submesh = czm_mesh.czm_submesh
     submesh === nothing && error(
         "identify_bc_nodes_czm requires a layered CzmSubmesh to identify spiral endpoints")
-    n_segments = maximum(submesh.thermal_elem_map)
-    n_bulk = size(czm_mesh.bulk_element, 1)
-    n_bulk % n_segments == 0 || throw(DimensionMismatch(
-        "CZM bulk element count $n_bulk is not divisible by angular segment count $n_segments"))
-    n_layers = n_bulk ÷ n_segments
-
-    start_nodes = Set{Int64}()
-    end_nodes = Set{Int64}()
-    layer_materials = Vector{Symbol}(undef, n_layers)
-    for layer in 1:n_layers
-        first_elem = (layer - 1) * n_segments + 1
-        last_elem = layer * n_segments
-        layer_materials[layer] = submesh.material_type[first_elem]
-        union!(start_nodes,
-            (czm_mesh.bulk_element[first_elem, 1],
-             czm_mesh.bulk_element[first_elem, 2]))
-        union!(end_nodes,
-            (czm_mesh.bulk_element[last_elem, 4],
-             czm_mesh.bulk_element[last_elem, 3]))
-    end
-
-    # a=第二个 SP 层靠外起点（用户指定外圈固定属性）；b=第一层 PE 靠内终点（内圈属性）
-    second_sp_layer = findall(==(:SP), layer_materials)[2]
-    first_pe_layer = findfirst(==(:PE), layer_materials)
-    first_pe_layer === nothing && error(
-        "identify_bc_nodes_czm requires at least one PE layer")
-    second_sp_first_elem = (second_sp_layer - 1) * n_segments + 1
-    first_pe_last_elem = first_pe_layer * n_segments
-    a = czm_mesh.bulk_element[second_sp_first_elem, 2]
-    b = czm_mesh.bulk_element[first_pe_last_elem, 4]
+    start_nodes, end_nodes, a, b = mechanical_endpoint_topology(submesh, czm_mesh.bulk_element)
 
     if fix_inner
         # 任务59 P2：固定模式 F = O ∪ I ∪ S ∪ E——a、b 补回，不再排除两处开口端

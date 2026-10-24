@@ -439,18 +439,7 @@ function identify_bc_nodes_bonded(submesh::CzmSubmesh, mesh_bonded::Mesh, param;
             outer_count += 1
         end
     end
-    ne_b = size(mesh_bonded.element, 1)
-    n_segments = maximum(submesh.thermal_elem_map)
-    ne_b % n_segments == 0 || throw(DimensionMismatch(
-        "bonded element count $ne_b is not divisible by angular segment count $n_segments"))
-    n_layers = ne_b ÷ n_segments
-    layer_materials = [submesh.material_type[(l - 1) * n_segments + 1] for l in 1:n_layers]
-    second_sp_layer = findall(==(:SP), layer_materials)[2]
-    first_pe_layer = findfirst(==(:PE), layer_materials)
-    first_pe_layer === nothing && error(
-        "identify_bc_nodes_bonded requires at least one PE layer")
-    a_B = mesh_bonded.element[(second_sp_layer - 1) * n_segments + 1, 2]
-    b_B = mesh_bonded.element[first_pe_layer * n_segments, 4]
+    _, _, a_B, b_B = mechanical_endpoint_topology(submesh, mesh_bonded.element)
     # 双重属性端点补固定与计数：圈属性各自去重（跨圈重叠允许计入两边，
     # 总固定集合由 Dict 键天然去重）
     if !is_outer[a_B]
@@ -468,12 +457,16 @@ end
 # thermal_diffusion_stress_2D 的罚前装配（任务59 P2-R1 返工拆分：暴露罚前 K0/F0
 # 供自由 DOF 平衡残差独立验收；不改变装配本身、材料、罚或求解）。
 function assemble_bonded_elastic(case::Case, variables::Dict{String, Union{Array{Float64},Float64}})
-    param = case.param
-    submesh = case.mesh["czm"].czm_submesh
-    mesh = submesh.mesh_bonded
     T_nodes = variables["T_nodes"]
     T_nodes = isa(T_nodes, AbstractVector) ? T_nodes : T_nodes[:, end]
     ε0 = macro_eigenstrain(case, variables, T_nodes)
+    return _assemble_bonded_elastic(case, ε0)
+end
+
+function _assemble_bonded_elastic(case::Case, ε0::Vector{Float64})
+    param = case.param
+    submesh = case.mesh["czm"].czm_submesh
+    mesh = submesh.mesh_bonded
 
     ne = size(mesh.element, 1)
     nnode = mesh.nlen
@@ -547,10 +540,10 @@ function thermal_diffusion_stress_2D(case::Case, variables::Dict{String, Union{A
     param = case.param
     submesh = case.mesh["czm"].czm_submesh
     mesh = submesh.mesh_bonded
-    K_mech, F_mech = assemble_bonded_elastic(case, variables)
     T_nodes = variables["T_nodes"]
     T_nodes = isa(T_nodes, AbstractVector) ? T_nodes : T_nodes[:, end]
     ε0 = macro_eigenstrain(case, variables, T_nodes)
+    K_mech, F_mech = _assemble_bonded_elastic(case, ε0)
 
     # 边界（任务59 P2-R1）：bonded 域机械圈属性——外圈 +（fix_inner 时）内圈，
     # 补双重属性端点 a_B（外圈）/b_B（内圈），相对罚
