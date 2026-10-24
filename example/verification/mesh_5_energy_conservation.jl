@@ -59,7 +59,7 @@ function main()
     mesh_th = case.mesh["thermal2D"]
     ne = size(mesh_th.element, 1)
 
-    czm_mesh = JuBat.create_czm_mesh(mesh_data.czm_submesh, mesh_th, case.param)
+    czm_mesh = JuBat.create_czm_mesh(mesh_data.czm_submesh, mesh_th)
     case.mesh["czm"] = czm_mesh
     n_coh = length(czm_mesh.cohesive_elements)
 

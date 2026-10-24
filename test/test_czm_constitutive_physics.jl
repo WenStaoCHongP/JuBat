@@ -203,7 +203,7 @@ end
         @test case.param.NCC.δ_c==case.param.NCC.δ_c_t
         md=JuBat.jellyroll_collector_seed_mesh(case.param;nθ=8,czm_enabled=true,gsorder=2)
         case=JuBat.setup_thermal2D_mesh(case,md)
-        case.mesh["czm"]=JuBat.create_czm_mesh(md.czm_submesh,case.mesh["thermal2D"],case.param)
+        case.mesh["czm"]=JuBat.create_czm_mesh(md.czm_submesh,case.mesh["thermal2D"])
         cm=case.mesh["czm"];ms=JuBat.MechState(cm);ws=JuBat.CZMWorkspace(cm,case.param)
         bc_dofs,bc_vals=JuBat.extract_bc_dofs(cm,case.param)
         selected=findfirst(elem->all(node->!(2node-1 in bc_dofs)&&!(2node in bc_dofs),elem.nodes_top),cm.cohesive_elements)

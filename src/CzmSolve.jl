@@ -168,7 +168,7 @@ accepted 时 assembly = 被接受试探点的 (K_total, f_int, separations, trac
 逐位复用；未 accepted 时为 nothing。trial 塑性缓冲停留在接受点，同样与入口重写
 逐位一致。
 """
-function backtrack_line_search!(u::Vector{Float64}, Δu::Vector{Float64},czm_mesh::CohesiveMesh, param::Params, damage_states,F_ext::Vector{Float64}, F_thermo_chem::Vector{Float64},R_norm_current::Float64,bc_dofs::AbstractVector{Int64}, bc_vals::Vector{Float64},K_bulk_cached, geom_cache, ws; czm_workspace::CZMWorkspace,max_halvings::Int=8, visc_beta::Float64=1.0, czm_model::String="model1", fix_inner::Bool=true, geo_nl::Bool=false, eigenstrain=nothing, plasticity::Bool=false, committed_plastic_states=nothing, trial_plastic_states=nothing, prestress=nothing, gp_damage_states=nothing, gp_trial_states=nothing)
+function backtrack_line_search!(u::Vector{Float64}, Δu::Vector{Float64},czm_mesh::CohesiveMesh, param::Params, damage_states,F_ext::Vector{Float64}, F_thermo_chem::Vector{Float64},R_norm_current::Float64,bc_dofs::AbstractVector{Int64}, bc_vals::Vector{Float64},K_bulk_cached, geom_cache, ws; czm_workspace::CZMWorkspace,max_halvings::Int=8, visc_beta::Float64=1.0, czm_model::String="model1", geo_nl::Bool=false, eigenstrain=nothing, plasticity::Bool=false, committed_plastic_states=nothing, trial_plastic_states=nothing, prestress=nothing, gp_damage_states=nothing, gp_trial_states=nothing)
     α = 1.0
     for _ in 1:max_halvings
         u_trial = u + α * Δu
@@ -1373,14 +1373,20 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
         u_start = copy(u)
         converged_substep = false
         last_R_norm = Inf
+        cached_assembly = nothing
 
         for iter in 1:(max_iter + 1)
             iter <= max_iter && (total_iter += 1)
 
-            K_total, f_int_total, separations, tractions = assemble_coupled_system(
-                czm_mesh, u, param; czm_workspace=czm_workspace,
-                damage_states=damage_states, gp_damage_states=gp_start, gp_trial_states=gp_trial_states, K_bulk_cached=K_bulk_cached,
-                geom_cache=geom_cache, ws=ws, visc_beta=visc_beta, czm_model=czm_model, eig_kwargs...)
+            if cached_assembly === nothing
+                K_total, f_int_total, separations, tractions = assemble_coupled_system(
+                    czm_mesh, u, param; czm_workspace=czm_workspace,
+                    damage_states=damage_states, gp_damage_states=gp_start, gp_trial_states=gp_trial_states, K_bulk_cached=K_bulk_cached,
+                    geom_cache=geom_cache, ws=ws, visc_beta=visc_beta, czm_model=czm_model, eig_kwargs...)
+            else
+                K_total, f_int_total, separations, tractions = cached_assembly
+                cached_assembly = nothing
+            end
 
             R = F_applied - f_int_total
 
@@ -1413,7 +1419,7 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
                 u_trial = u + α * Δu
                 apply_czm_dirichlet!(u_trial, bc_dofs, bc_vals)
 
-                _, f_int_trial, _, _ = assemble_coupled_system(
+                K_trial, f_int_trial, sep_trial, trac_trial = assemble_coupled_system(
                     czm_mesh, u_trial, param; czm_workspace=czm_workspace,
                     damage_states=damage_states, gp_damage_states=gp_start, gp_trial_states=gp_trial_states, K_bulk_cached=K_bulk_cached,
                     geom_cache=geom_cache, ws=ws, visc_beta=visc_beta, czm_model=czm_model, eig_kwargs...)
@@ -1423,6 +1429,10 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
 
                 R_trial_norm = norm(R_trial)
                 if !isnan(R_trial_norm) && R_trial_norm < R_norm
+                    # 同一子步内输入不变；下一轮在任何新装配前消费响应。
+                    # GP/塑性 trial 缓冲也保留在此接受点，不提交为历史。
+                    u = u_trial
+                    cached_assembly = (K_trial, f_int_trial, sep_trial, trac_trial)
                     ls_accepted = true
                     break
                 end
@@ -1433,10 +1443,6 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
             if !ls_accepted
                 break
             end
-
-            u = u + α * Δu
-
-            apply_czm_dirichlet!(u, bc_dofs, bc_vals)
         end
 
         if !converged_substep

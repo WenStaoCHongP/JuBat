@@ -203,7 +203,7 @@ function consumer66()
         thermal_enabled=true,thermalmodel="distributed2D",per_element_spme=true))
     md = JuBat.jellyroll_collector_seed_mesh(c.param;nθ=12,czm_enabled=true,gsorder=2)
     c = JuBat.setup_thermal2D_mesh(c,md)
-    c.mesh["czm"] = JuBat.create_czm_mesh(md.czm_submesh,c.mesh["thermal2D"],c.param)
+    c.mesh["czm"] = JuBat.create_czm_mesh(md.czm_submesh,c.mesh["thermal2D"])
 
     m = c.mesh["thermal2D"]; ne = size(m.element,1)
     v = Dict{String,Union{Array{Float64},Float64}}("T_nodes"=>fill(c.param.cell.T0+0.001,m.nlen),

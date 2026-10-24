@@ -157,7 +157,7 @@ function main()
 
     # 创建 CZM 网格与演化状态（czm_enabled = true 时必须）
     if opt.czm.enabled
-        case.mesh["czm"] = JuBat.create_czm_mesh(mesh_data.czm_submesh, case.mesh["thermal2D"], case.param)
+        case.mesh["czm"] = JuBat.create_czm_mesh(mesh_data.czm_submesh, case.mesh["thermal2D"])
 
     end
 

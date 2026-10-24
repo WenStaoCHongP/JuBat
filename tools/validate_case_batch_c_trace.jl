@@ -28,7 +28,7 @@ function fixture_c(kind; param=JuBat.ChooseCell("Jellyroll"))
     md=JuBat.jellyroll_collector_seed_mesh(c.param;nθ=8,gsorder=2,czm_enabled=opt.czm.enabled)
     c=JuBat.setup_thermal2D_mesh(c,md)
     if opt.czm.enabled
-        c.mesh["czm"]=JuBat.create_czm_mesh(md.czm_submesh,c.mesh["thermal2D"],c.param)
+        c.mesh["czm"]=JuBat.create_czm_mesh(md.czm_submesh,c.mesh["thermal2D"])
     end
     return c
 end

@@ -17,7 +17,7 @@ function options78_case(; enabled=true, area_loss=false)
     c=JuBat.SetCase(JuBat.ChooseCell("Jellyroll"),options78_opt(;enabled,area_loss))
     md=JuBat.jellyroll_collector_seed_mesh(c.param;nθ=8,gsorder=2,czm_enabled=enabled)
     c=JuBat.setup_thermal2D_mesh(c,md)
-    enabled && (c.mesh["czm"]=JuBat.create_czm_mesh(md.czm_submesh,c.mesh["thermal2D"],c.param))
+    enabled && (c.mesh["czm"]=JuBat.create_czm_mesh(md.czm_submesh,c.mesh["thermal2D"]))
     return c
 end
 

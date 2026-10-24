@@ -30,3 +30,9 @@ opt.solveType = "Crank-Nicolson"
 
 单 SPMe + `distributed2D` 组合已移除；二维 SPMe 耦合需在配置中显式设置 `per_element_spme=true`，并使用 `ModelInitialisation_MultiSPMe` 初始化。
 SPMe 的 `none` / `lumped` 热模式及独立 `model="thermal"` 入口保留。
+
+## CZM 接口迁移（M7）
+
+- 构网调用改为 `create_czm_mesh(czm_submesh, thermal_mesh)`，移除原先未使用的第三个 `param` 参数。
+- `assemble_coupled_system(czm_mesh, u, param; czm_workspace, ...)` 返回 `(K_total, f_int_total, separations, tractions)`；移除原先未生效的 `F_ext`、`F_thermo_chem` 关键字。
+- 需要载荷残差时，由调用者计算，或使用保留的 `assemble_coupled_system_full(czm_mesh, u, param, dT_elem, Δsoc_n_elem, Δsoc_p_elem; czm_workspace, F_ext, ...)`。该包装仍构造热化学载荷并计算 `R = F_external + F_thermo_chem - f_int_total`，返回 `(K_total, R, F_thermo_chem, separations, tractions)`；省略 `F_ext` 表示零外载荷。

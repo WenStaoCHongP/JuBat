@@ -969,17 +969,17 @@ end
 
 
 """
-    assemble_coupled_system(czm_mesh, u, param; F_ext=nothing, ...)
+    assemble_coupled_system(czm_mesh, u, param; czm_workspace, ...)
 
 组装耦合系统（体刚度 + 内聚力）。签名按 spec v2 §7.1 改为接受 `param`，
 体内刚度按 `czm_submesh.material_type` 分组取模量。
+返回 `(K_total, f_int_total, separations, tractions)`；载荷残差由调用者计算，
+或使用 `assemble_coupled_system_full`。本接口不接受外力/热化学载荷关键字。
 """
 function assemble_coupled_system(
     czm_mesh::CohesiveMesh,
     u::Vector{Float64},
     param::Params; czm_workspace::CZMWorkspace,
-    F_ext::Union{Vector{Float64}, Nothing}=nothing,
-    F_thermo_chem::Union{Vector{Float64}, Nothing}=nothing,
     damage_states=nothing,
     gp_damage_states=nothing,
     gp_trial_states=nothing,
@@ -995,8 +995,6 @@ function assemble_coupled_system(
     trial_plastic_states=nothing,
     prestress=nothing
 )
-    ndof = 2 * size(czm_mesh.node, 1)
-
     # 固体残差与切线（统一入口，spec §4.2）。geo_nl=false 为 Batch 1 线弹性槽位
     # （与 K_bulk*u 逐位等价）；geo_nl=true 走完全 GL（Batch 2），ε* 内嵌（D-B2-1）；
     # plasticity=true 时 PCC/NCC 用物理箔 J2（Batch 3，D-B3-0）；

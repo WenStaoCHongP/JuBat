@@ -146,7 +146,7 @@ function build_collection_case(outdir)
     case = JuBat.SetCase(pd, opt)
     mesh_data = JuBat.jellyroll_collector_seed_mesh(case.param; nθ=80, czm_enabled=true, gsorder=2)
     case = JuBat.setup_thermal2D_mesh(case, mesh_data)
-    case.mesh["czm"] = JuBat.create_czm_mesh(mesh_data.czm_submesh, case.mesh["thermal2D"], case.param)
+    case.mesh["czm"] = JuBat.create_czm_mesh(mesh_data.czm_submesh, case.mesh["thermal2D"])
 
     JuBat.apply_initial_soc!(case, case.param_dim, 0.65)
     return case

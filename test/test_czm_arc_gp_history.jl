@@ -329,7 +329,7 @@ function arc_gp_fixture()
         nθ=8, czm_enabled=true, gsorder=2)
     case = JuBat.setup_thermal2D_mesh(case, md)
     case.mesh["czm"] = JuBat.create_czm_mesh(md.czm_submesh,
-        case.mesh["thermal2D"], case.param)
+        case.mesh["thermal2D"])
     return case, JuBat.MechState(case.mesh["czm"])
 end
 

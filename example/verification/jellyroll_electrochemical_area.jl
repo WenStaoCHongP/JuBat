@@ -24,7 +24,7 @@ function audit_mesh(pd, param, ntheta)
     data = JuBat.jellyroll_collector_seed_mesh(param; nθ=ntheta,
                                               gsorder=2, czm_enabled=true)
     thermal = data.thermal2D
-    czm = JuBat.create_czm_mesh(data.czm_submesh, data.thermal2D_merged, param)
+    czm = JuBat.create_czm_mesh(data.czm_submesh, data.thermal2D_merged)
     ne = size(thermal.element, 1)
     L, height, pitch = pd.scale.L, pd.cell.width, pd.cell.layer
     a, b = pd.cell.Rin, pitch / (2pi)

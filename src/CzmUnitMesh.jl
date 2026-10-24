@@ -60,7 +60,7 @@ function create_unit_czm_strip(param; width=nothing, y0::Float64=1.0, gsorder::I
     tgs = GetGS(te, tn, gsorder, "Q4")
     dummy_thermal = Mesh("Q4", 2, tn, 4, te, tgs)
 
-    czm_mesh = create_czm_mesh(submesh, dummy_thermal, param)
+    czm_mesh = create_czm_mesh(submesh, dummy_thermal)
 
     # ---- 硬断言（方案 C）----
     @assert length(czm_mesh.cohesive_elements) == 4 "expected 4 cohesive, got $(length(czm_mesh.cohesive_elements))"

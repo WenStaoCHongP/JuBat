@@ -253,7 +253,7 @@ end
     c=JuBat.SetCase(JuBat.ChooseCell("Jellyroll"),o)
     md=JuBat.jellyroll_collector_seed_mesh(c.param;nθ=8,gsorder=2,czm_enabled=true)
     c=JuBat.setup_thermal2D_mesh(c,md)
-    c.mesh["czm"]=JuBat.create_czm_mesh(md.czm_submesh,c.mesh["thermal2D"],c.param)
+    c.mesh["czm"]=JuBat.create_czm_mesh(md.czm_submesh,c.mesh["thermal2D"])
     mechanical_seconds=Float64[];shots=JuBat.CZMSnapshot[];rt=Dict{String,Any}()
     JuBat.mechanical_step_observer[]=ev -> begin
         ev.phase==:before && push!(mechanical_seconds,ev.dt_seconds)

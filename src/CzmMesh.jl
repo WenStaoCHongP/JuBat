@@ -1,7 +1,7 @@
 # CZM cohesive mesh topology and construction.
 
 """
-    create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh, param) -> CohesiveMesh
+    create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh) -> CohesiveMesh
 
 基于细化 CZM 子网格构造内聚力网格（spec §4.4）。
 
@@ -14,12 +14,11 @@
 # 参数
 - `czm_submesh`: 细化 CZM 子网格（含 material_type / thermal_elem_map）
 - `thermal_mesh`: 粗热网格（用于校验 thermal_elem_map 索引范围；本函数不复制其连接）
-- `param`: 参数对象（保留签名一致性，当前未使用）
 
 # 返回
 - `CohesiveMesh`: 内聚力网格对象，bulk_mesh 指向 czm_submesh.mesh
 """
-function create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh, param)
+function create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh)
     # v1.5 §3.4：拓扑消费 Φ 合并网格（完美粘结）。
     sub_mesh = czm_submesh.mesh_bonded
     ne_sub = size(sub_mesh.element, 1)
