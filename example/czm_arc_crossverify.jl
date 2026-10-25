@@ -66,14 +66,13 @@ function trace_curve(::Val{:split}; radius=0.02, nsteps=60)
         x += tangent[1] * dl
         lambda += dl
         direction_u = previous_u === nothing ? [x - x0] : previous_u
-        direction_lambda = previous_u === nothing ? dl : previous_lambda
         for _ in 1:30
             R = lambda - f_curve(x)
             g = (x - x0)^2 - radius^2
             abs(R) < 1e-11 && abs(g) < 1e-11 && break
             K = df_curve(x)
             corr = JuBat.cylindrical_arc_correction([x - x0], [R / K], [1.0 / K],
-                lambda, lambda0, radius^2, direction_u, direction_lambda, alpha)
+                radius^2, direction_u)
             corr === nothing && error("split 校正失败")
             x += corr.delta_u[1]
             lambda += corr.delta_lambda

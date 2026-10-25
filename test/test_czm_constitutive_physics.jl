@@ -39,6 +39,27 @@ end
 
 @testset "72 constitutive physics" begin
     ip = fixture()
+    @testset "explicit loading side at the exact accepted damage boundary" begin
+        equal=fixture(equal=true)
+        n,t=0.6,0.0
+        s=last(trial(n,t,JuBat.DamageState(),equal))
+        before=statekey(s)
+        same=last(trial(n,t,s,equal))
+        loading=JuBat._bilinear_tangent(n,t,s,same,equal,"mix",1.0;history_loading=true)
+        frozen=tangent(n,t,s,equal)
+        @test frozen==(1-s.D)*Matrix{Float64}(I,2,2)
+        @test loading!=frozen
+        traction=collect(trial(n,t,s,equal)[1:2])
+        for (v,J) in (([0.2,0.1],loading),([-0.2,-0.1],frozen))
+            h=1e-7
+            actual=(collect(trial(n+h*v[1],t+h*v[2],s,equal)[1:2])-traction)/h
+            @test J*v≈actual rtol=1e-5 atol=1e-7
+        end
+        unloaded=last(trial(0.55,t,s,equal))
+        @test JuBat._bilinear_tangent(0.55,t,s,unloaded,equal,"mix",1.0;
+            history_loading=true)==tangent(0.55,t,s,equal)
+        @test statekey(s)==before==statekey(same)
+    end
     @testset "direction envelope replaces the geometric peak gate" begin
         fresh = JuBat.DamageState()
         first = last(trial(0.3,0.0,fresh,ip))

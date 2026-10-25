@@ -124,6 +124,7 @@ function assemble_czm_system(
     gp_damage_states=nothing,
     gp_trial_states=nothing,
     gp_capture=nothing,
+    gp_history_loading=nothing,
     geom_cache::Union{Nothing, Vector{CohesiveElementGeom}}=nothing,
     ws::Union{Nothing, CZMAssemblyWorkspace}=nothing,
     visc_beta::Float64=1.0,
@@ -261,7 +262,8 @@ function assemble_czm_system(
                 if gp_trial_states !== nothing
                     gp_trial_states[i, g] = new_state
                 end
-                dT_dδ = _bilinear_tangent(δ_n, δ_t, damage_state, new_state, ip, czm_model, visc_beta)
+                dT_dδ = _bilinear_tangent(δ_n, δ_t, damage_state, new_state, ip, czm_model, visc_beta;
+                    history_loading=gp_history_loading !== nothing && gp_history_loading[i,g])
 
                 J = L / 2.0
                 wJ = w * J
@@ -983,6 +985,8 @@ function assemble_coupled_system(
     damage_states=nothing,
     gp_damage_states=nothing,
     gp_trial_states=nothing,
+    gp_capture=nothing,
+    gp_history_loading=nothing,
     K_bulk_cached::Union{Nothing, SparseMatrixCSC{Float64, Int64}}=nothing,
     geom_cache::Union{Nothing, Vector{CohesiveElementGeom}}=nothing,
     ws::Union{Nothing, CZMAssemblyWorkspace}=nothing,
@@ -1011,6 +1015,7 @@ function assemble_coupled_system(
     K_coh, f_int_coh, separations, tractions = assemble_czm_system(
         czm_mesh, u, param; damage_states=damage_states,
         gp_damage_states=gp_damage_states, gp_trial_states=gp_trial_states,
+        gp_capture=gp_capture, gp_history_loading=gp_history_loading,
         geom_cache=geom_cache, ws=ws, visc_beta=visc_beta, czm_model=czm_model)
 
     # 总刚度矩阵

@@ -103,44 +103,43 @@ function arc76_geo(param,mesh,bc,ms,eig;max_iter=1,steps=1,plasticity=false)
 end
 
 @testset "76 arc path contracts" begin
-    @testset "Cylindrical direction follows displacement cosine" begin
-        # Both roots have positive augmented scores. Only the displacement
-        # direction defines the cylinder branch; alpha must not select +u.
-        for alpha in (0.0,1.0,100.0)
-            result=JuBat.cylindrical_arc_correction([0.0],[0.0],[1.0],
-                3.0,0.0,1.0,[-0.9],1.0,alpha)
-            @test result!==nothing
-            if result!==nothing
-                @test result.delta_u==[-1.0]
-                @test result.delta_lambda == -1.0
-            end
+    @testset "Cylindrical split follows the root continuous from zero" begin
+        # The current point is on the cylinder. Follow the continuous
+        # quadratic root with eta(0)=0.
+        result=JuBat.cylindrical_arc_correction([0.6,0.8],[0.1,-0.2],[0.0,1.0],
+            1.0,[0.6,0.8])
+        @test result!==nothing
+        if result!==nothing
+            @test result.delta_u≈[0.1,sqrt(0.51)-0.8]
+            @test result.delta_lambda≈sqrt(0.51)-0.6
+            @test sum(abs2,[0.6,0.8]+result.delta_u)≈1.0
         end
-        backward=JuBat.cylindrical_arc_correction([0.0,1.0],[0.0,0.0],
-            [1.0,0.0],0.0,0.0,2.0,[0.0,-1.0],0.0,1.0)
-        @test backward===nothing
-        perpendicular=JuBat.cylindrical_arc_correction([0.0,0.0],[0.0,0.0],
-            [1.0,0.0],0.0,0.0,1.0,[0.0,1.0],0.0,1.0)
-        @test perpendicular===nothing
-        # Distinct equally forward roots do not define a unique branch.
-        ambiguous=JuBat.cylindrical_arc_correction([0.0,1.0],[0.0,0.0],
-            [1.0,0.0],0.0,0.0,2.0,[0.0,1.0],0.0,1.0)
-        @test ambiguous===nothing
-        repeated=JuBat.cylindrical_arc_correction([0.0,1.0],[0.0,0.0],
-            [1.0,0.0],0.0,0.0,1.0,[0.0,1.0],0.0,1.0)
-        @test repeated!==nothing
-        @test repeated.delta_u==[0.0,0.0]
-        @test JuBat.cylindrical_arc_correction([0.0,2.0],[0.0,0.0],
-            [1.0,0.0],0.0,0.0,1.0,[0.0,1.0],0.0,1.0)===nothing
+        # D(1)<0 but the real continuous branch exists for 0<=s<1/2.
+        @test JuBat.cylindrical_arc_correction([0.0,1.0],[2.0,0.0],
+            [0.0,1.0],1.0,[0.0,1.0])===nothing
+        partial=JuBat.cylindrical_arc_correction([0.0,1.0],[2.0,0.0],
+            [0.0,1.0],1.0,[0.0,1.0];residual_fraction=0.25)
+        @test partial!==nothing
+        if partial!==nothing
+            @test partial.delta_u≈[0.5,sqrt(0.75)-1.0]
+            @test sum(abs2,[0.0,1.0]+partial.delta_u)≈1.0
+        end
+        # The split curve cannot be restarted off the circle or through the
+        # zero b(0) root identity. The bordered solver owns those cases.
+        for point in ([0.0,2.0],[0.0,1.0])
+            @test JuBat.cylindrical_arc_correction(point,[0.0,0.0],
+                [1.0,0.0],1.0,[0.0,1.0])===nothing
+        end
         @test JuBat.cylindrical_arc_predictor([1.0,0.0],0.2,0.1,
-            [0.0,1.0],0.0,1.0)===nothing
-        folded=JuBat.cylindrical_arc_predictor([1.0],0.2,0.1,[-1.0],100.0,100.0)
+            [0.0,1.0])===nothing
+        folded=JuBat.cylindrical_arc_predictor([1.0],0.2,0.1,[-1.0])
         @test folded!==nothing
         @test folded.delta_lambda == -0.1
         @test folded.delta_u==[-0.1]
         # With no stiffness, the previous displacement direction still fixes
-        # a valid predictor, independently of the previous lambda component.
+        # a valid predictor.
         pred=JuBat.cylindrical_arc_bordered_predictor(spzeros(1,1),[1.0],
-            [1.0],100.0,0.2,100.0)
+            [1.0],0.2)
         @test pred!==nothing
         pred===nothing || @test pred.delta_u≈[0.2]
     end
@@ -170,25 +169,98 @@ end
             [1.0,2.0],[1.0],[1.0],0.0,1.0,1.0)
     end
 
+    @testset "Branch events use real GP history for equal and unequal mix thresholds" begin
+        for unequal in (false,true)
+            param,mesh,_=arc76_fixture()
+            # Synthetic material fixture is set before making its workspace.
+            for ip in (param.PCC,param.NCC)
+                ip.δ_0_t=(unequal ? 2.0 : 1.0)*ip.δ_0
+                ip.δ_c_t=(unequal ? 3.0 : 1.0)*ip.δ_c
+                ip.τ_max=ip.K_t*ip.δ_0_t
+                ip.G_c_t=ip.τ_max*ip.δ_c_t/2
+            end
+            workspace=JuBat.CZMWorkspace(mesh,param)
+            initial_gp=JuBat.gp_history_for_step(JuBat.MechState(mesh),mesh)
+            weights=JuBat.NCweight(2)[1]
+            function capture_at(u,history)
+                trial=similar(history)
+                capture=(separation_n=zeros(size(history)),separation_t=zeros(size(history)),
+                    traction_n=zeros(size(history)),traction_t=zeros(size(history)))
+                JuBat.assemble_coupled_system(mesh,u,param;czm_workspace=workspace,
+                    damage_states=JuBat.aggregate_gp_damage_states(history,weights),
+                    gp_damage_states=history,gp_trial_states=trial,gp_capture=capture,
+                    visc_beta=1.0,czm_model="mix")
+                return capture,trial
+            end
+            selected=2;element=mesh.cohesive_elements[selected]
+            _,normal,tangent,_=JuBat.cohesive_local_frame(mesh,element)
+            ip=JuBat.collector_params(param,element.interface_type)
+            peak=zeros(2size(mesh.node,1))
+            gap=ip.δ_0*param.scale.δ_czm/param.scale.L*(3normal+2tangent)
+            for node in element.nodes_top
+                peak[2node-1:2node].=gap
+            end
+            _,history=capture_at(peak,initial_gp)
+            history_before=arc76_bytes(history)
+            low,low_gp=capture_at(0.8peak,history)
+            high,high_gp=capture_at(1.2peak,history)
+            left=JuBat.arc_gp_event_values(low,mesh,param,history,"mix")
+            right=JuBat.arc_gp_event_values(high,mesh,param,history,"mix")
+            @test left[selected,1,1]<0<right[selected,1,1]
+            @test left[selected,1,2]>0 && right[selected,1,2]>0
+            @test low_gp[selected,1].D==history[selected,1].D
+            @test high_gp[selected,1].D>history[selected,1].D
+            geometry=JuBat.cohesive_geometry(mesh;czm_workspace=workspace)
+            path=s->(u=(0.8+0.4s)*peak,lambda=s)
+            event=JuBat.arc_event_fractions(path,low,high,mesh,param,history,"mix",
+                geometry,1.0,true,time_ns(),0.0)
+            @test event.status==:located && !isempty(event.fractions)
+            @test event.samples<=64
+            # A near-origin event needs more than forty bisections to meet
+            # relative precision, while remaining inside the same 64 samples.
+            near_event=4e-6
+            near_path=s->(u=(1.0+0.4*(s-near_event))*peak,lambda=s)
+            near_low,_=capture_at(near_path(0.0).u,history)
+            near_high,_=capture_at(near_path(1.0).u,history)
+            near=JuBat.arc_event_fractions(near_path,near_low,near_high,mesh,param,
+                history,"mix",geometry,1.0,false,time_ns(),0.0)
+            @test near.status==:located && 41<near.samples<=64
+            @test near.fractions[2]<near_event<near.fractions[1]
+            tiny_path=s->(u=(1.0+0.4*(s-1.5e-13))*peak,lambda=1.0+1e-12s)
+            tiny_low,_=capture_at(tiny_path(0.0).u,history)
+            tiny_high,_=capture_at(tiny_path(1.0).u,history)
+            tiny=JuBat.arc_event_fractions(tiny_path,tiny_low,tiny_high,mesh,param,
+                history,"mix",geometry,1.0,false,time_ns(),0.0)
+            @test tiny.status==:state_resolution && tiny.samples<=64
+            @test !isempty(tiny.fractions)
+            @test all(!JuBat.arc_same_point(tiny_path(s),tiny_path(0.0)) for s in tiny.fractions)
+            # A bounded search without a bracket makes no claim that a
+            # branch is absent; the caller still checks real nonlinear merit.
+            constant=s->(u=0.8peak,lambda=s)
+            unbracketed=JuBat.arc_event_fractions(constant,low,low,mesh,param,history,"mix",
+                geometry,1.0,true,time_ns(),0.0)
+            @test unbracketed.status==:unbracketed && isempty(unbracketed.fractions)
+            @test arc76_bytes(history)==history_before
+        end
+    end
+
     @testset "Cylindrical helpers follow a known equilibrium curve through a fold" begin
         # Independent scalar equilibrium lambda = u-u^3. The previous
         # accepted displacement gives +u direction on both sides of its fold.
         internal(u)=u-u^3
         u=0.4;lambda=internal(u);previous_u=[0.1]
-        previous_lambda=internal(0.4)-internal(0.3)
         accepted_lambdas=Float64[lambda]
         for _ in 1:4
             K=1-3u^2;radius=0.1
             predictor=JuBat.cylindrical_arc_predictor([1/K],lambda,
-                radius*abs(K),previous_u,previous_lambda,100.0)
+                radius*abs(K),previous_u)
             @test predictor!==nothing
             u_trial=u+predictor.delta_u[1]
             lambda_trial=predictor.lambda
             tangent=1-3u_trial^2
             R=lambda_trial-internal(u_trial)
             correction=JuBat.cylindrical_arc_correction(predictor.delta_u,[R/tangent],
-                [1/tangent],lambda_trial,lambda,predictor.radius_sq,
-                previous_u,previous_lambda,100.0)
+                [1/tangent],predictor.radius_sq,previous_u)
             @test correction!==nothing
             @test correction.delta_u[1]≈0.0 atol=1e-14
             u_next=u_trial+correction.delta_u[1]
@@ -201,7 +273,7 @@ end
                 lambda_trial+(-radius-du_bar)*tangent-lambda)
             println((gate=:known_curve,u_start=u,u_end=u_next,total_lambda_roots,
                 selected_delta_lambda=lambda_next-lambda))
-            previous_u=[u_next-u];previous_lambda=lambda_next-lambda
+            previous_u=[u_next-u]
             u,lambda=u_next,lambda_next
             push!(accepted_lambdas,lambda)
         end

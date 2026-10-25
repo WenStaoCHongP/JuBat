@@ -93,6 +93,17 @@ function bilinear_opening_envelope(δ_n::Float64, δ_t::Float64,
     return (; e, a, c, e_n, e_t, a_n, a_t, c_n, c_t)
 end
 
+function bilinear_envelope_damage(envelope)
+    e, a, c = envelope.e, envelope.a, envelope.c
+    return if e <= a
+        0.0
+    elseif e >= c
+        1.0
+    else
+        c * (e - a) / (e * (c - a))
+    end
+end
+
 """
 	bilinear_traction_state(δ_n, δ_t, damage_state, ip, czm_model)
 
@@ -128,13 +139,7 @@ function bilinear_traction_state(δ_n::Float64, δ_t::Float64, damage_state::Dam
 	new_state.δ_max_t = max(new_state.δ_max_t, abs(δ_t))
 
 	e, a, c = envelope.e, envelope.a, envelope.c
-	d = if e <= a
-		0.0
-	elseif e >= c
-		1.0
-	else
-		c * (e - a) / (e * (c - a))
-	end
+	d = bilinear_envelope_damage(envelope)
 	# Geometry peaks are diagnostics; irreversibility acts on damage itself.
 	D_eq = max(damage_state.D, d)
 	new_state.δ_max_eff = max(damage_state.δ_max_eff, e)
@@ -183,12 +188,13 @@ end
 
 function bilinear_damage_gradient(δ_n::Float64, δ_t::Float64,
         previous::DamageState, trial::DamageState, ip::CurrentCollector,
-        czm_model::String, visc_beta::Float64)
+        czm_model::String, visc_beta::Float64; history_loading::Bool=false)
     zero_grad = (0.0, 0.0)
     (previous.fractured || trial.fractured) && return zero_grad, zero_grad
-    (; e, a, c, e_n, e_t, a_n, a_t, c_n, c_t) =
-        bilinear_opening_envelope(δ_n, δ_t, ip, czm_model)
-    (a < e < c && trial.D > previous.D) ||
+    envelope = bilinear_opening_envelope(δ_n, δ_t, ip, czm_model)
+    (; e, a, c, e_n, e_t, a_n, a_t, c_n, c_t) = envelope
+    (a < e < c && (trial.D > previous.D ||
+        (history_loading && bilinear_envelope_damage(envelope) == previous.D))) ||
         return zero_grad, zero_grad
 
     den = c - a
@@ -212,7 +218,7 @@ end
 
 function _bilinear_tangent(δ_n::Float64, δ_t::Float64,
         previous::DamageState, trial::DamageState, ip::CurrentCollector,
-        czm_model::String, visc_beta::Float64)
+        czm_model::String, visc_beta::Float64; history_loading::Bool=false)
     dT_dδ = zeros(Float64, 2, 2)
     retained = 1.0 - trial.D_visc
     dT_dδ[1, 1] = if δ_n >= 0.0
@@ -227,7 +233,7 @@ function _bilinear_tangent(δ_n::Float64, δ_t::Float64,
     end
 
     _, q_visc = bilinear_damage_gradient(δ_n, δ_t, previous,
-        trial, ip, czm_model, visc_beta)
+        trial, ip, czm_model, visc_beta; history_loading=history_loading)
     if δ_n > 0.0
         dT_dδ[1, 1] -= ip.K_n * δ_n * q_visc[1]
         dT_dδ[1, 2] -= ip.K_n * δ_n * q_visc[2]
