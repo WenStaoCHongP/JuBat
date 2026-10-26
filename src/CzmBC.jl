@@ -416,14 +416,16 @@ function set_czm_residual!(R, u, d::MechanicalBCDOFs, vals)
     return R
 end
 
-function czm_linear_solve(K, R, d::AbstractVector{Int64}; ws=nothing, equilibrated=false)
+function czm_linear_solve(K, R, d::AbstractVector{Int64}; czm_workspace::Union{Nothing,CZMWorkspace}=nothing, equilibrated=false)
     equilibrated && return solve_equilibrated(K,R)
-    return ws === nothing ? K\R : solve_czm_linear_system_cached!(ws,K,R)
+    return czm_workspace === nothing ? K\R : solve_czm_linear_system_cached!(
+        assembly_workspace(czm_workspace.mesh;czm_workspace=czm_workspace),K,R)
 end
-function czm_linear_solve(K, R, d::MechanicalBCDOFs; ws=nothing, equilibrated=false)
+function czm_linear_solve(K, R, d::MechanicalBCDOFs; czm_workspace::Union{Nothing,CZMWorkspace}=nothing, equilibrated=false)
     if d.gauge === nothing
         delta = equilibrated ? solve_equilibrated(K,R) :
-            (ws === nothing ? K\R : solve_czm_linear_system_cached!(ws,K,R))
+            (czm_workspace === nothing ? K\R : solve_czm_linear_system_cached!(
+                assembly_workspace(czm_workspace.mesh;czm_workspace=czm_workspace),K,R))
     else
         z = d.gauge
         norm(K*z) <= 1e-9*max(1.0,opnorm(K,Inf)) || throw(ArgumentError(

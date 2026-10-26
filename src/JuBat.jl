@@ -59,10 +59,10 @@ export identify_boundary_nodes, apply_convection_bc, apply_cool_method
 export compute_heat_sources, solve_branch_currents
 export thermal_diffusion_stress_2D
 # CZM exports
-export CohesiveElement, CohesiveMesh, DamageState, CZMResult
+export CohesiveElement, CohesiveMesh, DamageState, MechanicalLoad, CZMResult
 export CzmSubmesh
 export create_czm_mesh, create_unit_czm_strip, compute_separation
-export bilinear_traction, bilinear_tangent, update_damage
+export BilinearCohesiveLaw, CohesiveStepData, cohesive_response
 export assemble_czm_system, assemble_coupled_system, assemble_bulk_stiffness
 export assemble_thermal_chemical_load, assemble_coupled_system_full
 export apply_bc_czm, identify_bc_nodes_czm

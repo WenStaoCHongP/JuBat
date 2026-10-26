@@ -104,9 +104,9 @@ end
 
 
 """
-    assemble_czm_system(czm_mesh, u, param; damage_states=nothing, czm_model="model1", ...)
+    assemble_czm_system(czm_mesh, u, param; czm_workspace, gp_damage_states, czm_model="model1", ...)
 
-组装内聚力单元的全局刚度矩阵和内力向量。
+组装内聚力单元的全局刚度矩阵和内力向量；真实逐GP历史为唯一损伤输入。
 按 cohesive 单元 `interface_type` 直读界面参数宿主（:PE_PCC→`param.PCC`、
 :NE_NCC→`param.NCC`，2026-08-30 重构）；Λ 使用点内联 `param.scale.L/δ_czm`。
 
@@ -115,45 +115,36 @@ end
 - `f_int_coh`: 内聚力内力向量 (ndof,)
 - `separations`: 每个单元的分离位移
 - `tractions`: 每个单元的牵引力
+
+K_coh/f_int_coh/separations/tractions 均借用同一会话装配缓冲；跨下一次装配保留时由调用者 copy。
 """
 function assemble_czm_system(
     czm_mesh::CohesiveMesh,
     u::Vector{Float64},
-    param::Params;
-    damage_states=nothing,
-    gp_damage_states=nothing,
+    param::Params; czm_workspace::CZMWorkspace,
+    gp_damage_states::Matrix{DamageState},
     gp_trial_states=nothing,
     gp_capture=nothing,
     gp_history_loading=nothing,
-    geom_cache::Union{Nothing, Vector{CohesiveElementGeom}}=nothing,
-    ws::Union{Nothing, CZMAssemblyWorkspace}=nothing,
     visc_beta::Float64=1.0,
     czm_model::String="model1"
 )
     nnode = size(czm_mesh.node, 1)
     ndof = 2 * nnode
     n_coh = length(czm_mesh.cohesive_elements)
-    states = damage_states === nothing ? error("assemble_czm_system: damage_states 必须传入（2026-08-30 重构后不再挂网格）") : damage_states
-    if gp_damage_states !== nothing
-        ngp = length(NCweight(czm_mesh.czm_submesh.mesh_bonded.gs.order)[1])
-        size(gp_damage_states) == (n_coh, ngp) || throw(DimensionMismatch("GP damage history size mismatch"))
-        gp_trial_states === nothing || size(gp_trial_states) == size(gp_damage_states) ||
-            throw(DimensionMismatch("GP trial history size mismatch"))
-    elseif gp_trial_states !== nothing
-        throw(ArgumentError("GP trial history requires GP committed history"))
-    end
+    ngp = length(NCweight(czm_mesh.czm_submesh.mesh_bonded.gs.order)[1])
+    size(gp_damage_states) == (n_coh, ngp) || throw(DimensionMismatch("GP damage history size mismatch"))
+    gp_trial_states === nothing || size(gp_trial_states) == size(gp_damage_states) ||
+        throw(DimensionMismatch("GP trial history size mismatch"))
     if gp_capture !== nothing
-        gp_damage_states === nothing && throw(ArgumentError("GP output requires real GP history"))
         all(a -> size(a) == size(gp_damage_states),
             (gp_capture.separation_n, gp_capture.separation_t,
              gp_capture.traction_n, gp_capture.traction_t)) ||
             throw(DimensionMismatch("GP output and history sizes differ"))
     end
 
-    # 使用或创建工作区
-    if ws === nothing
-        ws = CZMAssemblyWorkspace(ndof, n_coh)
-    end
+    geom_cache = cohesive_geometry(czm_mesh; czm_workspace=czm_workspace)
+    ws = assembly_workspace(czm_mesh; czm_workspace=czm_workspace)
 
     # 每轮重置
     fill!(ws.f_int_coh, 0.0)
@@ -167,14 +158,7 @@ function assemble_czm_system(
         sizehint!(I_pat, n_coh * 64)
         sizehint!(J_pat, n_coh * 64)
         for i in 1:n_coh
-            if geom_cache !== nothing
-                dofs = geom_cache[i].dofs
-            else
-                elem = czm_mesh.cohesive_elements[i]
-                n1, n2 = elem.nodes_bottom
-                n4, n3 = elem.nodes_top
-                dofs = [2*n1-1, 2*n1, 2*n2-1, 2*n2, 2*n3-1, 2*n3, 2*n4-1, 2*n4]
-            end
+            dofs = geom_cache[i].dofs
             for a in 1:8
                 for b in 1:8
                     push!(I_pat, dofs[a])
@@ -198,6 +182,7 @@ function assemble_czm_system(
         # 按 interface_type 直读界面参数宿主（:PE_PCC→PCC、:NE_NCC→NCC）
         iface = czm_mesh.cohesive_elements[i].interface_type
         ip = iface === :PE_PCC ? param.PCC : param.NCC
+        law = BilinearCohesiveLaw(ip, czm_model)
 
         fill!(ws.K_e, 0.0)
         fill!(ws.f_int_e, 0.0)
@@ -208,23 +193,13 @@ function assemble_czm_system(
         δ_t_avg = 0.0
         w_sum = 0.0
 
-        if geom_cache !== nothing
-            geom = geom_cache[i]
-            L = geom.length
-            L >= 1e-15 || error("degenerate cohesive element $i: tangential length is $L")
-            R = geom.R
-            dofs = geom.dofs
-            wts = geom.gauss_wts
-            pts = geom.gauss_pts
-        else
-            elem = czm_mesh.cohesive_elements[i]
-            n1, n2 = elem.nodes_bottom
-            n4, n3 = elem.nodes_top
-            L, _, _, R = cohesive_local_frame(czm_mesh, elem)
-            dofs = [2*n1-1, 2*n1, 2*n2-1, 2*n2, 2*n3-1, 2*n3, 2*n4-1, 2*n4]
-            order = czm_mesh.czm_submesh.mesh_bonded.gs.order
-            wts, pts = NCweight(order)
-        end
+        geom = geom_cache[i]
+        L = geom.length
+        L >= 1e-15 || error("degenerate cohesive element $i: tangential length is $L")
+        R = geom.R
+        dofs = geom.dofs
+        wts = geom.gauss_wts
+        pts = geom.gauss_pts
 
         # 提取单元位移
             ws.u_e[1] = u[dofs[1]]; ws.u_e[2] = u[dofs[2]]
@@ -233,7 +208,7 @@ function assemble_czm_system(
             ws.u_e[7] = u[dofs[7]]; ws.u_e[8] = u[dofs[8]]
 
             for (g, (ξ, w)) in enumerate(zip(pts, wts))
-                damage_state = gp_damage_states === nothing ? states[i] : gp_damage_states[i, g]
+                damage_state = gp_damage_states[i, g]
                 N1 = 0.5 * (1.0 - ξ)
                 N2 = 0.5 * (1.0 + ξ)
 
@@ -252,7 +227,10 @@ function assemble_czm_system(
                 δ_n = Λ * ws.δ_local[1]
                 δ_t = Λ * ws.δ_local[2]
 
-                T_n, T_t, _, new_state = bilinear_traction_state(δ_n, δ_t, damage_state, ip, czm_model; visc_beta=visc_beta)
+                step_data = CohesiveStepData(visc_beta,
+                    gp_history_loading !== nothing && gp_history_loading[i,g])
+                traction, dT_dδ, new_state = cohesive_response(law, (δ_n, δ_t), damage_state, step_data)
+                T_n, T_t = traction
                 if gp_capture !== nothing
                     gp_capture.separation_n[i, g] = δ_n
                     gp_capture.separation_t[i, g] = δ_t
@@ -262,8 +240,6 @@ function assemble_czm_system(
                 if gp_trial_states !== nothing
                     gp_trial_states[i, g] = new_state
                 end
-                dT_dδ = _bilinear_tangent(δ_n, δ_t, damage_state, new_state, ip, czm_model, visc_beta;
-                    history_loading=gp_history_loading !== nothing && gp_history_loading[i,g])
 
                 J = L / 2.0
                 wJ = w * J
@@ -316,6 +292,30 @@ function assemble_czm_system(
     end
 
     return K_coh, ws.f_int_coh, ws.separations, ws.tractions
+end
+
+"""GP gaps from cached mesh kinematics; independent output/scratch, no assembly-buffer writes."""
+function cohesive_gp_separations(czm_mesh::CohesiveMesh, u, param::Params;
+        czm_workspace::CZMWorkspace)
+    geometry = cohesive_geometry(czm_mesh; czm_workspace=czm_workspace)
+    scale = param.scale.L / param.scale.δ_czm
+    n, ng = length(geometry), length(geometry[1].gauss_pts)
+    dn, dt = zeros(n, ng), zeros(n, ng)
+    B, B_local, u_e, delta = zeros(2,8), zeros(2,8), zeros(8), zeros(2)
+    for (i, geom) in enumerate(geometry), (g, xi) in enumerate(geom.gauss_pts)
+        N1, N2 = 0.5 * (1 - xi), 0.5 * (1 + xi)
+        B[1,1] = B[2,2] = -N1
+        B[1,3] = B[2,4] = -N2
+        B[1,5] = B[2,6] = N2
+        B[1,7] = B[2,8] = N1
+        for k in eachindex(u_e)
+            u_e[k] = u[geom.dofs[k]]
+        end
+        mul!(B_local, geom.R, B)
+        mul!(delta, B_local, u_e)
+        dn[i,g], dt[i,g] = scale * delta[1], scale * delta[2]
+    end
+    return (separation_n=dn, separation_t=dt)
 end
 
 """
@@ -725,7 +725,7 @@ end
                                   geo_nl=false, plasticity=false,
                                   committed_plastic_states=nothing,
                                   trial_plastic_states=nothing,
-                                  K_bulk_cached=nothing, eigenstrain=nothing)
+                                  eigenstrain=nothing)
         -> (f_int_bulk, K_tangent)
 
 bulk 残差/切线的统一入口（spec 2026-08-20-core-collapse-mechanics-design.md §4.2）。
@@ -737,7 +737,7 @@ bulk 残差/切线的统一入口（spec 2026-08-20-core-collapse-mechanics-desi
 2. **几何非线性**（`geo_nl=true`，Batch 2）：完全 Green-Lagrange 全 Lagrangian——
    `gl_element_residual_tangent` 逐单元装配，S = C:(E_GL − ε₀I)（D-B2-1，ε₀ 与
    `assemble_thermal_chemical_load` 同式）；切线含标准初应力 K_G。切线依赖 u，
-   禁止传 `K_bulk_cached`。`eigenstrain` 为 NamedTuple `(dT, Δsn, Δsp)`，
+   逐迭代重组，不消费线性体刚度缓存。`eigenstrain` 为 NamedTuple `(dT, Δsn, Δsp)`，
    `nothing` 表示本次调用无本征应变（ε₀≡0，运动学场景合法状态）。
 3. **J2 塑性**（`plasticity=true`）：PCC/NCC 平面应力一致返回映射；committed/trial
    两份 `PlasticState[ne,4]` 显式传入，装配只写 trial。
@@ -754,7 +754,6 @@ function assemble_bulk_residual_tangent(
     plasticity::Bool=false,
     committed_plastic_states=nothing,
     trial_plastic_states=nothing,
-    K_bulk_cached::Union{Nothing, SparseMatrixCSC{Float64, Int64}}=nothing,
     eigenstrain=nothing,
     prestress=nothing,
     split_KG::Bool=false
@@ -782,9 +781,6 @@ function assemble_bulk_residual_tangent(
             "assemble_bulk_residual_tangent: prestress 长度 $(length(prestress)) 应为 bulk 单元数 $(size(czm_mesh.bulk_element, 1))"))
     end
     if geo_nl
-        K_bulk_cached !== nothing && error(
-            "assemble_bulk_residual_tangent: geo_nl=true 时切线依赖 u，" *
-            "不得传 K_bulk_cached（须逐迭代重组）。")
         if plasticity
             # D-B3-1：塑性逐 GP 应力评估仅在 GL 单元路径实现
             committed_plastic_states isa Matrix{PlasticState} || error(
@@ -891,8 +887,7 @@ function assemble_bulk_residual_tangent(
         end
         return f_gl, sparse(I_mat, J_mat, V_mat, ndof, ndof), sparse(I_G, J_G, V_G, ndof, ndof)
     else
-        K_tangent = K_bulk_cached !== nothing ? K_bulk_cached :
-                    assemble_bulk_stiffness(czm_mesh, param)
+        K_tangent = bulk_stiffness(czm_mesh, param; czm_workspace=czm_workspace)
         f_int_bulk = K_tangent * u
         return f_int_bulk, K_tangent
     end
@@ -975,21 +970,19 @@ end
 
 组装耦合系统（体刚度 + 内聚力）。签名按 spec v2 §7.1 改为接受 `param`，
 体内刚度按 `czm_submesh.material_type` 分组取模量。
+逐GP历史必须显式提供，元素损伤汇总不参与装配。
 返回 `(K_total, f_int_total, separations, tractions)`；载荷残差由调用者计算，
 或使用 `assemble_coupled_system_full`。本接口不接受外力/热化学载荷关键字。
+K_total/f_int_total 为新数组；separations/tractions 借用会话缓冲，跨后续装配保留须 copy。
 """
 function assemble_coupled_system(
     czm_mesh::CohesiveMesh,
     u::Vector{Float64},
     param::Params; czm_workspace::CZMWorkspace,
-    damage_states=nothing,
-    gp_damage_states=nothing,
+    gp_damage_states::Matrix{DamageState},
     gp_trial_states=nothing,
     gp_capture=nothing,
     gp_history_loading=nothing,
-    K_bulk_cached::Union{Nothing, SparseMatrixCSC{Float64, Int64}}=nothing,
-    geom_cache::Union{Nothing, Vector{CohesiveElementGeom}}=nothing,
-    ws::Union{Nothing, CZMAssemblyWorkspace}=nothing,
     visc_beta::Float64=1.0,
     czm_model::String="model1",
     geo_nl::Bool=false,
@@ -1004,7 +997,7 @@ function assemble_coupled_system(
     # plasticity=true 时 PCC/NCC 用物理箔 J2（Batch 3，D-B3-0）；
     # prestress 叠加卷绕预应力 σ₀ 进残差与 K_G（Batch 2'，D-B2'-1/2）。
     f_int_bulk, K_bulk = assemble_bulk_residual_tangent(
-        czm_mesh, u, param; czm_workspace=czm_workspace, K_bulk_cached=K_bulk_cached,
+        czm_mesh, u, param; czm_workspace=czm_workspace,
         geo_nl=geo_nl, eigenstrain=eigenstrain,
         plasticity=plasticity,
         committed_plastic_states=committed_plastic_states,
@@ -1013,10 +1006,10 @@ function assemble_coupled_system(
 
     # 内聚力刚度和内力（使用几何缓存和工作区，透传 param）
     K_coh, f_int_coh, separations, tractions = assemble_czm_system(
-        czm_mesh, u, param; damage_states=damage_states,
+        czm_mesh, u, param; czm_workspace=czm_workspace,
         gp_damage_states=gp_damage_states, gp_trial_states=gp_trial_states,
         gp_capture=gp_capture, gp_history_loading=gp_history_loading,
-        geom_cache=geom_cache, ws=ws, visc_beta=visc_beta, czm_model=czm_model)
+        visc_beta=visc_beta, czm_model=czm_model)
 
     # 总刚度矩阵
     K_total = K_bulk + K_coh
@@ -1039,10 +1032,7 @@ function assemble_coupled_system_full(
     param::Params,
     dT_elem::Vector{Float64}, Δsoc_n_elem::Vector{Float64}, Δsoc_p_elem::Vector{Float64}; czm_workspace::CZMWorkspace,
     F_ext::Union{Vector{Float64}, Nothing}=nothing,
-    damage_states=nothing,
-    K_bulk_cached::Union{Nothing, SparseMatrixCSC{Float64, Int64}}=nothing,
-    geom_cache::Union{Nothing, Vector{CohesiveElementGeom}}=nothing,
-    ws::Union{Nothing, CZMAssemblyWorkspace}=nothing,
+    gp_damage_states::Matrix{DamageState},
     visc_beta::Float64=1.0,
     czm_model::String="model1"
 )
@@ -1051,8 +1041,8 @@ function assemble_coupled_system_full(
     # 组装基本系统（透传 param）
     K_total, f_int_total, separations, tractions = assemble_coupled_system(
         czm_mesh, u, param; czm_workspace=czm_workspace,
-        damage_states=damage_states, K_bulk_cached=K_bulk_cached,
-        geom_cache=geom_cache, ws=ws, visc_beta=visc_beta, czm_model=czm_model)
+        gp_damage_states=gp_damage_states,
+        visc_beta=visc_beta, czm_model=czm_model)
 
     # 热-化学载荷（透传 param）
     F_thermo_chem = assemble_thermal_chemical_load(

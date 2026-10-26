@@ -6,7 +6,7 @@ using .JuBat
 
 # C2-lite 集成（spec §7 Batch 3）：强本征应变下 PCC/NCC 屈服、塑性关退回 C1、
 # 状态累计与不可逆性、缺参显式报错。夹具同 C1（归一化网格）。
-# 2026-08-30 重构适配：solve_czm_step(czm_mesh, ms, param, F_ext, czm_opt; 载荷/状态)；
+# 2026-08-30 重构适配：solve_czm_step(czm_mesh, ms, param, load, czm_opt; 载荷/状态)；
 # 复用同一 ms 时第二次求解自动从上次收敛位移出发（收敛提交语义）。
 
 function build_j2_fixture(; nθ::Int=8)
@@ -70,7 +70,7 @@ end
     trial = JuBat.clone_plastic_states(committed)
     ms = JuBat.MechState(czm_mesh)
     JuBat.assemble_coupled_system(czm_mesh, trial_u, case.param; czm_workspace=czm_workspace,
-        damage_states=ms.damage_states,
+        gp_damage_states=JuBat.gp_history_for_step(ms,czm_mesh),
         geo_nl=true, eigenstrain=eig, plasticity=true,
         committed_plastic_states=committed,
         trial_plastic_states=trial)
@@ -93,12 +93,13 @@ end
     case.opt.czm.max_iter = 100
     case.opt.czm.tol = 1e-10
     ms1 = JuBat.MechState(czm_mesh)
-    r1 = JuBat.solve_czm_step(czm_mesh, ms1, case.param, zeros(ndof), case.opt.czm; czm_workspace=czm_workspace,
-        dT_elem=eig.dT, Δsoc_n_elem=eig.Δsn, Δsoc_p_elem=eig.Δsp)
+    # dt=0 at sample time 0 is an explicit static fixture, not a physical-time step.
+    r1 = JuBat.solve_czm_step(czm_mesh, ms1, case.param, JuBat.MechanicalLoad(czm_mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0), case.opt.czm; czm_workspace=czm_workspace)
     ms2 = JuBat.MechState(czm_mesh)
     case.opt.czm.geo_nonlinear = true
-    r2 = JuBat.solve_czm_step(czm_mesh, ms2, case.param, zeros(ndof), case.opt.czm; czm_workspace=czm_workspace,
-        dT_elem=eig.dT, Δsoc_n_elem=eig.Δsn, Δsoc_p_elem=eig.Δsp, eigenstrain=eig)
+    r2 = JuBat.solve_czm_step(czm_mesh, ms2, case.param, JuBat.MechanicalLoad(czm_mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0), case.opt.czm; czm_workspace=czm_workspace)
     @test r1.converged && r2.converged
     @test isapprox(r2.displacement, r1.displacement; rtol=1e-4, atol=1e-12)  # K_G→0 极限（同 C1 判据）
 end
@@ -119,9 +120,8 @@ end
     case.opt.czm.geo_nonlinear = true
     case.opt.czm.j2_plasticity = true
     ms = JuBat.MechState(czm_mesh)
-    r = JuBat.solve_czm_step(czm_mesh, ms, case.param, zeros(ndof), case.opt.czm; czm_workspace=czm_workspace,
-        dT_elem=eig.dT, Δsoc_n_elem=eig.Δsn, Δsoc_p_elem=eig.Δsp,
-        eigenstrain=eig)
+    r = JuBat.solve_czm_step(czm_mesh, ms, case.param, JuBat.MechanicalLoad(czm_mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0), case.opt.czm; czm_workspace=czm_workspace)
     @test r.converged
     @test ms.plastic_states !== nothing
     @test all(s -> all(isfinite, s.sigma), ms.plastic_states)
@@ -147,16 +147,14 @@ end
     case.opt.czm.geo_nonlinear = true
     case.opt.czm.j2_plasticity = true
     ms = JuBat.MechState(czm_mesh)
-    r1 = JuBat.solve_czm_step(czm_mesh, ms, case.param, zeros(ndof), case.opt.czm; czm_workspace=czm_workspace,
-        dT_elem=eig.dT, Δsoc_n_elem=eig.Δsn, Δsoc_p_elem=eig.Δsp,
-        eigenstrain=eig)
+    r1 = JuBat.solve_czm_step(czm_mesh, ms, case.param, JuBat.MechanicalLoad(czm_mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0), case.opt.czm; czm_workspace=czm_workspace)
     @test r1.converged
     @test ms.plastic_states !== nothing
     κ_after1 = maximum(s.kappa for s in ms.plastic_states)
     # 同载荷以 ms.u_prev 重解（生产时序），再提交：理想塑性下 κ 不应显著增长（已屈服面停留）
-    r2 = JuBat.solve_czm_step(czm_mesh, ms, case.param, zeros(ndof), case.opt.czm; czm_workspace=czm_workspace,
-        dT_elem=eig.dT, Δsoc_n_elem=eig.Δsn, Δsoc_p_elem=eig.Δsp,
-        eigenstrain=eig)
+    r2 = JuBat.solve_czm_step(czm_mesh, ms, case.param, JuBat.MechanicalLoad(czm_mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0), case.opt.czm; czm_workspace=czm_workspace)
     @test r2.converged
     κ_after2 = maximum(s.kappa for s in ms.plastic_states)
     @test κ_after1 > 0.0
@@ -178,8 +176,8 @@ end
     case.opt.czm.tol = 1e-16
     ms_fail = JuBat.MechState(czm_mesh)
     r_fail = JuBat.solve_czm_step(
-        czm_mesh, ms_fail, case.param, zeros(ndof), case.opt.czm; czm_workspace=czm_workspace,
-        eigenstrain=eig)
+        czm_mesh, ms_fail, case.param, JuBat.MechanicalLoad(czm_mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0), case.opt.czm; czm_workspace=czm_workspace)
     @test !r_fail.converged
     @test ms_fail.plastic_states === nothing
     @test all(iszero, ms_fail.u_prev)
@@ -189,8 +187,8 @@ end
     case.opt.czm.max_iter = 200
     case.opt.czm.tol = 1e-8
     r_ok = JuBat.solve_czm_step(
-        czm_mesh, ms, case.param, zeros(ndof), case.opt.czm; czm_workspace=czm_workspace,
-        eigenstrain=eig)
+        czm_mesh, ms, case.param, JuBat.MechanicalLoad(czm_mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0), case.opt.czm; czm_workspace=czm_workspace)
     @test r_ok.converged
     committed_before = JuBat.clone_plastic_states(ms.plastic_states)
     eig_retry = (dT=zeros(ne), Δsn=fill(1.0, ne), Δsp=fill(-1.0, ne))
@@ -198,8 +196,8 @@ end
     case.opt.czm.max_iter = 1
     case.opt.czm.tol = 1e-16
     r_retry = JuBat.solve_czm_step(
-        czm_mesh, ms, case.param, zeros(ndof), case.opt.czm; czm_workspace=czm_workspace,
-        eigenstrain=eig_retry)
+        czm_mesh, ms, case.param, JuBat.MechanicalLoad(czm_mesh;dT=eig_retry.dT,Δsoc_n=eig_retry.Δsn,Δsoc_p=eig_retry.Δsp,
+            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0), case.opt.czm; czm_workspace=czm_workspace)
     @test !r_retry.converged
     @test all(ms.plastic_states[e, g].eps_p == committed_before[e, g].eps_p &&
               ms.plastic_states[e, g].kappa == committed_before[e, g].kappa &&
@@ -222,9 +220,8 @@ end
         case.opt.czm.load_steps = 10
         ms = JuBat.MechState(czm_mesh)
         r = JuBat.solve_czm_step(
-            czm_mesh, ms, case.param, zeros(2 * size(czm_mesh.node, 1)), case.opt.czm; czm_workspace=czm_workspace,
-            dT_elem=eig.dT, Δsoc_n_elem=eig.Δsn, Δsoc_p_elem=eig.Δsp,
-            eigenstrain=eig)
+            czm_mesh, ms, case.param, JuBat.MechanicalLoad(czm_mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(2 * size(czm_mesh.node, 1)),dt_seconds=0.0,sample_time_seconds=0.0), case.opt.czm; czm_workspace=czm_workspace)
         @test r.converged
         @test ms.plastic_states !== nothing
         @test all(s -> all(isfinite, s.sigma), ms.plastic_states)
@@ -244,17 +241,41 @@ end
     ndof = 2 * size(czm_mesh.node, 1)
     eig = (dT=fill(-1e-3, ne), Δsn=zeros(ne), Δsp=zeros(ne))
     # plasticity 需 geo_nl
+    gp=JuBat.gp_history_for_step(JuBat.MechState(czm_mesh),czm_mesh)
     @test_throws ErrorException JuBat.assemble_coupled_system(
-        czm_mesh, zeros(ndof), case.param; czm_workspace=czm_workspace, plasticity=true)
+        czm_mesh, zeros(ndof), case.param; czm_workspace=czm_workspace,
+        gp_damage_states=gp,plasticity=true)
     # plasticity 无 committed/trial states
     @test_throws ErrorException JuBat.assemble_coupled_system(
-        czm_mesh, zeros(ndof), case.param; czm_workspace=czm_workspace, geo_nl=true, eigenstrain=eig, plasticity=true)
+        czm_mesh, zeros(ndof), case.param; czm_workspace=czm_workspace,
+        gp_damage_states=gp,geo_nl=true, eigenstrain=eig, plasticity=true)
     # Batch 5 起 arc_length + geo_nl 可路由（Crisfield geo 弧长，不再显式拒绝）
     case.opt.czm.iter_method = "arc_length"
     case.opt.czm.geo_nonlinear = true
     ms = JuBat.MechState(czm_mesh)
     r_arc = JuBat.solve_czm_step(
-        czm_mesh, ms, case.param, zeros(ndof), case.opt.czm; czm_workspace=czm_workspace,
-        eigenstrain=eig)
+        czm_mesh, ms, case.param, JuBat.MechanicalLoad(czm_mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0), case.opt.czm; czm_workspace=czm_workspace)
     @test r_arc isa JuBat.CZMResult
+end
+
+@testset "geo_nl=false 两次求解逐位一致（回归锚）" begin
+    case = build_j2_fixture()
+    czm_mesh = case.mesh["czm"]
+    czm_workspace = JuBat.CZMWorkspace(case.mesh["czm"], case.param)
+    ne = size(czm_mesh.bulk_element, 1)
+    ndof = 2 * size(czm_mesh.node, 1)
+    eig = (dT=fill(1e-4, ne), Δsn=zeros(ne), Δsp=zeros(ne))
+    case.opt.czm.iter_method = "basic"
+    case.opt.czm.max_iter = 100
+    case.opt.czm.tol = 1e-10
+    ms1 = JuBat.MechState(czm_mesh)
+    ms2 = JuBat.MechState(czm_mesh)
+    r1 = JuBat.solve_czm_step(
+        czm_mesh, ms1, case.param, JuBat.MechanicalLoad(czm_mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0), case.opt.czm; czm_workspace=czm_workspace)
+    r2 = JuBat.solve_czm_step(
+        czm_mesh, ms2, case.param, JuBat.MechanicalLoad(czm_mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0), case.opt.czm; czm_workspace=czm_workspace)
+    @test r1.displacement == r2.displacement
 end

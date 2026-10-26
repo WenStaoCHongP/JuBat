@@ -104,15 +104,33 @@ function bilinear_envelope_damage(envelope)
     end
 end
 
-"""
-	bilinear_traction_state(δ_n, δ_t, damage_state, ip, czm_model)
+"""Bilinear cohesive parameters from one frozen interface and its selected model."""
+struct BilinearCohesiveLaw
+    ip::CurrentCollector
+    model::String
+end
 
-Compute bilinear traction and return updated damage state.
+"""Step coefficient from real mechanical dt/τ at the solver boundary:
+visc_beta=1 with viscosity off and 0 for frozen evaluation; no time is advanced here.
+history_loading selects only the tangent side at a history corner."""
+struct CohesiveStepData
+    visc_beta::Float64
+    history_loading::Bool
+end
 
-`ip` 为界面参数宿主（`param.PCC` / `param.NCC`，CurrentCollector 实例，
-2026-08-30 重构）；`czm_model`（"model1"/"mix"）为显式参数，来源 `opt.czm.model`。
 """
-function bilinear_traction_state(δ_n::Float64, δ_t::Float64, damage_state::DamageState, ip::CurrentCollector, czm_model::String; visc_beta::Float64=1.0)
+    cohesive_response(law, gap, committed_state, step_data)
+        -> (traction, tangent, trial_state)
+
+`gap=(δ_n,δ_t)` uses the existing dimensionless separation coordinates.
+The committed GP state is read-only. Traction and tangent use the same trial
+state; only the solver may publish an accepted state.
+"""
+function cohesive_response(law::BilinearCohesiveLaw, gap::NTuple{2,Float64},
+        damage_state::DamageState, step_data::CohesiveStepData)
+    δ_n, δ_t = gap
+    ip, czm_model = law.ip, law.model
+    visc_beta = step_data.visc_beta
 	# Accepted history must already be canonical. Never repair a lost or
 	# inconsistent history from its fracture flag at the material boundary.
 	0.0 <= damage_state.D_visc <= damage_state.D <= 1.0 ||
@@ -147,7 +165,8 @@ function bilinear_traction_state(δ_n::Float64, δ_t::Float64, damage_state::Dam
 	new_state.accumulated_damage = max(new_state.accumulated_damage, D_eq)
 
 	# Viscous damage: D_visc = D_visc_committed + visc_beta * (D_eq - D_visc_committed)
-	D_visc = damage_state.D_visc + visc_beta * (D_eq - damage_state.D_visc)
+	D_visc = visc_beta == 1.0 ? D_eq :
+		damage_state.D_visc + visc_beta * (D_eq - damage_state.D_visc)
 	# Canonical saturation is part of this same traction map. A near-one D
 	# still follows the true softening derivative and is never truncated.
 	new_state.fractured = D_eq == 1.0 && D_visc >= 1.0 - 1e-10
@@ -169,21 +188,9 @@ function bilinear_traction_state(δ_n::Float64, δ_t::Float64, damage_state::Dam
 		T_t = (1.0 - D_visc) * ip.K_t * δ_t
 	end
 
-    return T_n, T_t, D_eq, new_state
-end
-
-function bilinear_traction(δ_n::Float64, δ_t::Float64, damage_state::DamageState, ip::CurrentCollector, czm_model::String; update::Bool=true, visc_beta::Float64=1.0)
-	T_n, T_t, D, new_state = bilinear_traction_state(δ_n, δ_t, damage_state, ip, czm_model; visc_beta=visc_beta)
-	if update
-		damage_state.D = new_state.D
-		damage_state.D_visc = new_state.D_visc
-		damage_state.δ_max_n = new_state.δ_max_n
-		damage_state.δ_max_t = new_state.δ_max_t
-		damage_state.δ_max_eff = new_state.δ_max_eff
-		damage_state.fractured = new_state.fractured
-		damage_state.accumulated_damage = new_state.accumulated_damage
-	end
-	return T_n, T_t, D
+    tangent = _bilinear_tangent(δ_n, δ_t, damage_state, new_state,
+        ip, czm_model, visc_beta; history_loading=step_data.history_loading)
+    return (T_n, T_t), tangent, new_state
 end
 
 function bilinear_damage_gradient(δ_n::Float64, δ_t::Float64,
@@ -205,15 +212,6 @@ function bilinear_damage_gradient(δ_n::Float64, δ_t::Float64,
             D_e * e_t + D_a * a_t + D_c * c_t)
     q_visc = (visc_beta * q_eq[1], visc_beta * q_eq[2])
     return q_eq, q_visc
-end
-
-"""Consistent smooth-branch tangent of `bilinear_traction_state`."""
-function bilinear_tangent(δ_n::Float64, δ_t::Float64,
-        damage_state::DamageState, ip::CurrentCollector, czm_model::String;
-        visc_beta::Float64=1.0)
-    _, _, _, trial = bilinear_traction_state(δ_n, δ_t, damage_state,
-        ip, czm_model; visc_beta=visc_beta)
-    return _bilinear_tangent(δ_n, δ_t, damage_state, trial, ip, czm_model, visc_beta)
 end
 
 function _bilinear_tangent(δ_n::Float64, δ_t::Float64,
@@ -243,27 +241,6 @@ function _bilinear_tangent(δ_n::Float64, δ_t::Float64,
         dT_dδ[2, 2] -= ip.K_t * δ_t * q_visc[2]
     end
     return dT_dδ
-end
-
-"""
-	update_damage(damage_states, separations, params)
-
-Batch update of damage states.
-"""
-function update_damage(damage_states::AbstractVector{DamageState}, separations::Vector{Tuple{Float64, Float64}}, ip::CurrentCollector, czm_model::String; visc_beta::Float64=1.0)
-	n = length(damage_states)
-	@assert length(separations) == n "Mismatch in array lengths"
-
-	new_states = Vector{DamageState}(undef, n)
-	for i in 1:n
-		state = damage_states[i]
-		state isa DamageState || error("update_damage: expected DamageState, got $(typeof(state))")
-		δ_n, δ_t = separations[i]
-		new_state = last(bilinear_traction_state(δ_n, δ_t, state, ip, czm_model; visc_beta=visc_beta))
-		new_states[i] = new_state
-	end
-
-	return new_states
 end
 
 # ========================================================================

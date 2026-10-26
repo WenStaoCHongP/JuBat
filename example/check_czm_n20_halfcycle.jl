@@ -94,21 +94,24 @@ function main()
         delete!(ENV,key)
     end
     head=source_identity(outdir;metadata_only=metadata_only)
+    probe=JuBat.ChooseCell("Jellyroll");tc=TAB_CASES[2]
+    h_tab=probe.cell.h*probe.cell.cooling_surface/(2*4e-3*L_BASE)
+    setup=build_tab_case(tc,theta_pos_for(tc.theta_kind,spiral_theta_range(probe)),h_tab,outdir,nothing;
+        n_theta=20,n_cycles=1,iter_method="gp_basic",tau_seconds="5")
+    case=setup.case
     metadata=Dict("head"=>head,"julia_version"=>string(VERSION),
         "julia_threads"=>Threads.nthreads(),"external_JUBAT_removed"=>external,
         "OPENBLAS_NUM_THREADS"=>ENV["OPENBLAS_NUM_THREADS"],"GKSwstype"=>ENV["GKSwstype"],
         "phase_order"=>["discharge","rest1"],"requested_seconds"=>[1800.0,600.0],
         "source_evidence_mode"=>metadata_only ? "metadata_only" : "diff_and_parent_script",
         "workspace_diff_path"=>metadata_only ? normpath(joinpath(@__DIR__,"..","docs","validation","task75","candidate_final.diff")) : "",
-        "case"=>2,"strength_scale"=>0.085,"stiffness_scale"=>0.1,"gc_scale"=>2.0,
+        "case"=>2,
+        "interface_parameters"=>Dict(name=>Dict("sigma_max_Pa"=>ip.σ_max,"tau_max_Pa"=>ip.τ_max,
+            "K_n_Pa_per_m"=>ip.K_n,"K_t_Pa_per_m"=>ip.K_t,
+            "G_c_J_per_m2"=>ip.G_c,"G_c_t_J_per_m2"=>ip.G_c_t)
+            for (name,ip) in (("PCC",case.param_dim.PCC),("NCC",case.param_dim.NCC))),
         "dt_cycle_seconds"=>[1.0,10.0],"SOC_init"=>0.65,"current_discharge_A"=>5.0)
     open(io->TOML.print(io,metadata),joinpath(outdir,"run_metadata.toml"),"w")
-    probe=JuBat.ChooseCell("Jellyroll");tc=TAB_CASES[2]
-    h_tab=probe.cell.h*probe.cell.cooling_surface/(2*4e-3*L_BASE)
-    setup=build_tab_case(tc,theta_pos_for(tc.theta_kind,spiral_theta_range(probe)),h_tab,outdir,nothing;
-        n_theta=20,n_cycles=1,strength_scale=0.085,stiffness_scale=0.1,gc_scale=2.0,
-        iter_method="gp_basic",tau_seconds="5")
-    case=setup.case
     JuBat.apply_initial_soc!(case,case.param_dim,0.65)
     savebin(joinpath(outdir,"configuration.bin"),(param_dim=case.param_dim,param=case.param,opt=case.opt,
         cycle_opt=setup.cycle_opt,mesh=case.mesh,tab_case=tc))
@@ -130,9 +133,7 @@ function main()
     previous_observer=JuBat.mechanical_step_observer[]
     JuBat.mechanical_step_observer[]=function(event)
         if event.phase==:before
-            pending[]=(phase=current_label[],ms=deepcopy(event.ms),F_ext=copy(event.F_ext),
-                dT=deepcopy(event.dT_elem),delta_soc_n=deepcopy(event.Δsoc_n_elem),
-                delta_soc_p=deepcopy(event.Δsoc_p_elem),dt_seconds=event.dt_seconds)
+            pending[]=(phase=current_label[],ms=deepcopy(event.ms),load=deepcopy(event.load))
         elseif event.phase==:error
             savebin(joinpath(outdir,"failed_mechanical_input.bin"),pending[])
         end

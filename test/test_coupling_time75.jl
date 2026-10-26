@@ -19,23 +19,28 @@ end
     c=fixture_c("gp");m=c.mesh["czm"];n=size(m.bulk_element,1)
     for solver in (JuBat.solve_czm_basic_step,JuBat.newton_raphson_czm,JuBat.solve_czm_arc_target_step)
         ms=JuBat.MechState(m);z=zeros(n)
-        r=solver(m,zeros(length(ms.u_prev)),c.param,ms;
-            czm_workspace=JuBat.CZMWorkspace(m,c.param),dT_elem=z,Δsoc_n_elem=z,Δsoc_p_elem=z)
+        # An explicit zero-duration static loading point, without time evolution.
+        load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
+            F_ext=zeros(length(ms.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0)
+        r=solver(m,load,c.param,ms;czm_workspace=JuBat.CZMWorkspace(m,c.param))
         @test r.converged && ms.mechanics_initialized
         @test ms.last_eigenstrain==(dT=z,Δsn=z,Δsp=z)
         z[1]=1.0
         @test ms.last_eigenstrain.dT[1]==ms.last_eigenstrain.Δsn[1]==ms.last_eigenstrain.Δsp[1]==0.0
     end
     for solver in (JuBat.solve_czm_basic_step,JuBat.newton_raphson_czm)
-        for force_only in (false,true)
-            ms=JuBat.MechState(m);z=zeros(n);unused=ones(n)
-            eig=force_only ? nothing : (dT=z,Δsn=z,Δsp=z)
-            r=solver(m,zeros(length(ms.u_prev)),c.param,ms;
-                czm_workspace=JuBat.CZMWorkspace(m,c.param),geo_nl=true,
-                dT_elem=unused,Δsoc_n_elem=unused,Δsoc_p_elem=unused,eigenstrain=eig)
-            @test r.converged && ms.mechanics_initialized
-            @test all(iszero,ms.last_eigenstrain.dT) && all(iszero,ms.last_eigenstrain.Δsn) && all(iszero,ms.last_eigenstrain.Δsp)
-        end
+        ms=JuBat.MechState(m);z=zeros(n)
+        load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
+            F_ext=zeros(length(ms.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0)
+        r=solver(m,load,c.param,ms;czm_workspace=JuBat.CZMWorkspace(m,c.param),geo_nl=true)
+        @test r.converged && ms.mechanics_initialized
+        @test all(iszero,ms.last_eigenstrain.dT) && all(iszero,ms.last_eigenstrain.Δsn) && all(iszero,ms.last_eigenstrain.Δsp)
+        @test ms.last_eigenstrain==(dT=load.dT,Δsn=load.Δsoc_n,Δsp=load.Δsoc_p)
+        # The retired second channel must fail instead of selecting a priority.
+        @test_throws MethodError solver(m,load,c.param,ms;
+            czm_workspace=JuBat.CZMWorkspace(m,c.param),geo_nl=true,
+            dT_elem=ones(n),Δsoc_n_elem=ones(n),Δsoc_p_elem=ones(n),
+            eigenstrain=(dT=z,Δsn=z,Δsp=z))
     end
 end
 
@@ -68,8 +73,8 @@ function mechanical_trace75(stop)
     c=fixture_c("gp"); c.opt.time=[0.0,stop]
     rt=Dict{String,Any}(); events=Any[]; mech=Any[]; attempt=Ref(0.0)
     JuBat.mechanical_step_observer[]=ev->begin
-        ev.phase==:before && push!(mech,(dt=ev.dt_seconds,t_eval=attempt[],
-            dT=copy(ev.dT_elem),soc_n=copy(ev.Δsoc_n_elem),soc_p=copy(ev.Δsoc_p_elem)))
+        ev.phase==:before && push!(mech,(dt=ev.load.dt_seconds,t_eval=attempt[],
+            dT=copy(ev.load.dT),soc_n=copy(ev.load.Δsoc_n),soc_p=copy(ev.load.Δsoc_p)))
     end
     observer=ev->begin
         ev.kind==:attempt_begin && (attempt[]=ev.t_eval*c.param.scale.t0)
@@ -207,7 +212,7 @@ end
     p=JuBat.ChooseCell("Jellyroll");p.cell.v_l=4.17;p.cell.v_h=4.3
     c=fixture_c("gp";param=p);c.opt.czm.update_interval=100
     dt=Float64[];shots=JuBat.CZMSnapshot[]
-    JuBat.mechanical_step_observer[]=ev->(ev.phase==:before && push!(dt,ev.dt_seconds))
+    JuBat.mechanical_step_observer[]=ev->(ev.phase==:before && push!(dt,ev.load.dt_seconds))
     r=try
         JuBat.Solve(c;return_final_state=true,czm_snapshots=shots)
     finally
@@ -245,16 +250,17 @@ end
         end
         JuBat.mechanical_step_observer[]=ev->begin
             if ev.phase==:before
-                @test ev.dT_elem==left[].dT_czm
-                @test ev.Δsoc_n_elem==left[].Δsoc_n_czm
-                @test ev.Δsoc_p_elem==left[].Δsoc_p_czm
+                @test ev.load.dT==left[].dT_czm
+                @test ev.load.Δsoc_n==left[].Δsoc_n_czm
+                @test ev.load.Δsoc_p==left[].Δsoc_p_czm
                 @test times[].load==times[].start
-                push!(actual,ev.dt_seconds)
+                @test ev.load.sample_time_seconds==rt["accepted"].t_global
+                push!(actual,ev.load.dt_seconds)
             elseif ev.phase==:after && ev.result.converged
                 @test ev.ms.mechanics_initialized
                 load=ev.ms.last_eigenstrain
-                @test load.dT==ev.dT_elem && load.Δsn==ev.Δsoc_n_elem && load.Δsp==ev.Δsoc_p_elem
-                @test load.dT!==ev.dT_elem && load.Δsn!==ev.Δsoc_n_elem && load.Δsp!==ev.Δsoc_p_elem
+                @test load.dT==ev.load.dT && load.Δsn==ev.load.Δsoc_n && load.Δsp==ev.load.Δsoc_p
+                @test load.dT!==ev.load.dT && load.Δsn!==ev.load.Δsoc_n && load.Δsp!==ev.load.Δsoc_p
             end
         end
         r=try
@@ -273,8 +279,10 @@ end
             bad=deepcopy(r.final_state);bad.mech.last_eigenstrain=nothing
             @test_throws ArgumentError JuBat.Solve(c;initial_state=bad)
             m=c.mesh["czm"];z=zeros(size(m.bulk_element,1))
-            @test_throws ArgumentError JuBat.solve_czm_basic_step(m,zeros(length(bad.mech.u_prev)),
-                c.param,bad.mech;czm_workspace=JuBat.CZMWorkspace(m,c.param),dT_elem=z,Δsoc_n_elem=z,Δsoc_p_elem=z)
+            load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
+                F_ext=zeros(length(bad.mech.u_prev)),dt_seconds=0.0,sample_time_seconds=bad.t_global)
+            @test_throws ArgumentError JuBat.solve_czm_basic_step(m,load,
+                c.param,bad.mech;czm_workspace=JuBat.CZMWorkspace(m,c.param))
         end
     end
     # Fail during final output preparation, after a successful real tail solve.

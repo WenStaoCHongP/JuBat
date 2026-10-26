@@ -171,11 +171,11 @@ function parallel_export_input_metadata(packet,outdir)
     write_csv(joinpath(outdir,"capture_phases.csv"),("phase","start_s","end_s","duration_s","current_A","terminated_by",
         "initial_chemical_thermal_hash","final_chemical_thermal_hash","case_initial_SOC_setting","reset_T_before_phase"),
         (Tuple(p) for p in packet.completed_phases))
-    write_csv(joinpath(outdir,"input_steps.csv"),("step","cycle","phase","time_s","phase_time_s","dt_seconds",
+    write_csv(joinpath(outdir,"input_steps.csv"),("step","cycle","phase","time_s","phase_time_s","dt_seconds","sample_time_seconds",
         "F_ext_hash","dT_hash","delta_soc_n_hash","delta_soc_p_hash","before_state_hash","committed_state_hash",
         "GP_count","D_max_GP","D_max_element"),
-        ((x.index,x.cycle,x.phase,x.time_s,x.phase_time_s,x.dt_seconds,serialized_hash(x.F_ext),serialized_hash(x.dT_elem),
-            serialized_hash(x.Δsoc_n_elem),serialized_hash(x.Δsoc_p_elem),serialized_hash(mechanical_state_identity(x.ms_before)),
+        ((x.index,x.cycle,x.phase,x.time_s,x.phase_time_s,x.load.dt_seconds,x.load.sample_time_seconds,serialized_hash(x.load.F_ext),serialized_hash(x.load.dT),
+            serialized_hash(x.load.Δsoc_n),serialized_hash(x.load.Δsoc_p),serialized_hash(mechanical_state_identity(x.ms_before)),
             serialized_hash(mechanical_state_identity(packet.baseline_after[k])),length(packet.baseline_after[k].gp_damage_states),
             maximum(s.D for s in packet.baseline_after[k].gp_damage_states),maximum(s.D for s in packet.baseline_after[k].damage_states))
             for (k,x) in enumerate(packet.inputs)))
@@ -195,7 +195,7 @@ function validate_packet_for_replay(packet, sources)
     # 跨进程不可复现（探针：param/mesh 字节稳定、dict 内容相等但字节不等）。
     # 内容级替代：czm_options 与 options_identity(packet.options) 字典相等；
     # 包级身份由文件 SHA256 锚定（controller 对照 identity.toml，worker 对照 manifest）。
-    packet.schema == "JuBat mechanical boundary packet v1" || error("unsupported packet schema")
+    packet.schema == "JuBat mechanical boundary packet v2" || error("unsupported packet schema")
     packet.source_hash == serialized_hash(sources) || error("packet source identity differs from current source")
     packet.mesh_hash == serialized_hash(static_mesh_identity(packet.mesh)) || error("packet mesh hash mismatch")
     packet.param_hash == serialized_hash(packet.param) || error("packet param hash mismatch")
@@ -208,9 +208,10 @@ function validate_packet_for_replay(packet, sources)
         x.index == k || error("noncontiguous packet indices")
         k == 1 || isequal(mechanical_state_identity(x.ms_before),
             mechanical_state_identity(packet.baseline_after[k-1])) || error("baseline committed-state chain differs at step $k")
-        isfinite(x.dt_seconds) && x.dt_seconds > 0 || error("invalid packet dt at step $k")
-        all(isfinite, x.F_ext) && all(isfinite, x.dT_elem) &&
-            all(isfinite, x.Δsoc_n_elem) && all(isfinite, x.Δsoc_p_elem) || error("nonfinite packet input at step $k")
+        isfinite(x.load.dt_seconds) && x.load.dt_seconds > 0 || error("invalid packet dt at step $k")
+        isfinite(x.load.sample_time_seconds) || error("invalid packet sampling time at step $k")
+        all(isfinite, x.load.F_ext) && all(isfinite, x.load.dT) &&
+            all(isfinite, x.load.Δsoc_n) && all(isfinite, x.load.Δsoc_p) || error("nonfinite packet input at step $k")
         packet.baseline_after[k].gp_damage_states === nothing && error("accepted gp_basic state lacks actual GP history")
     end
     return nothing

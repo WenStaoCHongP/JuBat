@@ -90,7 +90,7 @@ gp_key_quantities(ms) = (D = ms.gp_damage_states[DIAG_GP_ELEM,1].D,
     D_elem_mean = ms.damage_states[DIAG_GP_ELEM].D)
 
 function write_manifest(status; extra = Dict{String,Any}())
-    d = Dict("schema" => "rest1_root_diag v5 (fe_mean_rework_r4)",
+    d = Dict("schema" => "rest1_root_diag v6 MechanicalLoad",
         "status" => status, "created_at" => string(now()),
         "runner_sha256" => bytes2hex(sha256(read(@__FILE__))),
         "julia_threads" => Threads.nthreads(), "blas_threads" => BLAS.get_num_threads(),
@@ -141,9 +141,7 @@ function run_diag(t_all, last_stage, last_phase, last_accepted_step)
         if event.phase == :after && event.result.converged
             r = event.result
             gp = committed_gp_separations(cm, event.ms.u_prev, DIAG_GP_ELEM, param)
-            push!(steps, (phase = phase_ref[], dt = event.dt_seconds === nothing ? 0.0 : Float64(event.dt_seconds),
-                F_ext = copy(event.F_ext), dT = copy(event.dT_elem),
-                dsn = copy(event.Δsoc_n_elem), dsp = copy(event.Δsoc_p_elem),
+            push!(steps, (phase = phase_ref[], dt = event.load.dt_seconds, load = deepcopy(event.load),
                 after = gp_key_quantities(event.ms),
                 resid = r.residual_norm, iters = r.iterations,
                 bcviol = bc_violation(event.ms.u_prev, boundary),
@@ -303,12 +301,11 @@ function run_diag(t_all, last_stage, last_phase, last_accepted_step)
     println("[DIAG] captured steps=$(length(steps)) rest1=$(length(rest1_steps))")
 
     save_binary(joinpath(DIAG_OUT, "diag_packet.bin"),
-        (; schema="rest1_root_diag v4", boundary,
+        (; schema="rest1_root_diag v6 MechanicalLoad", boundary,
            state_discharge_end = phase_end_state["discharge"],
            ms_discharge_end = phase_end_ms["discharge"],
-           rest1_inputs = [(; dt = s.dt, F_ext = s.F_ext, dT = s.dT, dsn = s.dsn, dsp = s.dsp) for s in rest1_steps],
-           last_discharge_input = (; dt = last_dis.dt, F_ext = last_dis.F_ext, dT = last_dis.dT,
-               dsn = last_dis.dsn, dsp = last_dis.dsp),
+           rest1_inputs = [(; load = s.load) for s in rest1_steps],
+           last_discharge_input = (; load = last_dis.load),
            gp_elem = DIAG_GP_ELEM, created_at = string(now())))
 
     if get(ENV, "DIAG_FAULT_BASE", "0") == "1"
@@ -325,9 +322,8 @@ function run_diag(t_all, last_stage, last_phase, last_accepted_step)
     base_rows = Any[]
     for (k,s) in enumerate(rest1_steps)
         last_accepted_step[] = k     # 5.7.3-④：BASE 自己的索引，非 capture 计数
-        r = JuBat.solve_czm_step(cm, ms_base, param, s.F_ext, czm; czm_workspace=workspace_base,
-            dT_elem = s.dT, Δsoc_n_elem = s.dsn, Δsoc_p_elem = s.dsp,
-            dt_seconds = s.dt, boundary = boundary)
+        r = JuBat.solve_czm_step(cm, ms_base, param, s.load, czm;
+            czm_workspace=workspace_base, boundary=boundary)
         r.converged || error("R_BASE step $k did not converge")
         q = gp_key_quantities(ms_base)
         gp = committed_gp_separations(cm, ms_base.u_prev, DIAG_GP_ELEM, param)
@@ -359,9 +355,13 @@ function run_diag(t_all, last_stage, last_phase, last_accepted_step)
     t_acc = 0.0
     for (k,s) in enumerate(rest1_steps)
         last_accepted_step[] = k     # 5.7.3-④：HOLD 自己的索引
-        r = JuBat.solve_czm_step(cm, ms_hold, param, last_dis.F_ext, czm; czm_workspace=workspace_hold,
-            dT_elem = last_dis.dT, Δsoc_n_elem = last_dis.dsn, Δsoc_p_elem = last_dis.dsp,
-            dt_seconds = s.dt, boundary = boundary)
+        # Hold the last discharge fields and their actual sampling time;
+        # each rest interval advances only the mechanical evolution time.
+        hold_load=JuBat.MechanicalLoad(cm;dT=last_dis.load.dT,
+            Δsoc_n=last_dis.load.Δsoc_n,Δsoc_p=last_dis.load.Δsoc_p,F_ext=last_dis.load.F_ext,
+            dt_seconds=s.load.dt_seconds,sample_time_seconds=last_dis.load.sample_time_seconds)
+        r = JuBat.solve_czm_step(cm, ms_hold, param, hold_load, czm;
+            czm_workspace=workspace_hold, boundary=boundary)
         r.converged || error("R_HOLD_ALL step $k did not converge")
         t_acc += s.dt
         q = gp_key_quantities(ms_hold)

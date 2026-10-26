@@ -223,9 +223,8 @@ function CZMSnapshot(result::CZMResult, mech::MechState, mesh::CohesiveMesh, par
         traction_n=zeros(size(gp)), traction_t=zeros(size(gp)))
     check_czm_workspace(mesh, czm_workspace)
     _, _, separations, tractions = assemble_czm_system(mesh, result.displacement, param;
-        damage_states=mech.damage_states, gp_damage_states=gp, gp_trial_states=nothing,
-        gp_capture=capture, geom_cache=cohesive_geometry(mesh;czm_workspace=czm_workspace),
-        ws=assembly_workspace(mesh;czm_workspace=czm_workspace), visc_beta=0.0, czm_model=czm_model)
+        czm_workspace=czm_workspace, gp_damage_states=gp, gp_trial_states=nothing,
+        gp_capture=capture, visc_beta=0.0, czm_model=czm_model)
     all(i -> separations[i] == (result.separation_n[i],result.separation_t[i]) &&
         tractions[i] == (result.traction_n[i],result.traction_t[i]), eachindex(result.damage)) ||
         throw(ArgumentError("snapshot current GP response differs from accepted result"))

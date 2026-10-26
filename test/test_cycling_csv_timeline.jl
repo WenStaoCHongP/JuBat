@@ -27,8 +27,7 @@ elseif mode == "czm_cycling_n20"
     tc = TAB_CASES[1]
     thetas = theta_pos_for(tc.theta_kind, spiral_theta_range(p))
     run = run_tab_case(tc, thetas, 1000.0, joinpath(OUT, mode, tag), nothing;
-        n_theta=20, n_cycles=1, strength_scale=0.085, stiffness_scale=0.1,
-        gc_scale=2.0, iter_method="gp_basic", tau_seconds="5",
+        n_theta=20, n_cycles=1, iter_method="gp_basic", tau_seconds="5",
         phase_times=times, dt_cycle=[0.5, 0.5])
     @test run.summary.status == "OK"
     result, case, dir = run.result, run.case, run.casedir

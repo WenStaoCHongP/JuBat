@@ -364,7 +364,8 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
                     t_czm_ns = time_ns()
                     try
                         czm_result = update_czm_damage!(case, candidate_mech, step_variables, T_nodes_czm_current;
-                            dt_seconds=candidate_pending_dt * case.param.scale.t0, czm_workspace=variables["czm_workspace"])
+                            dt_seconds=candidate_pending_dt * case.param.scale.t0,
+                            sample_time_seconds=a.t_global, czm_workspace=variables["czm_workspace"])
                         mechanical_dt_s=candidate_pending_dt * case.param.scale.t0
                         candidate_pending_dt=0.0
                         step_variables = czm_output_to_variables(czm_result, step_variables;

@@ -7,7 +7,7 @@ include(joinpath(@__DIR__,"..","example","czm_cycling_n20.jl"))
 probe=JuBat.ChooseCell("Jellyroll");tc=TAB_CASES[2]
 h_tab=probe.cell.h*probe.cell.cooling_surface/(2*4e-3*L_BASE)
 registered=build_tab_case(tc,theta_pos_for(tc.theta_kind,spiral_theta_range(probe)),h_tab,outdir,nothing;
-    n_theta=20,n_cycles=1,strength_scale=0.085,stiffness_scale=0.1,gc_scale=2.0,
+    n_theta=20,n_cycles=1,
     iter_method="gp_basic",tau_seconds="5")
 config=open(deserialize,joinpath(outdir,"configuration.bin"))
 initial=open(deserialize,joinpath(outdir,"initial_accepted.bin"))

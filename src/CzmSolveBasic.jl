@@ -1,4 +1,6 @@
-function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, param, ms::MechState; czm_workspace::CZMWorkspace, dT_elem::Union{Vector{Float64}, Nothing}=nothing, Δsoc_n_elem::Union{Vector{Float64}, Nothing}=nothing, Δsoc_p_elem::Union{Vector{Float64}, Nothing}=nothing, max_iter::Int=50, tol::Float64=1e-8, visc_beta::Float64=1.0, czm_model::String="model1", fix_inner::Bool=true, geo_nl::Bool=false, eigenstrain=nothing, plasticity::Bool=false, prestress=nothing, boundary=nothing)
+function solve_czm_basic_step(czm_mesh::CohesiveMesh, load::MechanicalLoad, param, ms::MechState; czm_workspace::CZMWorkspace, max_iter::Int=50, tol::Float64=1e-8, visc_beta::Float64=1.0, czm_model::String="model1", fix_inner::Bool=true, geo_nl::Bool=false, plasticity::Bool=false, prestress=nothing, boundary=nothing)
+        F_ext = load.F_ext
+        eigenstrain = mechanical_eigenstrain(load)
         nnode = size(czm_mesh.node, 1)
         ndof = 2 * nnode
         n_coh = length(czm_mesh.cohesive_elements)
@@ -20,10 +22,8 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
         # geo_nl（Batch 2，D-B2-1）：ε* 内嵌 f_int^GL，F_tc 不再外载；切线依赖 u，禁用缓存
         if geo_nl
             F_thermo_chem = zeros(Float64, ndof)
-            K_bulk_cached = nothing
         else
-            F_thermo_chem = assemble_thermal_chemical_load(czm_mesh, param, dT_elem, Δsoc_n_elem, Δsoc_p_elem)
-            K_bulk_cached = bulk_stiffness(czm_mesh, param; czm_workspace=czm_workspace)
+            F_thermo_chem = assemble_thermal_chemical_load(czm_mesh, param, load.dT, load.Δsoc_n, load.Δsoc_p)
         end
         check_czm_external_load(bc_dofs,F_ext+F_thermo_chem)
         eig_kwargs = geo_nl ? (
@@ -31,8 +31,6 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
             committed_plastic_states=committed_plastic_states,
             trial_plastic_states=trial_plastic_states,
             prestress=prestress) : ()
-        geom_cache = cohesive_geometry(czm_mesh; czm_workspace=czm_workspace)
-        ws_basic = assembly_workspace(czm_mesh; czm_workspace=czm_workspace)
 
         total_iter = 0
         R_norm = Inf
@@ -55,7 +53,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
             # 缓存生命周期内唯一的 ws 写者是线性求解的因子缓存字段（与装配
             # 输出别名 disjoint），任何 break 路径都不再消费缓存
             if cached_K === nothing
-                K_total, f_int_total, separations, tractions = assemble_coupled_system(czm_mesh, u, param; czm_workspace=czm_workspace,damage_states=damage_states, gp_damage_states=gp_states, gp_trial_states=gp_trial_states, K_bulk_cached=K_bulk_cached,geom_cache=geom_cache, ws=ws_basic, visc_beta=visc_beta, czm_model=czm_model, eig_kwargs...)
+                K_total, f_int_total, separations, tractions = assemble_coupled_system(czm_mesh, u, param; czm_workspace=czm_workspace,gp_damage_states=gp_states, gp_trial_states=gp_trial_states, visc_beta=visc_beta, czm_model=czm_model, eig_kwargs...)
             else
                 K_total = cached_K
                 f_int_total = cached_f_int
@@ -78,10 +76,8 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
                 trial_damage_states = aggregate_gp_damage_states(trial_gp_states, gp_weights)
                 _, f_int_committed, sep_committed, trac_committed =
                     assemble_coupled_system(czm_mesh, u, param; czm_workspace=czm_workspace,
-                        damage_states=trial_damage_states,
                         gp_damage_states=trial_gp_states,
-                        K_bulk_cached=K_bulk_cached, geom_cache=geom_cache,
-                        ws=ws_basic, visc_beta=0.0,
+                        visc_beta=0.0,
                         czm_model=czm_model,
                         eig_kwargs...)
                 R_committed = F_ext + F_thermo_chem - f_int_committed
@@ -106,7 +102,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
                 if geo_nl
                     solve_equilibrated(K_bc, R_bc)
                 else
-                    czm_linear_solve(K_bc, R_bc, bc_dofs; ws=ws_basic)
+                    czm_linear_solve(K_bc, R_bc, bc_dofs; czm_workspace=czm_workspace)
                 end
             catch err
                 err isa Union{SingularException,ZeroPivotException} || rethrow()
@@ -117,7 +113,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
                 break
             end
 
-            u, R_norm, ls_accepted, α_used, ls_assembly = backtrack_line_search!(u, Δu, czm_mesh, param,damage_states, F_ext, F_thermo_chem, R_norm,bc_dofs, bc_vals, K_bulk_cached, geom_cache, ws_basic; czm_workspace=czm_workspace,visc_beta=visc_beta, czm_model=czm_model, geo_nl=geo_nl, eigenstrain=eigenstrain, plasticity=plasticity, committed_plastic_states=committed_plastic_states, trial_plastic_states=trial_plastic_states, prestress=prestress, gp_damage_states=gp_states, gp_trial_states=gp_trial_states)
+            u, R_norm, ls_accepted, α_used, ls_assembly = backtrack_line_search!(u, Δu, czm_mesh, param, F_ext, F_thermo_chem, R_norm,bc_dofs, bc_vals; czm_workspace=czm_workspace,visc_beta=visc_beta, czm_model=czm_model, geo_nl=geo_nl, eigenstrain=eigenstrain, plasticity=plasticity, committed_plastic_states=committed_plastic_states, trial_plastic_states=trial_plastic_states, prestress=prestress, gp_damage_states=gp_states, gp_trial_states=gp_trial_states)
             failure_R_norm = R_norm
 
             if !ls_accepted
@@ -133,9 +129,8 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
 
         if !converged
             _, f_int_total, separations, tractions = assemble_coupled_system(
-                czm_mesh, u, param; czm_workspace=czm_workspace, damage_states=damage_states,
+                czm_mesh, u, param; czm_workspace=czm_workspace,
                 gp_damage_states=gp_states,
-                K_bulk_cached=K_bulk_cached, geom_cache=geom_cache, ws=ws_basic,
                 visc_beta=0.0,
                 czm_model=czm_model, eig_kwargs...)
             R = F_ext + F_thermo_chem - f_int_total
@@ -153,8 +148,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, pa
         result.displacement = u
         fill_czm_result!(result, u, damage_states, separations, tractions)
         if converged
-            commit_czm_state!(ms,czm_mesh,u,damage_states,gp_states,dT_elem,Δsoc_n_elem,Δsoc_p_elem;
-                geo_nl=geo_nl,eigenstrain=eigenstrain,
+            commit_czm_state!(ms,czm_mesh,u,damage_states,gp_states,eigenstrain;
                 plastic_states=plasticity ? trial_plastic_states : ms.plastic_states)
         end
         return result

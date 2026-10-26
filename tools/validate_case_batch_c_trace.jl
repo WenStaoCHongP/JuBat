@@ -36,7 +36,7 @@ end
 function phase_trace(kind)
     c=fixture_c(kind);state=(y=copy((c.opt.per_element_spme ? JuBat.ModelInitialisation_MultiSPMe(c) : JuBat.ModelInitialisation(c))),mech=deepcopy((haskey(c.mesh,"czm") ? JuBat.MechState(c.mesh["czm"]) : nothing)),t_global=0.0)
     events=Any[];mechanics=Any[];branches=Any[];phases=Any[]
-    JuBat.mechanical_step_observer[]=ev->push!(mechanics,(;phase=ev.phase,dt=ev.dt_seconds,
+    JuBat.mechanical_step_observer[]=ev->push!(mechanics,(;phase=ev.phase,dt=ev.load.dt_seconds,
         mech=mech_numbers(ev.ms),result=ev.result===nothing ? nothing :
         (;u=copy(ev.result.displacement),damage=copy(ev.result.damage),converged=ev.result.converged,residual=ev.result.residual_norm)))
     JuBat.branch_consumption_observer[]=ev->push!(branches,(;t=ev.t,D=deepcopy(ev.D_elem),w=copy(ev.w),I=copy(ev.I_e)))

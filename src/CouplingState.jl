@@ -1,3 +1,43 @@
+"""
+    MechanicalLoad(czm_mesh; dT, Δsoc_n, Δsoc_p, F_ext, dt_seconds, sample_time_seconds)
+
+One sampled mechanical load. dT = ΔT/T_ref; Δsoc_n and Δsoc_p are differences
+of each electrode's c/c_max from its reference value. F_ext keeps the solver's
+existing dimensionless nodal-force units. sample_time_seconds is the source
+electrochemical/thermal state's global physical time; dt_seconds separately
+accumulates elapsed mechanical time. Arrays are borrowed read-only; static
+loads explicitly use dt_seconds=0.
+"""
+struct MechanicalLoad
+    dT::Vector{Float64}
+    Δsoc_n::Vector{Float64}
+    Δsoc_p::Vector{Float64}
+    F_ext::Vector{Float64}
+    dt_seconds::Float64
+    sample_time_seconds::Float64
+
+    function MechanicalLoad(czm_mesh::CohesiveMesh;
+            dT::Vector{Float64}, Δsoc_n::Vector{Float64}, Δsoc_p::Vector{Float64},
+            F_ext::Vector{Float64}, dt_seconds::Real, sample_time_seconds::Real)
+        ne = size(czm_mesh.bulk_element, 1)
+        all(a -> length(a) == ne, (dT, Δsoc_n, Δsoc_p)) ||
+            throw(DimensionMismatch("mechanical load fields must match $ne bulk elements"))
+        length(F_ext) == 2 * size(czm_mesh.node, 1) ||
+            throw(DimensionMismatch("mechanical external force must match the mesh DOFs"))
+        all(isfinite, dT) || throw(ArgumentError("CZM temperature increment contains non-finite values"))
+        all(isfinite, Δsoc_n) || throw(ArgumentError("CZM negative-electrode SOC increment contains non-finite values"))
+        all(isfinite, Δsoc_p) || throw(ArgumentError("CZM positive-electrode SOC increment contains non-finite values"))
+        all(isfinite, F_ext) || throw(ArgumentError("mechanical external force contains non-finite values"))
+        dt = Float64(dt_seconds)
+        sample_time = Float64(sample_time_seconds)
+        isfinite(dt) && dt >= 0.0 ||
+            throw(ArgumentError("mechanical elapsed time must be finite and nonnegative seconds"))
+        isfinite(sample_time) ||
+            throw(ArgumentError("mechanical sampling time must be finite global seconds"))
+        return new(dT, Δsoc_n, Δsoc_p, F_ext, dt, sample_time)
+    end
+end
+
 """Session-owned CZM caches; never part of the accepted physical state."""
 mutable struct CZMWorkspace
     mesh::CohesiveMesh
@@ -345,7 +385,7 @@ function compute_czm_strain_inputs(case, variables, T_nodes)
 end
 
 """
-    update_czm_damage!(case, variables, T_nodes_carry)
+    update_czm_damage!(case, mech, variables, T_nodes_carry; dt_seconds, sample_time_seconds, czm_workspace)
 
 更新 CZM 网格的损伤状态。
 
@@ -355,14 +395,16 @@ end
 # 参数
 - `case`: Case 对象（需已设置 czm_mesh 和 mech）
 - `variables`: 当前时间步的变量字典
-- `T_nodes_carry`: 当前温度场
+- `T_nodes_carry`: 已接受左端温度场
+- `dt_seconds`: 自上次机械推进累计的实际秒数
+- `sample_time_seconds`: 载荷采样的全局物理秒数
 
 # 返回
 - `result`: 完整的 `CZMResult`，包含位移、损伤、分离、牵引力和求解诊断
 
 输入或求解结果包含非有限值、或非线性求解未收敛时抛出异常。
 """
-function update_czm_damage!(case, mech::MechState, variables, T_nodes_carry; czm_workspace::CZMWorkspace, dt_seconds::Union{Nothing, Real}=nothing)
+function update_czm_damage!(case, mech::MechState, variables, T_nodes_carry; czm_workspace::CZMWorkspace, dt_seconds::Real, sample_time_seconds::Real)
     czm_mesh = case.mesh["czm"]
     param = case.param
     czm_opt = case.opt.czm
@@ -380,13 +422,12 @@ function update_czm_damage!(case, mech::MechState, variables, T_nodes_carry; czm
     all(isfinite, T_nodes_carry) || throw(ArgumentError("CZM temperature input contains non-finite values"))
     all(isfinite, variables["thermal2D element soc_n"]) || throw(ArgumentError("CZM negative-electrode SOC input contains non-finite values"))
     all(isfinite, variables["thermal2D element soc_p"]) || throw(ArgumentError("CZM positive-electrode SOC input contains non-finite values"))
-    all(isfinite, dT_elem) || throw(ArgumentError("CZM temperature increment contains non-finite values"))
-    all(isfinite, Δsoc_n_elem) || throw(ArgumentError("CZM negative-electrode SOC increment contains non-finite values"))
-    all(isfinite, Δsoc_p_elem) || throw(ArgumentError("CZM positive-electrode SOC increment contains non-finite values"))
+    load = MechanicalLoad(czm_mesh; dT=dT_elem, Δsoc_n=Δsoc_n_elem,
+        Δsoc_p=Δsoc_p_elem, F_ext=F_ext, dt_seconds=dt_seconds,
+        sample_time_seconds=sample_time_seconds)
 
     # 初始化位移与配置由 ms/czm_opt 携带；粘性系数按实际经过的物理秒数计算。
     geo_nl = czm_opt.geo_nonlinear
-    eig = geo_nl ? (dT=dT_elem, Δsn=Δsoc_n_elem, Δsp=Δsoc_p_elem) : nothing
     prestress = nothing
     if czm_opt.winding_prestress
         geo_nl || error("update_czm_damage!: winding_prestress=true 需要 geo_nonlinear=true（D-B2'-2）。")
@@ -406,9 +447,8 @@ function update_czm_damage!(case, mech::MechState, variables, T_nodes_carry; czm
 
     # 求解器收敛后在 mech 上原位提交损伤/位移（失败不触碰）
     result = solve_czm_step(
-        czm_mesh, mech, param, F_ext, czm_opt; czm_workspace=czm_workspace,
-        dT_elem=dT_elem, Δsoc_n_elem=Δsoc_n_elem, Δsoc_p_elem=Δsoc_p_elem,
-        eigenstrain=eig, prestress=prestress, dt_seconds=dt_seconds
+        czm_mesh, mech, param, load, czm_opt; czm_workspace=czm_workspace,
+        prestress=prestress
     )
 
     all(isfinite, result.displacement) || error("CZM solve returned non-finite displacement")

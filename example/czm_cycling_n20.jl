@@ -41,20 +41,13 @@ rng/2 只变 n（Δθ=rng/8）；尺寸组固定 n/θ/面积 29.7 mm² 只变长
 工况中负极耳几何随正极耳联动（负耳 I²R 为二阶小量，~8 mW）；theta_neg 恒为
 默认 [44π]（最外节点线），单因素设计只动正极耳。
 
-界面参数口径（2026-10-12 两轮标定）：基线 × 强度0.085 / 刚度0.1 / G_c2
-→ σ_max 6.97/7.82 MPa。表面冷却口径临界 s*=0.0863/0.0772（r_max 0.958/0.858）；
-tab 冷却口径（Case 2 ×0.10 无损伤参考反推）s*=0.0866/0.0775（r_max 0.866/0.775，
-分布更集中于阈值：524/840 单元 r>0.8）。取 0.085≈0.98·s*：最差单元超阈 ~2%，
-启动单元数十个、NE_NCC 保持弹性——比表面口径的 0.95·s* 更浅，为跨工况
-（θ/数量/尺寸改变温度场→牵引分布漂移）留鲁棒余量；各工况损伤差异本身是
-研究对象。若个别工况损伤未启动或过猛，用 JUBAT_STRENGTH_SCALE 微调。
+界面参数直接以物理量赋给 param_dim.PCC（PE-PCC）和 param_dim.NCC（NE-NCC）：
+σ_max/τ_max 为 6.97/7.82 MPa，K_n/K_t 为 2.4e16/1.2e16 Pa/m，
+G_c/G_c_t 为 50.6/12.4 J/m²；沿用原脚本默认数值，分离量及归一化尺度由主参数计算。
 
 环境变量：
   JUBAT_TAB_CASES=<csv>      运行的工况号（默认 "1,2,3,5,6,7,9" 独立集；"all"=1:9）
   JUBAT_TAB_H=<f>            极耳等效换热系数（默认按表面冷却容量匹配 ≈800）
-  JUBAT_STRENGTH_SCALE=<f>   界面强度缩放（默认 0.085，tab 冷却口径标定）
-  JUBAT_STIFFNESS_SCALE=<f>  界面刚度缩放（默认 0.1）
-  JUBAT_GC_SCALE=<f>         断裂能缩放（默认 2.0）
   JUBAT_CZM_METHOD=<name>    求解方法（默认 gp_basic；basic 在此参数下不收敛）
   JUBAT_CZM_TAU_SECONDS=<s>  物理时间粘性 τ（默认 5；设为空串关闭粘性）
   JUBAT_RUN_TAG=<name>       输出子目录名（默认 tabstudy_a0.82_n20）
@@ -128,9 +121,6 @@ function apply_tab_design!(param_dim, tc::TabCase, thetas::Vector{Float64}, h_ta
 end
 
 function main()
-    strength_scale = parse(Float64, get(ENV, "JUBAT_STRENGTH_SCALE", "0.085"))
-    stiffness_scale = parse(Float64, get(ENV, "JUBAT_STIFFNESS_SCALE", "0.1"))
-    gc_scale = parse(Float64, get(ENV, "JUBAT_GC_SCALE", "2.0"))
     iter_method = get(ENV, "JUBAT_CZM_METHOD", "gp_basic")
     tau_seconds = get(ENV, "JUBAT_CZM_TAU_SECONDS", "5")
 
@@ -162,8 +152,7 @@ function main()
     @printf("  螺旋累计角范围 rng = %.2f rad = %.2fπ（θ_pos 按分数取值）\n", rng, rng / π)
     @printf("  极耳总面积恒定 %.2f mm² → 匹配 tab.h = %.1f W/m²K（表面冷却容量等价）\n",
         tab_area_ref * 1e6, h_tab)
-    @printf("  界面缩放: 强度×%.3f / 刚度×%.2f / G_c×%.1f ｜ CZM: %s / τ=%s s\n",
-        strength_scale, stiffness_scale, gc_scale, iter_method,
+    @printf("  CZM: %s / τ=%s s\n", iter_method,
         isempty(tau_seconds) ? "关" : tau_seconds)
     println("  工况: " * join(case_ids, ","))
 
@@ -176,7 +165,7 @@ function main()
         tc = TAB_CASES[id]
         thetas = theta_pos_for(tc.theta_kind, rng)
         summary, mesh_data = run_tab_case(tc, thetas, h_tab, outdir, mesh_data;
-            n_theta, n_cycles, strength_scale, stiffness_scale, gc_scale,
+            n_theta, n_cycles,
             iter_method, tau_seconds)
         push!(summaries, summary)
     end
@@ -222,8 +211,7 @@ struct TabCaseSummary
 end
 
 function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
-        outdir::String, mesh_data; n_theta, n_cycles, strength_scale,
-        stiffness_scale, gc_scale, iter_method, tau_seconds,
+        outdir::String, mesh_data; n_theta, n_cycles, iter_method, tau_seconds,
         phase_times=(discharge=1800.0, rest1=600.0, charge=1800.0, rest2=600.0), dt_cycle=[1.0, 10.0])
     casedir = joinpath(outdir, "case$(tc.id)")
     mkpath(casedir)
@@ -236,13 +224,21 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
     param_dim = JuBat.ChooseCell("Jellyroll")
     param_dim.cell.v_l = 2.5
     param_dim.cell.v_h = 4.2
+    # PE-PCC 界面：强度 [Pa]、刚度 [Pa/m]、断裂能 [J/m²]
+    param_dim.PCC.σ_max = 6.97e6
+    param_dim.PCC.τ_max = 6.97e6
+    param_dim.PCC.K_n = 2.4e16
+    param_dim.PCC.K_t = 2.4e16
+    param_dim.PCC.G_c = 50.6
+    param_dim.PCC.G_c_t = 50.6
+    # NE-NCC 界面：强度 [Pa]、刚度 [Pa/m]、断裂能 [J/m²]
+    param_dim.NCC.σ_max = 7.82e6
+    param_dim.NCC.τ_max = 7.82e6
+    param_dim.NCC.K_n = 1.2e16
+    param_dim.NCC.K_t = 1.2e16
+    param_dim.NCC.G_c = 12.4
+    param_dim.NCC.G_c_t = 12.4
     for ip in (param_dim.PCC, param_dim.NCC)
-        ip.σ_max *= strength_scale
-        ip.τ_max *= strength_scale
-        ip.K_n *= stiffness_scale
-        ip.K_t *= stiffness_scale
-        ip.G_c *= gc_scale
-        ip.G_c_t *= gc_scale
         ip.δ_0 = ip.σ_max / ip.K_n
         ip.δ_0_t = ip.τ_max / ip.K_t
         ip.δ_c = 2.0 * ip.G_c / ip.σ_max
@@ -252,6 +248,10 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
     param_dim.scale.δ_czm = 2.0 * param_dim.PCC.G_c / param_dim.PCC.σ_max
     param_dim.scale.G_czm = param_dim.scale.σ_czm * param_dim.scale.δ_czm
     param_dim.scale.K_czm = param_dim.scale.σ_czm / param_dim.scale.δ_czm
+    for (label, ip) in (("PE-PCC", param_dim.PCC), ("NE-NCC", param_dim.NCC))
+        @printf("  %s: σ_max/τ_max=%.2f/%.2f MPa, K_n/K_t=%.1e/%.1e Pa/m, G_c/G_c_t=%.1f/%.1f J/m²\n",
+            label, ip.σ_max * 1e-6, ip.τ_max * 1e-6, ip.K_n, ip.K_t, ip.G_c, ip.G_c_t)
+    end
     apply_tab_design!(param_dim, tc, thetas, h_tab)
 
     opt = JuBat.Option()
@@ -315,12 +315,11 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
 end
 
 function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
-        outdir::String, mesh_data; n_theta, n_cycles, strength_scale,
-        stiffness_scale, gc_scale, iter_method, tau_seconds,
+        outdir::String, mesh_data; n_theta, n_cycles, iter_method, tau_seconds,
         phase_times=(discharge=1800.0, rest1=600.0, charge=1800.0, rest2=600.0), dt_cycle=[1.0, 10.0])
     (; case, mesh_data, mechanical_seed, cycle_opt, casedir) =
         build_tab_case(tc, thetas, h_tab, outdir, mesh_data;
-            n_theta, n_cycles, strength_scale, stiffness_scale, gc_scale,
+            n_theta, n_cycles,
             iter_method, tau_seconds, phase_times, dt_cycle)
     mesh_th = case.mesh["thermal2D"]
     runtime=Dict{String,Any}()

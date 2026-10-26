@@ -121,7 +121,7 @@ function run_case(spec, outdir)
     manifest_extra = Dict{String,Any}()
     # --- 双观察点：机械接受步流式 + 选定单元分流消费流式 ---
     mech_io = open(joinpath(outdir, "mech_step_stream.csv"), "w")
-    println(mech_io, "commit_idx,cycle,phase,t_phase_s,t_cycle_s,dt_s,residual_norm,converged,D_max_elem,D_max_gp")
+    println(mech_io, "commit_idx,cycle,phase,t_phase_s,t_cycle_s,dt_s,sample_time_seconds,residual_norm,converged,D_max_elem,D_max_gp")
     branch_io = open(joinpath(outdir, "selected_element_history.csv"), "w")
     println(branch_io, "case,cycle,phase,step,t_phase_s,t_cycle_s,thermal_elem,last_mech_commit,area_loss_enabled," *
         "has_damage_input,D_state_at_eval,D_used,D_committed_after,A_geom,A_eff_used,w_used,I_e,I_eq_A,I_contrib_A," *
@@ -143,7 +143,7 @@ function run_case(spec, outdir)
             last_result[] = event.result
             if event.result.converged
                 commit_idx += 1
-                dt = event.dt_seconds === nothing ? NaN : Float64(event.dt_seconds)
+                dt = event.load.dt_seconds
                 phase_elapsed[] += dt
                 t_phase = phase_elapsed[]
                 t_cycle = phase_offset[] + t_phase
@@ -151,13 +151,13 @@ function run_case(spec, outdir)
                 Gp = event.ms.gp_damage_states
                 dgp = maximum(Gp[e,g].D for e in 1:size(Gp,1), g in 1:size(Gp,2))
                 de = maximum(s.D for s in event.ms.damage_states)
-                println(mech_io, "$commit_idx,$(cur_cycle[]),$(cur_phase[]),$t_phase,$t_cycle,$dt," *
+                println(mech_io, "$commit_idx,$(cur_cycle[]),$(cur_phase[]),$t_phase,$t_cycle,$dt,$(event.load.sample_time_seconds)," *
                         "$(event.result.residual_norm),true,$de,$dgp")
                 push!(commit_D, de)
                 flush(mech_io)
                 pending_input[] = nothing
             else
-                println(mech_io, "NA,$(cur_cycle[]),$(cur_phase[]),$(phase_elapsed[]),$(phase_offset[]+phase_elapsed[]),NA," *
+                println(mech_io, "NA,$(cur_cycle[]),$(cur_phase[]),$(phase_elapsed[]),$(phase_offset[]+phase_elapsed[]),NA,$(event.load.sample_time_seconds)," *
                         "$(event.result.residual_norm),false,NA,NA")
             end
         elseif event.phase == :error
@@ -170,9 +170,7 @@ function run_case(spec, outdir)
                     println(f, "cycle=$(cur_cycle[]) phase=$(cur_phase[]) t_phase_s=$(phase_elapsed[]) commit_idx=$commit_idx")
                 end
                 pending_input[] === nothing || save_binary(joinpath(fdir, "failed_input.bin"),
-                    (; F_ext=copy(pending_input[].F_ext), dt_seconds=pending_input[].dt_seconds,
-                       dT_elem=copy(pending_input[].dT_elem), Δsoc_n_elem=copy(pending_input[].Δsoc_n_elem),
-                       Δsoc_p_elem=copy(pending_input[].Δsoc_p_elem), ms_before=deepcopy(pending_input[].ms)))
+                    (; load=deepcopy(pending_input[].load), ms_before=deepcopy(pending_input[].ms)))
                 save_binary(joinpath(fdir, "last_committed_state.bin"), deepcopy(runtime["accepted"].mech))
             end
         end

@@ -16,6 +16,9 @@ mutable struct CZMResult
         zeros(n_coh), zeros(n_coh), false, 0, Inf)
 end
 
+mechanical_eigenstrain(load::MechanicalLoad) =
+    (dT=load.dT, Δsn=load.Δsoc_n, Δsp=load.Δsoc_p)
+
 function clone_damage_state(s::DamageState)
     new_state = DamageState()
     new_state.D = s.D
@@ -30,33 +33,6 @@ end
 
 function clone_damage_states(damage_states::AbstractArray{DamageState})
     return map(clone_damage_state, damage_states)
-end
-
-"""
-    update_damage_per_interface(czm_mesh, damage_states, separations, param, czm_model; visc_beta=1.0)
-
-按 cohesive 单元的 interface_type 分组，分别调用 `update_damage`
-（界面参数宿主：:PE_PCC→param.PCC、:NE_NCC→param.NCC）。
-当所有单元属于同一界面时，退化为单次 `update_damage` 调用。
-"""
-function update_damage_per_interface(czm_mesh::CohesiveMesh, damage_states::AbstractVector{DamageState}, separations::Vector{Tuple{Float64, Float64}}, param::Params, czm_model::String; visc_beta::Float64=1.0)
-    n_coh = length(czm_mesh.cohesive_elements)
-    @assert length(damage_states) == n_coh "damage_states length mismatch"
-    @assert length(separations) == n_coh "separations length mismatch"
-
-    # 按 interface_type 分批（保持原始顺序）
-    new_states = Vector{DamageState}(undef, n_coh)
-    for iface in (:PE_PCC, :NE_NCC)
-        idx = findall(i -> czm_mesh.cohesive_elements[i].interface_type == iface, 1:n_coh)
-        isempty(idx) && continue
-        ds_sub = damage_states[idx]
-        sep_sub = separations[idx]
-        updated = update_damage(ds_sub, sep_sub, collector_params(param, iface), czm_model; visc_beta=visc_beta)
-        for (k, i) in enumerate(idx)
-            new_states[i] = updated[k]
-        end
-    end
-    return new_states
 end
 
 """
@@ -156,7 +132,7 @@ function solve_equilibrated(K_bc::SparseMatrixCSC{Float64, Int64}, R_bc::Vector{
 end
 
 """
-    backtrack_line_search!(u, Δu, czm_mesh, param, damage_states, F_ext, F_thermo_chem, R_norm_current, bc_dofs, bc_vals, K_bulk_cached, geom_cache, ws; max_halvings=8)
+    backtrack_line_search!(u, Δu, czm_mesh, param, F_ext, F_thermo_chem, R_norm_current, bc_dofs, bc_vals; czm_workspace, max_halvings=8)
 
 回溯线搜索（零化式 BC 残差）。仅用于 solve_czm_basic_step。
 返回 (u_new, R_new_norm, accepted, α_used, assembly)。
@@ -168,13 +144,13 @@ accepted 时 assembly = 被接受试探点的 (K_total, f_int, separations, trac
 逐位复用；未 accepted 时为 nothing。trial 塑性缓冲停留在接受点，同样与入口重写
 逐位一致。
 """
-function backtrack_line_search!(u::Vector{Float64}, Δu::Vector{Float64},czm_mesh::CohesiveMesh, param::Params, damage_states,F_ext::Vector{Float64}, F_thermo_chem::Vector{Float64},R_norm_current::Float64,bc_dofs::AbstractVector{Int64}, bc_vals::Vector{Float64},K_bulk_cached, geom_cache, ws; czm_workspace::CZMWorkspace,max_halvings::Int=8, visc_beta::Float64=1.0, czm_model::String="model1", geo_nl::Bool=false, eigenstrain=nothing, plasticity::Bool=false, committed_plastic_states=nothing, trial_plastic_states=nothing, prestress=nothing, gp_damage_states=nothing, gp_trial_states=nothing)
+function backtrack_line_search!(u::Vector{Float64}, Δu::Vector{Float64},czm_mesh::CohesiveMesh, param::Params, F_ext::Vector{Float64}, F_thermo_chem::Vector{Float64},R_norm_current::Float64,bc_dofs::AbstractVector{Int64}, bc_vals::Vector{Float64}; czm_workspace::CZMWorkspace,max_halvings::Int=8, visc_beta::Float64=1.0, czm_model::String="model1", geo_nl::Bool=false, eigenstrain=nothing, plasticity::Bool=false, committed_plastic_states=nothing, trial_plastic_states=nothing, prestress=nothing, gp_damage_states::Matrix{DamageState}, gp_trial_states=nothing)
     α = 1.0
     for _ in 1:max_halvings
         u_trial = u + α * Δu
         apply_czm_dirichlet!(u_trial, bc_dofs, bc_vals)
 
-        K_trial, f_int_trial, sep_trial, trac_trial = assemble_coupled_system(czm_mesh, u_trial, param; czm_workspace=czm_workspace,damage_states=damage_states, gp_damage_states=gp_damage_states, gp_trial_states=gp_trial_states, K_bulk_cached=K_bulk_cached,geom_cache=geom_cache, ws=ws, visc_beta=visc_beta, czm_model=czm_model, geo_nl=geo_nl, eigenstrain=eigenstrain,
+        K_trial, f_int_trial, sep_trial, trac_trial = assemble_coupled_system(czm_mesh, u_trial, param; czm_workspace=czm_workspace,gp_damage_states=gp_damage_states, gp_trial_states=gp_trial_states, visc_beta=visc_beta, czm_model=czm_model, geo_nl=geo_nl, eigenstrain=eigenstrain,
         plasticity=plasticity, committed_plastic_states=committed_plastic_states,
         trial_plastic_states=trial_plastic_states, prestress=prestress)
 
@@ -205,7 +181,7 @@ function gp_history_for_step(ms::MechState, czm_mesh::CohesiveMesh)
                  s.accumulated_damage != 0.0 || s.fractured,
             ms.damage_states) && throw(ArgumentError(
             "cannot reconstruct GP damage history from a nonzero element-average history"))
-        return [clone_damage_state(ms.damage_states[i]) for i in 1:shape[1], _ in 1:shape[2]]
+        return [DamageState() for _ in 1:shape[1], _ in 1:shape[2]]
     end
     size(ms.gp_damage_states) == shape || throw(DimensionMismatch(
         "GP damage history size $(size(ms.gp_damage_states)) must equal $shape"))
@@ -263,17 +239,11 @@ end
 const mechanical_step_observer = Ref{Any}(nothing)
 
 # Prepare the actual successful load before publishing any mechanical field.
-# A geometric force-only solve defines zero eigenstrain; nongeometric solves
-# require the same three arrays that their load assembler consumed.
-function commit_czm_state!(ms, mesh, u, damage, gp, dT, Δsn, Δsp;
-        geo_nl=false, eigenstrain=nothing, plastic_states=ms.plastic_states)
+# The caller supplies the strain fields actually used by the accepted assembly.
+function commit_czm_state!(ms, mesh, u, damage, gp, strain::NamedTuple;
+        plastic_states=ms.plastic_states)
     ne=size(mesh.bulk_element,1)
-    load = if geo_nl
-        eigenstrain===nothing ? (dT=zeros(ne),Δsn=zeros(ne),Δsp=zeros(ne)) :
-            (dT=copy(eigenstrain.dT),Δsn=copy(eigenstrain.Δsn),Δsp=copy(eigenstrain.Δsp))
-    else
-        (dT=copy(dT),Δsn=copy(Δsn),Δsp=copy(Δsp))
-    end
+    load = (dT=copy(strain.dT),Δsn=copy(strain.Δsn),Δsp=copy(strain.Δsp))
     all(a->length(a)==ne,(load.dT,load.Δsn,load.Δsp)) || throw(DimensionMismatch("successful mechanical load shape"))
     all(a->all(isfinite,a),(load.dT,load.Δsn,load.Δsp)) || throw(ArgumentError("non-finite successful mechanical load"))
     displacement=copy(u)

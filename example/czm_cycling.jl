@@ -6,10 +6,10 @@ Jellyroll 电池长循环仿真：多 SPMe 并行电化学-热-CZM 循环（文�
 CSV 时间均为整个循环序列的绝对秒数；快照按真实 cycle/phase 映射，rest1/rest2 分开标记。
 原始求解器的重复时间记录原样保留，不合并或均分重建时间轴。
 
-界面参数口径（2026-09-27 定版，KB jubat-czm-dev-playbook）：
-基线文件不动（σ_max 82e6/92e6、K_n 2.4e17/1.2e17、G_c 25.3/6.2），脚本内
-缩放 ×0.09（强度）/ ×0.1（刚度）/ ×2（断裂能）→ 等效 σ_max 7.38/8.28 MPa、
-K_n 2.4e16/1.2e16 Pa/m、G_c 50.6/12.4 J/m²。geo/J2 成对关闭（D-B3-1）。
+界面参数直接以物理量赋给 param_dim.PCC（PE-PCC）和 param_dim.NCC（NE-NCC）：
+σ_max/τ_max 为 7.38/8.28 MPa，K_n/K_t 为 2.4e16/1.2e16 Pa/m，
+G_c/G_c_t 为 50.6/12.4 J/m²；由主参数计算分离量及归一化尺度。
+geo/J2 成对关闭（D-B3-1）。
 
 环境变量：
   JUBAT_CYCLES=<N>            总循环次数（默认 5）
@@ -67,16 +67,25 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     param_dim = JuBat.ChooseCell("Jellyroll")
     param_dim.cell.v_l = 2.5
     param_dim.cell.v_h = 4.2
+    param_dim.cell.h = 30.0  # 表面对流换热系数 [W/(m²·K)]
+    # ChooseCell 已计算尺度；修改物理 h 后同步热模型实际读取的 Biot 数。
+    param_dim.scale.h = param_dim.cell.h * param_dim.scale.L / param_dim.cell.lambda_r
 
-    # 界面参数口径（定版）：基线文件 × 脚本缩放 ×0.09/×0.1/×2
-    strength_scale, stiffness_scale, gc_scale = 0.09, 0.1, 2.0
+    # PE-PCC 界面：强度 [Pa]、刚度 [Pa/m]、断裂能 [J/m²]
+    param_dim.PCC.σ_max = 7.38e6
+    param_dim.PCC.τ_max = 7.38e6
+    param_dim.PCC.K_n = 2.4e16
+    param_dim.PCC.K_t = 2.4e16
+    param_dim.PCC.G_c = 50.6
+    param_dim.PCC.G_c_t = 50.6
+    # NE-NCC 界面：强度 [Pa]、刚度 [Pa/m]、断裂能 [J/m²]
+    param_dim.NCC.σ_max = 8.28e6
+    param_dim.NCC.τ_max = 8.28e6
+    param_dim.NCC.K_n = 1.2e16
+    param_dim.NCC.K_t = 1.2e16
+    param_dim.NCC.G_c = 12.4
+    param_dim.NCC.G_c_t = 12.4
     for ip in (param_dim.PCC, param_dim.NCC)
-        ip.σ_max *= strength_scale
-        ip.τ_max *= strength_scale
-        ip.K_n *= stiffness_scale
-        ip.K_t *= stiffness_scale
-        ip.G_c *= gc_scale
-        ip.G_c_t *= gc_scale
         ip.δ_0 = ip.σ_max / ip.K_n
         ip.δ_0_t = ip.τ_max / ip.K_t
         ip.δ_c = 2.0 * ip.G_c / ip.σ_max
@@ -112,7 +121,12 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     opt.debug_log_path = joinpath(outdir, "simple_coupling_debug.log")
     opt.czm.enabled = true
     opt.czm.model = "mix"
+    # 知识库研究基准：fixed_xy_S0_E1_omit_a。
+    opt.czm.outer_bc = :fixed_xy
     opt.czm.fix_inner = false
+    opt.czm.fix_start = false
+    opt.czm.fix_end = true
+    opt.czm.endpoint_variant = :omit_a
     opt.czm.iter_method = get(ENV, "JUBAT_CZM_METHOD", "basic")
     opt.czm.max_iter = parse(Int, get(ENV, "JUBAT_CZM_MAX_ITER", string(opt.czm.max_iter)))
     if lowercase(opt.czm.iter_method) in ("arc_length", "arclength", "arc-length")
@@ -145,6 +159,7 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
 
     println("OK: 参数设置完成")
     @printf("  电流: %.2f A（充放同幅）\n", i)
+    @printf("  表面对流换热系数: h = %g W/(m²·K)\n", param_dim.cell.h)
     @printf("  循环: %d 次（放电 %g s → 静置 %g s → 充电 %g s → 静置 %g s）\n", n_cycles, phase_times.discharge, phase_times.rest1, phase_times.charge, phase_times.rest2)
     @printf("  初始SOC: 0.65（solve_cycling 内部施加）\n")
     @printf("  等效界面参数: σ_max=%.2f/%.2f MPa, K=%.1e/%.1e, G_c=%.1f/%.1f J/m²\n",
@@ -166,12 +181,30 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     println("\n[2/4] 创建案例和Jellyroll网格...")
 
     case = JuBat.SetCase(param_dim, opt)
+    h_used = case.param_dim.scale.h * case.param_dim.cell.lambda_r / case.param_dim.scale.L
+    @assert isapprox(h_used, param_dim.cell.h; rtol=1e-14) "thermal h scale differs from configured cell.h"
+    @printf("  热模型实际换热系数: %g W/(m²·K), Bi = %.12g\n", h_used, case.param_dim.scale.h)
+    open(joinpath(outdir, "thermal_parameters.csv"), "w") do io
+        println(io, "h_configured_W_m2_K,h_used_W_m2_K,L_m,lambda_r_W_m_K,Bi")
+        println(io, join((param_dim.cell.h, h_used, param_dim.scale.L, param_dim.cell.lambda_r, param_dim.scale.h), ','))
+    end
 
     mesh_data = JuBat.jellyroll_collector_seed_mesh(case.param; nθ=n_theta, czm_enabled=true, gsorder=2)
     case = JuBat.setup_thermal2D_mesh(case, mesh_data)
     mesh_th = case.mesh["thermal2D"]
 
     case.mesh["czm"] = JuBat.create_czm_mesh(mesh_data.czm_submesh, case.mesh["thermal2D"])
+    boundary = JuBat.resolve_mechanical_bc(case.mesh["czm"], case.param, opt.czm; opt=opt)
+    @printf("  力学边界: %s / inner=%s / start=%s / end=%s / endpoint=%s / 约束节点=%d / a固定=%s / b固定=%s\n",
+        string(opt.czm.outer_bc), opt.czm.fix_inner, opt.czm.fix_start, opt.czm.fix_end,
+        string(opt.czm.endpoint_variant), length(boundary.nodes),
+        haskey(boundary.nodes, boundary.a), haskey(boundary.nodes, boundary.b))
+    open(joinpath(outdir, "mechanical_boundary.csv"), "w") do io
+        println(io, "node_id,mode,is_a,is_b")
+        for node in sort(collect(keys(boundary.nodes)))
+            println(io, join((node, boundary.nodes[node], node == boundary.a, node == boundary.b), ','))
+        end
+    end
     mechanical_seed=JuBat.MechState(case.mesh["czm"])
     runtime=Dict{String,Any}()
 

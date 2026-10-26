@@ -182,7 +182,7 @@ def main():
             report["physical_values_unchanged"].append(f"{mode}/{filename}")
 
     # Reuse the established 20 metric patterns, without running the old batch script.
-    tree = ast.parse((ROOT / "tools/validate_case_batch_a.py").read_text(encoding="utf-8"))
+    tree = ast.parse((ROOT / "tools/verify_coupling_time75.py").read_text(encoding="utf-8"))
     patterns = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
                     and any(isinstance(t, ast.Name) and t.id == "PATTERNS" for t in n.targets))
     metrics = []

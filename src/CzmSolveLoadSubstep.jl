@@ -3,7 +3,7 @@
 # ========================================================================
 
 """
-    newton_raphson_czm(czm_mesh, F_ext, param; dT_elem=nothing, Δsoc_n_elem=nothing, Δsoc_p_elem=nothing,max_iter=50, tol=1e-8, u0=nothing, n_load_steps=10)
+    newton_raphson_czm(czm_mesh, load::MechanicalLoad, param, ms; max_iter=50, tol=1e-8, n_load_steps=10)
 
 Newton-Raphson nonlinear solver with load substeps.
 
@@ -11,7 +11,9 @@ Newton-Raphson nonlinear solver with load substeps.
 - `result`: CZMResult
 - `new_czm_mesh`: updated CZM mesh with damage states
 """
-function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, param, ms::MechState; czm_workspace::CZMWorkspace, dT_elem::Union{Vector{Float64}, Nothing}=nothing, Δsoc_n_elem::Union{Vector{Float64}, Nothing}=nothing, Δsoc_p_elem::Union{Vector{Float64}, Nothing}=nothing, max_iter::Int=50, tol::Float64=1e-8, n_load_steps::Int=10, visc_beta::Float64=1.0, czm_model::String="model1", fix_inner::Bool=true, geo_nl::Bool=false, eigenstrain=nothing, plasticity::Bool=false, prestress=nothing, boundary=nothing)
+function newton_raphson_czm(czm_mesh::CohesiveMesh, load::MechanicalLoad, param, ms::MechState; czm_workspace::CZMWorkspace, max_iter::Int=50, tol::Float64=1e-8, n_load_steps::Int=10, visc_beta::Float64=1.0, czm_model::String="model1", fix_inner::Bool=true, geo_nl::Bool=false, plasticity::Bool=false, prestress=nothing, boundary=nothing)
+    F_ext = load.F_ext
+    eigenstrain = mechanical_eigenstrain(load)
     nnode = size(czm_mesh.node, 1)
     ndof = 2 * nnode
     n_coh = length(czm_mesh.cohesive_elements)
@@ -33,22 +35,18 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
     # geo_nl（Batch 2，D-B2-1）：ε* 内嵌 f_int^GL，F_tc 不再外载；切线依赖 u，禁用缓存
     if geo_nl
         F_thermo_chem_total = zeros(Float64, ndof)
-        K_bulk_cached = nothing
     else
-        F_thermo_chem_total = assemble_thermal_chemical_load(czm_mesh, param, dT_elem, Δsoc_n_elem, Δsoc_p_elem)
-        K_bulk_cached = bulk_stiffness(czm_mesh, param; czm_workspace=czm_workspace)
+        F_thermo_chem_total = assemble_thermal_chemical_load(czm_mesh, param, load.dT, load.Δsoc_n, load.Δsoc_p)
     end
     eig_kwargs = geo_nl ? (
         geo_nl=true, eigenstrain=eigenstrain, plasticity=plasticity,
         committed_plastic_states=committed_plastic_states,
         trial_plastic_states=trial_plastic_states,
         prestress=prestress) : ()
-    geom_cache = cohesive_geometry(czm_mesh; czm_workspace=czm_workspace)
-    ws = assembly_workspace(czm_mesh; czm_workspace=czm_workspace)
 
     # 增量载荷参考：u_prev 近似在上一时间步的平衡态
     # f_int(u_prev) ≈ 上一步外力，F_delta = 目标载荷 - 平衡内力（增量，通常很小）
-    _, f_int_ref, _, _ = assemble_coupled_system(czm_mesh, u, param; czm_workspace=czm_workspace,damage_states=damage_states, gp_damage_states=gp_start, K_bulk_cached=K_bulk_cached,geom_cache=geom_cache, ws=ws, visc_beta=0.0, czm_model=czm_model, eig_kwargs...)
+    _, f_int_ref, _, _ = assemble_coupled_system(czm_mesh, u, param; czm_workspace=czm_workspace,gp_damage_states=gp_start, visc_beta=0.0, czm_model=czm_model, eig_kwargs...)
     F_target = F_ext + F_thermo_chem_total
     check_czm_external_load(bc_dofs,F_target)
     F_delta = F_target - f_int_ref
@@ -80,8 +78,8 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
             if cached_assembly === nothing
                 K_total, f_int_total, separations, tractions = assemble_coupled_system(
                     czm_mesh, u, param; czm_workspace=czm_workspace,
-                    damage_states=damage_states, gp_damage_states=gp_start, gp_trial_states=gp_trial_states, K_bulk_cached=K_bulk_cached,
-                    geom_cache=geom_cache, ws=ws, visc_beta=visc_beta, czm_model=czm_model, eig_kwargs...)
+                    gp_damage_states=gp_start, gp_trial_states=gp_trial_states,
+                    visc_beta=visc_beta, czm_model=czm_model, eig_kwargs...)
             else
                 K_total, f_int_total, separations, tractions = cached_assembly
                 cached_assembly = nothing
@@ -120,8 +118,8 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
 
                 K_trial, f_int_trial, sep_trial, trac_trial = assemble_coupled_system(
                     czm_mesh, u_trial, param; czm_workspace=czm_workspace,
-                    damage_states=damage_states, gp_damage_states=gp_start, gp_trial_states=gp_trial_states, K_bulk_cached=K_bulk_cached,
-                    geom_cache=geom_cache, ws=ws, visc_beta=visc_beta, czm_model=czm_model, eig_kwargs...)
+                    gp_damage_states=gp_start, gp_trial_states=gp_trial_states,
+                    visc_beta=visc_beta, czm_model=czm_model, eig_kwargs...)
 
                 R_trial = F_applied - f_int_trial
                 set_czm_residual!(R_trial, u_trial, bc_dofs, bc_vals)
@@ -158,7 +156,7 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
         end
     end
 
-    K_total, f_int_total, separations, tractions = assemble_coupled_system(czm_mesh, u, param; czm_workspace=czm_workspace,damage_states=damage_states, gp_damage_states=gp_start, gp_trial_states=gp_trial_states, K_bulk_cached=K_bulk_cached,geom_cache=geom_cache, ws=ws, visc_beta=visc_beta, czm_model=czm_model, eig_kwargs...)
+    K_total, f_int_total, separations, tractions = assemble_coupled_system(czm_mesh, u, param; czm_workspace=czm_workspace,gp_damage_states=gp_start, gp_trial_states=gp_trial_states, visc_beta=visc_beta, czm_model=czm_model, eig_kwargs...)
 
     F_applied_final = f_int_ref + load_progress * F_delta
     R = F_applied_final - f_int_total
@@ -175,8 +173,8 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
         committed_gp = clone_damage_states(gp_trial_states)
         committed_damage = aggregate_gp_damage_states(committed_gp, gp_weights)
         _, committed_force, committed_sep, committed_trac = assemble_coupled_system(
-            czm_mesh,u,param; czm_workspace=czm_workspace,damage_states=committed_damage,gp_damage_states=committed_gp,K_bulk_cached=K_bulk_cached,
-            geom_cache=geom_cache,ws=ws,visc_beta=0.0,czm_model=czm_model,eig_kwargs...)
+            czm_mesh,u,param; czm_workspace=czm_workspace,gp_damage_states=committed_gp,
+            visc_beta=0.0,czm_model=czm_model,eig_kwargs...)
         committed_R = F_target-committed_force
         set_czm_residual!(committed_R,u,bc_dofs,bc_vals)
         result.residual_norm = norm(committed_R)
@@ -191,16 +189,15 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, F_ext::Vector{Float64}, para
         u = copy(ms.u_prev)
         damage_states = clone_damage_states(ms.damage_states)
         _,_,separations,tractions = assemble_coupled_system(czm_mesh,u,param; czm_workspace=czm_workspace,
-            damage_states=damage_states,gp_damage_states=gp_start,K_bulk_cached=K_bulk_cached,geom_cache=geom_cache,
-            ws=ws,visc_beta=0.0,czm_model=czm_model,eig_kwargs...)
+            gp_damage_states=gp_start,
+            visc_beta=0.0,czm_model=czm_model,eig_kwargs...)
         result.displacement = u
     end
 
     fill_czm_result!(result, u, damage_states, separations, tractions)
 
     if result.converged
-        commit_czm_state!(ms,czm_mesh,u,damage_states,gp_start,dT_elem,Δsoc_n_elem,Δsoc_p_elem;
-            geo_nl=geo_nl,eigenstrain=eigenstrain,
+        commit_czm_state!(ms,czm_mesh,u,damage_states,gp_start,eigenstrain;
             plastic_states=plasticity ? trial_plastic_states : ms.plastic_states)
     end
     return result

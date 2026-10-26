@@ -109,13 +109,24 @@ function options_identity(opt)
 end
 
 function build_collection_case(outdir)
-    # 原脚本在 SetCase 前进行这些物理参数缩放；归一化后的 param 冻结。
+    # SetCase 前直接赋物理参数并计算分离量/尺度；归一化后的 param 冻结。
     pd = JuBat.ChooseCell("Jellyroll")
     pd.cell.v_l, pd.cell.v_h = 2.5, 4.2
+    # PE-PCC 界面：强度 [Pa]、刚度 [Pa/m]、断裂能 [J/m²]
+    pd.PCC.σ_max = 7.38e6
+    pd.PCC.τ_max = 7.38e6
+    pd.PCC.K_n = 2.4e16
+    pd.PCC.K_t = 2.4e16
+    pd.PCC.G_c = 50.6
+    pd.PCC.G_c_t = 50.6
+    # NE-NCC 界面：强度 [Pa]、刚度 [Pa/m]、断裂能 [J/m²]
+    pd.NCC.σ_max = 8.28e6
+    pd.NCC.τ_max = 8.28e6
+    pd.NCC.K_n = 1.2e16
+    pd.NCC.K_t = 1.2e16
+    pd.NCC.G_c = 12.4
+    pd.NCC.G_c_t = 12.4
     for ip in (pd.PCC, pd.NCC)
-        ip.σ_max *= 0.09; ip.τ_max *= 0.09
-        ip.K_n *= 0.1; ip.K_t *= 0.1
-        ip.G_c *= 2.0; ip.G_c_t *= 2.0
         ip.δ_0 = ip.σ_max / ip.K_n
         ip.δ_0_t = ip.τ_max / ip.K_t
         ip.δ_c = 2.0 * ip.G_c / ip.σ_max
@@ -175,8 +186,7 @@ function collect_input_packet(settings, outdir, sources)
     observer = function(event)
         if event.phase == :before
             settings.max_steps===nothing || length(inputs) < settings.max_steps || throw(MechanicalCaptureComplete())
-            event.dt_seconds === nothing && error("capture received no physical dt_seconds")
-            dt = Float64(event.dt_seconds)
+            dt = event.load.dt_seconds
             isfinite(dt) && dt > 0 || error("capture received invalid physical dt_seconds=$dt")
             if captured_param[] === nothing
                 captured_param[] = deepcopy(event.param)
@@ -188,10 +198,8 @@ function collect_input_packet(settings, outdir, sources)
             end
             pending[] = (; index=length(inputs) + 1, cycle=1, phase=phase_label[],
                 time_s=phase_offset[] + phase_elapsed[] + dt, phase_time_s=phase_elapsed[] + dt,
-                dt_seconds=dt, F_ext=copy(event.F_ext),
-                dT_elem=copy(event.dT_elem), Δsoc_n_elem=copy(event.Δsoc_n_elem),
-                Δsoc_p_elem=copy(event.Δsoc_p_elem), ms_before=before,
-                eigenstrain=deepcopy(event.eigenstrain), prestress=deepcopy(event.prestress))
+                load=deepcopy(event.load), ms_before=before,
+                prestress=deepcopy(event.prestress))
         elseif event.phase == :after
             pending[] === nothing && error("capture :after without :before")
             if event.result.converged
@@ -275,10 +283,16 @@ function collect_input_packet(settings, outdir, sources)
     config = (; origin="example/czm_cycling.jl one complete cycle", ntheta=80, current_A=5.0,
         SOC_init=0.65, dt_cycle=cycle_opt.dt_cycle, phase_duration_s=(1800.0,600.0,1800.0,600.0),
         requested_window_s=settings.window_seconds,
-        max_accepted_steps=settings.max_steps, strength_scale=0.09, stiffness_scale=0.1,
-        fracture_energy_scale=2.0, area_loss_enabled=true, temperature_policy="inherit",
+        max_accepted_steps=settings.max_steps,
+        PCC=(sigma_max_Pa=case.param_dim.PCC.σ_max, tau_max_Pa=case.param_dim.PCC.τ_max,
+            K_n_Pa_per_m=case.param_dim.PCC.K_n, K_t_Pa_per_m=case.param_dim.PCC.K_t,
+            G_c_J_per_m2=case.param_dim.PCC.G_c, G_c_t_J_per_m2=case.param_dim.PCC.G_c_t),
+        NCC=(sigma_max_Pa=case.param_dim.NCC.σ_max, tau_max_Pa=case.param_dim.NCC.τ_max,
+            K_n_Pa_per_m=case.param_dim.NCC.K_n, K_t_Pa_per_m=case.param_dim.NCC.K_t,
+            G_c_J_per_m2=case.param_dim.NCC.G_c, G_c_t_J_per_m2=case.param_dim.NCC.G_c_t),
+        area_loss_enabled=true, temperature_policy="inherit",
         czm_options=options_identity(options))
-    packet = (; schema="JuBat mechanical boundary packet v1", created_at=string(now()),
+    packet = (; schema="JuBat mechanical boundary packet v2", created_at=string(now()),
         sources, source_hash=serialized_hash(sources), config, config_hash=serialized_hash(config),
         mesh, mesh_hash=serialized_hash(static_mesh_identity(mesh)), param,
         param_hash=serialized_hash(param), options, inputs, baseline_after, baseline_results,
@@ -287,10 +301,10 @@ function collect_input_packet(settings, outdir, sources)
         stop_reason, collection_error=capture_error[])
     sha = save_binary(joinpath(outdir, "input_packet.bin"), packet)
     write_csv(joinpath(outdir, "input_steps.csv"),
-        ("step", "cycle", "phase", "time_s", "phase_time_s", "dt_seconds", "F_ext_hash", "dT_hash", "delta_soc_n_hash",
+        ("step", "cycle", "phase", "time_s", "phase_time_s", "dt_seconds", "sample_time_seconds", "F_ext_hash", "dT_hash", "delta_soc_n_hash",
             "delta_soc_p_hash", "before_state_hash", "committed_state_hash", "GP_count", "D_max_GP", "D_max_element"),
-        ((x.index, x.cycle, x.phase, x.time_s, x.phase_time_s, x.dt_seconds, serialized_hash(x.F_ext),
-            serialized_hash(x.dT_elem), serialized_hash(x.Δsoc_n_elem), serialized_hash(x.Δsoc_p_elem),
+        ((x.index, x.cycle, x.phase, x.time_s, x.phase_time_s, x.load.dt_seconds, x.load.sample_time_seconds, serialized_hash(x.load.F_ext),
+            serialized_hash(x.load.dT), serialized_hash(x.load.Δsoc_n), serialized_hash(x.load.Δsoc_p),
             serialized_hash(mechanical_state_identity(x.ms_before)),
             serialized_hash(mechanical_state_identity(packet.baseline_after[k])),
             length(packet.baseline_after[k].gp_damage_states),
@@ -304,7 +318,7 @@ function collect_input_packet(settings, outdir, sources)
 end
 
 function validate_packet(packet, sources)
-    packet.schema == "JuBat mechanical boundary packet v1" || error("unsupported packet schema")
+    packet.schema == "JuBat mechanical boundary packet v2" || error("unsupported packet schema")
     packet.source_hash == serialized_hash(sources) || error("packet source identity differs from current source")
     packet.mesh_hash == serialized_hash(static_mesh_identity(packet.mesh)) || error("packet mesh hash mismatch")
     packet.param_hash == serialized_hash(packet.param) || error("packet param hash mismatch")
@@ -316,9 +330,10 @@ function validate_packet(packet, sources)
         x.index == k || error("noncontiguous packet indices")
         k == 1 || isequal(mechanical_state_identity(x.ms_before),
             mechanical_state_identity(packet.baseline_after[k-1])) || error("baseline committed-state chain differs at step $k")
-        isfinite(x.dt_seconds) && x.dt_seconds > 0 || error("invalid packet dt at step $k")
-        all(isfinite, x.F_ext) && all(isfinite, x.dT_elem) &&
-            all(isfinite, x.Δsoc_n_elem) && all(isfinite, x.Δsoc_p_elem) || error("nonfinite packet input at step $k")
+        isfinite(x.load.dt_seconds) && x.load.dt_seconds > 0 || error("invalid packet dt at step $k")
+        isfinite(x.load.sample_time_seconds) || error("invalid packet sampling time at step $k")
+        all(isfinite, x.load.F_ext) && all(isfinite, x.load.dT) &&
+            all(isfinite, x.load.Δsoc_n) && all(isfinite, x.load.Δsoc_p) || error("nonfinite packet input at step $k")
         packet.baseline_after[k].gp_damage_states === nothing && error("accepted gp_basic state lacks actual GP history")
     end
     return nothing
@@ -385,7 +400,9 @@ function gp_fields(mesh, param, ms, options, theta; czm_workspace, only_damaged=
             jump = [N1*(ue[7]-ue[1]) + N2*(ue[5]-ue[3]),
                 N1*(ue[8]-ue[2]) + N2*(ue[6]-ue[4])]
             delta = (param.scale.L / param.scale.δ_czm) .* (g.R * jump)
-            tn,tt,_,_ = JuBat.bilinear_traction_state(delta[1],delta[2],state,ip,options.model;visc_beta=0.0)
+            traction,_,_ = JuBat.cohesive_response(JuBat.BilinearCohesiveLaw(ip,options.model),
+                (delta[1],delta[2]),state,JuBat.CohesiveStepData(0.0,false))
+            tn,tt = traction
             n1,n2 = elem.nodes_bottom
             x = (N1*mesh.node[n1,1]+N2*mesh.node[n2,1]) * param.scale.L
             y = (N1*mesh.node[n1,2]+N2*mesh.node[n2,2]) * param.scale.L
@@ -436,11 +453,10 @@ end
 
 function committed_equilibrium(mesh, param, ms, options, input, boundary; czm_workspace)
     _,fint,_,_ = JuBat.assemble_coupled_system(mesh, ms.u_prev,param; czm_workspace=czm_workspace,
-        damage_states=ms.damage_states,gp_damage_states=ms.gp_damage_states,
-        K_bulk_cached=JuBat.bulk_stiffness(mesh,param; czm_workspace=czm_workspace),geom_cache=JuBat.cohesive_geometry(mesh; czm_workspace=czm_workspace),
-        ws=JuBat.assembly_workspace(mesh; czm_workspace=czm_workspace),visc_beta=0.0,czm_model=options.model)
-    thermal = JuBat.assemble_thermal_chemical_load(mesh,param,input.dT_elem,input.Δsoc_n_elem,input.Δsoc_p_elem)
-    raw_residual = input.F_ext + thermal - fint
+        gp_damage_states=ms.gp_damage_states,
+        visc_beta=0.0,czm_model=options.model)
+    thermal = JuBat.assemble_thermal_chemical_load(mesh,param,input.load.dT,input.load.Δsoc_n,input.load.Δsoc_p)
+    raw_residual = input.load.F_ext + thermal - fint
     return raw_residual, JuBat.mechanical_boundary_diagnostics(ms.u_prev,raw_residual,boundary)
 end
 
@@ -641,10 +657,8 @@ function replay_branch(candidate,boundary,packet,theta,outdir)
         result = nothing
         local solve_error = nothing
         try
-            result = JuBat.solve_czm_step(mesh,ms,param,copy(input.F_ext),options; czm_workspace=czm_workspace,
-                dT_elem=copy(input.dT_elem),Δsoc_n_elem=copy(input.Δsoc_n_elem),Δsoc_p_elem=copy(input.Δsoc_p_elem),
-                eigenstrain=input.eigenstrain,prestress=input.prestress,dt_seconds=input.dt_seconds,
-                boundary=candidate.id=="legacy" ? nothing : boundary)
+            result = JuBat.solve_czm_step(mesh,ms,param,deepcopy(input.load),options; czm_workspace=czm_workspace,
+                prestress=input.prestress,boundary=candidate.id=="legacy" ? nothing : boundary)
         catch err
             solve_error = err
         end
@@ -659,7 +673,7 @@ function replay_branch(candidate,boundary,packet,theta,outdir)
                 ms = before
             end
             last_residual = result === nothing ? nothing : result.residual_norm
-            push!(step_rows,(k,input.phase,input.time_s,input.phase_time_s,input.dt_seconds,false,result===nothing ? nothing : result.iterations,
+            push!(step_rows,(k,input.phase,input.time_s,input.phase_time_s,input.load.dt_seconds,false,result===nothing ? nothing : result.iterations,
                 last_residual,nothing,nothing,nothing,nothing,unchanged,nothing,error_text))
             save_binary(joinpath(branch_dir,"failed_input.bin"),(;input,before_state=before,error=error_text,result))
             break
@@ -669,7 +683,7 @@ function replay_branch(candidate,boundary,packet,theta,outdir)
         last_diagnostics,last_raw = diagnostics,raw
         exact = candidate.id=="legacy" ?
             isequal(mechanical_state_identity(ms),mechanical_state_identity(packet.baseline_after[k])) : nothing
-        push!(step_rows,(k,input.phase,input.time_s,input.phase_time_s,input.dt_seconds,true,result.iterations,result.residual_norm,
+        push!(step_rows,(k,input.phase,input.time_s,input.phase_time_s,input.load.dt_seconds,true,result.iterations,result.residual_norm,
             diagnostics.free_residual,diagnostics.constraint_violation,diagnostics.gauge_coordinate,
             diagnostics.gauge_moment,nothing,exact,""))
         metrics = compact_GP_metrics(mesh,ms,theta; czm_workspace=czm_workspace)

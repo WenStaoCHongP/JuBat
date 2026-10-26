@@ -14,7 +14,9 @@ eig = (dT=fill(0.001,size(mesh.bulk_element,1)),Δsn=zeros(size(mesh.bulk_elemen
 K = JuBat.bulk_stiffness(mesh,p;kw...)
 f, tangent = JuBat.assemble_bulk_residual_tangent(mesh,u,p;geo_nl=true,eigenstrain=eig,kw...)
 state = JuBat.MechState(mesh)
-coupled = JuBat.assemble_coupled_system(mesh,u,p;damage_states=state.damage_states,geo_nl=true,eigenstrain=eig,kw...)
+state.gp_damage_states = JuBat.gp_history_for_step(state,mesh)
+coupled = JuBat.assemble_coupled_system(mesh,u,p;gp_damage_states=state.gp_damage_states,
+    geo_nl=true,eigenstrain=eig,kw...)
 mapping = [mesh.czm_submesh.thermal_elem_map[c.host_outer_elem] for c in mesh.cohesive_elements]
 numeric = (;K=Matrix(K),f,tangent=Matrix(tangent),coupled_K=Matrix(coupled[1]),coupled_f=coupled[2],
     separations=coupled[3],tractions=coupled[4],mapping,node=mesh.node,bulk_element=mesh.bulk_element)
@@ -32,7 +34,6 @@ end
         x.args[1] isa Expr && x.args[1].head == :call && x.args[1].args[1] == :compact_GP_metrics, tree.args)
     @test length(definitions) == 1
     Core.eval(Main,only(definitions))
-    state.gp_damage_states = JuBat.gp_history_for_step(state,mesh)
     metrics = compact_GP_metrics(mesh,state,[0.0,1.0];czm_workspace=workspace)
     @test metrics.d_max == 0.0
     @test metrics.mean_length_weighted == 0.0
@@ -51,7 +52,7 @@ end
     @test other.bulk_asm !== workspace.bulk_asm
     saved_a = deepcopy((workspace.bulk_asm.ke,workspace.bulk_asm.fe,workspace.bulk_asm.nzval))
     saved_mech = deepcopy(state)
-    JuBat.assemble_coupled_system(mesh,2u,p;damage_states=state.damage_states,geo_nl=true,
+    JuBat.assemble_coupled_system(mesh,2u,p;gp_damage_states=state.gp_damage_states,geo_nl=true,
         eigenstrain=eig,czm_workspace=other)
     @test (workspace.bulk_asm.ke,workspace.bulk_asm.fe,workspace.bulk_asm.nzval) == saved_a
     @test state.u_prev == saved_mech.u_prev
@@ -60,13 +61,19 @@ end
     @test other.bulk_asm.fe !== workspace.bulk_asm.fe
     @test other.bulk_asm.nzval !== workspace.bulk_asm.nzval
     # Reuse A after B overwrote its own buffers; all A results remain exact.
-    again = JuBat.assemble_coupled_system(mesh,u,p;damage_states=state.damage_states,geo_nl=true,eigenstrain=eig,kw...)
+    again = JuBat.assemble_coupled_system(mesh,u,p;gp_damage_states=state.gp_damage_states,
+        geo_nl=true,eigenstrain=eig,kw...)
     @test Matrix(again[1]) == numeric.coupled_K
     @test again[2] == numeric.coupled_f
+    @test_throws UndefKeywordError JuBat.assemble_czm_system(mesh,u,p;czm_workspace=workspace)
+    @test_throws UndefKeywordError JuBat.assemble_coupled_system(mesh,u,p;kw...)
     @test_throws ArgumentError JuBat.bulk_stiffness(deepcopy(mesh),p;kw...)
     opt = JuBat.CzmOptions()
-    @test_throws ArgumentError JuBat.solve_czm_step(deepcopy(mesh),state,p,zeros(ndof),opt;kw...)
-    @test_throws ArgumentError JuBat.solve_czm_step(mesh,state,deepcopy(p),zeros(ndof),opt;kw...)
+    # dt=0 at sample time 0 is an explicit static fixture, not a physical-time step.
+    @test_throws ArgumentError JuBat.solve_czm_step(deepcopy(mesh),state,p,JuBat.MechanicalLoad(mesh;dT=zeros(8),Δsoc_n=zeros(8),Δsoc_p=zeros(8),
+            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0),opt;kw...)
+    @test_throws ArgumentError JuBat.solve_czm_step(mesh,state,deepcopy(p),JuBat.MechanicalLoad(mesh;dT=zeros(8),Δsoc_n=zeros(8),Δsoc_p=zeros(8),
+            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0),opt;kw...)
 
     strain = zeros(size(mesh.bulk_element,1))
     stress_a = JuBat.recover_bulk_stress_geo(mesh,u,p,strain;kw...)
@@ -84,8 +91,16 @@ end
 
     path = joinpath(OUT_B,"snapshot.bin")
     opt.iter_method = "arc_length"
-    JuBat.save_czm_step_snapshot(path,mesh,deepcopy(state),p,zeros(ndof),opt; dT_elem=zeros(8),Δsoc_n_elem=zeros(8),Δsoc_p_elem=zeros(8))
+    load=JuBat.MechanicalLoad(mesh;dT=zeros(8),Δsoc_n=zeros(8),Δsoc_p=zeros(8),
+        F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0)
+    JuBat.save_czm_step_snapshot(path,mesh,deepcopy(state),p,load,opt)
     payload = deserialize(path)
+    @test payload.format_version==2
+    @test payload.load.dT==load.dT && payload.load.Δsoc_n==load.Δsoc_n && payload.load.Δsoc_p==load.Δsoc_p
+    @test payload.load.F_ext==load.F_ext && payload.load.dt_seconds==0.0 && payload.load.sample_time_seconds==0.0
+    legacy_path=joinpath(OUT_B,"unsupported_v1_snapshot.bin")
+    open(io->serialize(io,merge(payload,(format_version=1,))),legacy_path,"w")
+    @test_throws ArgumentError JuBat.replay_czm_step_snapshot(legacy_path)
     @test fieldnames(typeof(payload.czm_mesh)) == (:node,:bulk_element,:cohesive_elements,:czm_submesh)
     @test !hasproperty(payload,:czm_workspace)
     @test payload.mech.u_prev !== state.u_prev

@@ -24,15 +24,17 @@ function history(D, Dv=D; fractured=(D == Dv == 1.0))
     s.accumulated_damage = D
     s
 end
-trial(n,t,s,ip; model="mix", b=1.0) = JuBat.bilinear_traction_state(n,t,s,ip,model; visc_beta=b)
-tangent(n,t,s,ip; model="mix", b=1.0) = JuBat.bilinear_tangent(n,t,s,ip,model; visc_beta=b)
+response(n,t,s,ip; model="mix", b=1.0, history_loading=false) =
+    JuBat.cohesive_response(JuBat.BilinearCohesiveLaw(ip,model),(n,t),s,
+        JuBat.CohesiveStepData(b,history_loading))
+tangent(n,t,s,ip; model="mix", b=1.0) = response(n,t,s,ip;model,b)[2]
 function fd(n,t,s,ip; model="mix", b=1.0, h=1e-6)
     J = zeros(2,2)
     for j in 1:2
         p = j==1 ? (n+h,t) : (n,t+h)
         m = j==1 ? (n-h,t) : (n,t-h)
-        J[:,j] = (collect(trial(p...,s,ip; model,b)[1:2]) -
-                  collect(trial(m...,s,ip; model,b)[1:2])) / (2h)
+        J[:,j] = (collect(response(p...,s,ip; model,b)[1]) -
+                  collect(response(m...,s,ip; model,b)[1])) / (2h)
     end
     J
 end
@@ -42,48 +44,50 @@ end
     @testset "explicit loading side at the exact accepted damage boundary" begin
         equal=fixture(equal=true)
         n,t=0.6,0.0
-        s=last(trial(n,t,JuBat.DamageState(),equal))
+        s=last(response(n,t,JuBat.DamageState(),equal))
         before=statekey(s)
-        same=last(trial(n,t,s,equal))
-        loading=JuBat._bilinear_tangent(n,t,s,same,equal,"mix",1.0;history_loading=true)
+        same=last(response(n,t,s,equal))
+        loading=response(n,t,s,equal;history_loading=true)[2]
         frozen=tangent(n,t,s,equal)
         @test frozen==(1-s.D)*Matrix{Float64}(I,2,2)
         @test loading!=frozen
-        traction=collect(trial(n,t,s,equal)[1:2])
+        traction=collect(response(n,t,s,equal)[1])
         for (v,J) in (([0.2,0.1],loading),([-0.2,-0.1],frozen))
             h=1e-7
-            actual=(collect(trial(n+h*v[1],t+h*v[2],s,equal)[1:2])-traction)/h
+            actual=(collect(response(n+h*v[1],t+h*v[2],s,equal)[1])-traction)/h
             @test J*v≈actual rtol=1e-5 atol=1e-7
         end
-        unloaded=last(trial(0.55,t,s,equal))
-        @test JuBat._bilinear_tangent(0.55,t,s,unloaded,equal,"mix",1.0;
-            history_loading=true)==tangent(0.55,t,s,equal)
+        @test response(0.55,t,s,equal;history_loading=true)[2]==tangent(0.55,t,s,equal)
         @test statekey(s)==before==statekey(same)
+        repeated=response(n,t,s,equal;history_loading=true)
+        @test repeated[1]==response(n,t,s,equal;history_loading=true)[1]
+        @test repeated[2]==loading && statekey(repeated[3])==statekey(s)
+        @test statekey(s)==before
     end
     @testset "direction envelope replaces the geometric peak gate" begin
         fresh = JuBat.DamageState()
-        first = last(trial(0.3,0.0,fresh,ip))
-        second = last(trial(0.0,0.2,first,ip))
+        first = last(response(0.3,0.0,fresh,ip))
+        second = last(response(0.0,0.2,first,ip))
         @info "nonproportional counterexample" old_peak=first.δ_max_eff new_norm=0.2 actual=second.D target=0.625
         @test second.D ≈ 0.625
         @test second.δ_max_eff == 0.3
         for sign_t in (-1.0,1.0)
-            @test last(trial(0.0,sign_t*0.2,first,ip)).D ≈ 0.625
+            @test last(response(0.0,sign_t*0.2,first,ip)).D ≈ 0.625
             swapped = fixture(swapped=true)
-            s = last(trial(0.0,sign_t*0.3,fresh,swapped))
-            @test last(trial(0.2,0.0,s,swapped)).D ≈ 0.625
+            s = last(response(0.0,sign_t*0.3,fresh,swapped))
+            @test last(response(0.2,0.0,s,swapped)).D ≈ 0.625
         end
         eq = fixture(equal=true)
         for (n,t) in ((0.6,0.0),(0.0,0.6),(0.36,0.48),(0.36,-0.48))
-            @test last(trial(n,t,fresh,eq)).D ≈ 5/9
+            @test last(response(n,t,fresh,eq)).D ≈ 5/9
         end
-        s = last(trial(0.7,0.0,fresh,ip))
+        s = last(response(0.7,0.0,fresh,ip))
         for (n,t) in ((0.4,0.0),(-0.2,0.0),(0.6,0.0),(0.0,0.2))
-            @test last(trial(n,t,s,ip)).D >= s.D
+            @test last(response(n,t,s,ip)).D >= s.D
         end
-        @test last(trial(0.8,0.0,s,ip)).D > s.D
-        closed=last(trial(-0.2,0.0,s,ip))
-        reopened=last(trial(0.6,0.0,closed,ip))
+        @test last(response(0.8,0.0,s,ip)).D > s.D
+        closed=last(response(-0.2,0.0,s,ip))
+        reopened=last(response(0.6,0.0,closed,ip))
         @test reopened.D == closed.D == s.D
         @test reopened.δ_max_n == s.δ_max_n
     end
@@ -93,33 +97,33 @@ end
             for e in (0.0,a/2,a,(a+c)/2,c,1.2c)
                 n,t = mode==1 ? (e,0.0) : (0.0,e)
                 d = e<=a ? 0.0 : e>=c ? 1.0 : c*(e-a)/(e*(c-a))
-                r = trial(n,t,fresh,ip)
-                @test r[3] ≈ d
-                @test collect(r[1:2]) ≈ (1-d)*[n,t]
+                r = response(n,t,fresh,ip)
+                @test r[3].D ≈ d
+                @test collect(r[1]) ≈ (1-d)*[n,t]
             end
         end
-        @test last(trial(0.0,2.0,fresh,ip; model="model1")).D == 0.0
-        full = last(trial(1.1,2.0,fresh,ip; model="model1"))
+        @test last(response(0.0,2.0,fresh,ip; model="model1")).D == 0.0
+        full = last(response(1.1,2.0,fresh,ip; model="model1"))
         @test full.fractured
-        @test trial(-0.2,0.3,full,ip; model="model1")[1:2] == (-0.2,0.3)
+        @test response(-0.2,0.3,full,ip; model="model1")[1] == (-0.2,0.3)
         @test tangent(-0.2,0.3,full,ip; model="model1") == Matrix{Float64}(I,2,2)
-        @test trial(0.2,0.3,full,ip; model="model1")[1:2] == (0.0,0.3)
+        @test response(0.2,0.3,full,ip; model="model1")[1] == (0.0,0.3)
         @test tangent(0.2,0.3,full,ip; model="model1") == [0.0 0.0;0.0 1.0]
-        @test trial(-0.2,0.3,full,ip)[1:2] == (-0.2,0.0)
+        @test response(-0.2,0.3,full,ip)[1] == (-0.2,0.0)
         @test tangent(-0.2,0.3,full,ip) == [1.0 0.0;0.0 0.0]
     end
     @testset "same accepted history, viscous time and canonical saturation" begin
         s = history(0.7,0.2)
         before = statekey(s)
         for b in (0.0,0.25,1.0)
-            r = trial(0.65,0.1,s,ip;b)
-            @test r[4].D_visc ≈ s.D_visc+b*(r[3]-s.D_visc)
-            @test statekey(last(trial(0.65,0.1,s,ip;b))) == statekey(r[4])
+            r = response(0.65,0.1,s,ip;b)
+            @test r[3].D_visc ≈ s.D_visc+b*(r[3].D-s.D_visc)
+            @test statekey(last(response(0.65,0.1,s,ip;b))) == statekey(r[3])
             @test statekey(s) == before
         end
         lag = history(1.0,0.5; fractured=false)
         for _ in 1:4
-            next = last(trial(0.1,0.0,lag,ip;b=0.2))
+            next = last(response(0.1,0.0,lag,ip;b=0.2))
             @test next.D == 1.0
             @test next.D_visc > lag.D_visc
             lag = next
@@ -128,30 +132,30 @@ end
         s = history(1.0,0.0;fractured=false)
         threshold = 1.0-1e-10
         for raw in (prevfloat(threshold),threshold,nextfloat(threshold))
-            r = trial(0.2,0.1,s,ip;b=raw)
+            r = response(0.2,0.1,s,ip;b=raw)
             saturated = raw>=threshold
-            @test r[4].fractured == saturated
-            @test r[4].D_visc == (saturated ? 1.0 : raw)
-            @test r[1] == (1-r[4].D_visc)*0.2
-            @test tangent(0.2,0.1,s,ip;b=raw) == (1-r[4].D_visc)*Matrix{Float64}(I,2,2)
-            @test statekey(last(trial(0.2,0.1,r[4],ip;b=0.0))) == statekey(r[4])
+            @test r[3].fractured == saturated
+            @test r[3].D_visc == (saturated ? 1.0 : raw)
+            @test r[1][1] == (1-r[3].D_visc)*0.2
+            @test tangent(0.2,0.1,s,ip;b=raw) == (1-r[3].D_visc)*Matrix{Float64}(I,2,2)
+            @test statekey(last(response(0.2,0.1,r[3],ip;b=0.0))) == statekey(r[3])
         end
         # D<1 remains on the true softening law even inside the numeric saturation band.
         e=1.0-1e-11
-        r=trial(e,0.0,JuBat.DamageState(),ip)
-        @test r[3] < 1.0
-        @test !r[4].fractured
+        r=response(e,0.0,JuBat.DamageState(),ip)
+        @test r[3].D < 1.0
+        @test !r[3].fractured
         @test tangent(e,0.0,JuBat.DamageState(),ip)[1,1] ≈ -ip.δ_0/(ip.δ_c-ip.δ_0)
-        @test tangent(e,0.0,JuBat.DamageState(),ip)[2,2] == 1-r[4].D_visc
-        frozen=last(trial(e,0.0,r[4],ip;b=0.0))
-        @test statekey(frozen)==statekey(r[4])
+        @test tangent(e,0.0,JuBat.DamageState(),ip)[2,2] == 1-r[3].D_visc
+        frozen=last(response(e,0.0,r[3],ip;b=0.0))
+        @test statekey(frozen)==statekey(r[3])
         full=history(1.0)
         @test tangent(0.4,0.2,full,ip) == zeros(2,2)
         # No silent migration or reconstruction of illegal preexisting histories.
         for bad in (history(0.8,0.8;fractured=true),history(1.0,0.5;fractured=true),
                     history(1.0,threshold;fractured=false),history(1.0,1.0;fractured=false),
                     history(0.5,0.6;fractured=false))
-            @test_throws ArgumentError trial(0.2,0.1,bad,ip)
+            @test_throws ArgumentError response(0.2,0.1,bad,ip)
             @test_throws ArgumentError tangent(0.2,0.1,bad,ip)
         end
     end
@@ -166,7 +170,7 @@ end
             J=tangent(n,t,s,mat;model,b)
             @test J ≈ fd(n,t,s,mat;model,b) rtol=2e-5 atol=2e-7
         end
-        first=last(trial(0.3,0.0,JuBat.DamageState(),ip))
+        first=last(response(0.3,0.0,JuBat.DamageState(),ip))
         @test tangent(0.02,0.2,first,ip) ≈ fd(0.02,0.2,first,ip) rtol=2e-5
         @test !issymmetric(tangent(0.2,0.2,JuBat.DamageState(),ip))
         # Side samples approach each fold without crossing it.
@@ -189,9 +193,9 @@ end
             # Exact trapezoidal integration of the two linear traction segments.
             s=JuBat.DamageState(); W=0.0; old=[0.0,0.0]; Told=[0.0,0.0]
             for e in vcat(collect(range(0,a,length=251))[2:end], collect(range(a,c,length=751))[2:end])
-                x=e*[nn,nt]; r=trial(x...,s,mat)
-                T=collect(r[1:2]); W+=dot((T+Told)/2,x-old)
-                s=r[4];old=x;Told=T
+                x=e*[nn,nt]; r=response(x...,s,mat)
+                T=collect(r[1]); W+=dot((T+Told)/2,x-old)
+                s=r[3];old=x;Told=T
             end
             @test W ≈ 0.5*k*a*c rtol=1e-10
             if angle==0.0
@@ -208,7 +212,7 @@ end
         s=JuBat.DamageState(); dissipated=0.0
         for x in ((0.3,0.0),(0.0,0.2),(-0.1,-0.25),(0.2,-0.3),
                   (0.1,0.0),(0.8,0.1),(0.0,0.6))
-            next=last(trial(x...,s,ip))
+            next=last(response(x...,s,ip))
             increment=0.5*(ip.K_n*max(x[1],0)^2+ip.K_t*x[2]^2)*(next.D-s.D)
             @test increment>=0.0
             dissipated+=increment;s=next

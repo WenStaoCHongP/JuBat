@@ -1,0 +1,9 @@
+{
+  "approval_date": "2026-10-25",
+  "human_request": "重冻基线，然后将过时基线移至 D:\\Graduate student\\",
+  "approved_scope": "Current 60s text baseline only; preserve halfcycle75; archive seven superseded directories",
+  "physical_reruns": 0,
+  "saved_run_reused": true,
+  "source_head": "e204f97aecc4a4b340bf9efef3ad808f08011aa2",
+  "source_worktree_dirty": true
+}

@@ -28,10 +28,8 @@ function opening_t03a(p,m,e)
     return u
 end
 function force_t03a(p,m,bc,u,gp)
-    weights=JuBat.NCweight(m.czm_submesh.mesh_bonded.gs.order)[1]
     _,f,_,_=JuBat.assemble_coupled_system(m,u,p;
         czm_workspace=JuBat.CZMWorkspace(m,p),
-        damage_states=JuBat.aggregate_gp_damage_states(gp,weights),
         gp_damage_states=gp,visc_beta=1.0,czm_model="mix")
     force=copy(f); dofs,_=JuBat.mechanical_boundary_dofs(bc)
     force[dofs].=0.0
@@ -41,11 +39,14 @@ function solve_t03a(method,p,m,bc,ms,force,w;max_iter=50,tol=1e-8)
     z=zeros(size(m.bulk_element,1))
     if method==:basic
         options=JuBat.CzmOptions(iter_method="basic",model="mix",tol=tol,max_iter=max_iter)
-        return JuBat.solve_czm_step(m,ms,p,force,options;czm_workspace=w,boundary=bc,
-            dT_elem=z,Δsoc_n_elem=z,Δsoc_p_elem=z)
+        # dt=0 at sample time 0 is an explicit static fixture, not a physical-time step.
+        return JuBat.solve_czm_step(m,ms,p,JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
+            F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0),options;czm_workspace=w,boundary=bc)
     end
-    return JuBat.solve_czm_arc_target_step(m,force,p,ms;czm_workspace=w,boundary=bc,
-        dT_elem=z,Δsoc_n_elem=z,Δsoc_p_elem=z,czm_model="mix",max_iter=max_iter,tol=tol)
+    load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,F_ext=force,
+        dt_seconds=0.0,sample_time_seconds=0.0)
+    return JuBat.solve_czm_arc_target_step(m,load,p,ms;czm_workspace=w,boundary=bc,
+        czm_model="mix",max_iter=max_iter,tol=tol)
 end
 function accepted_damage_t03a(p,m,bc,e)
     ms=JuBat.MechState(m)
@@ -62,13 +63,9 @@ function accepted_damage_t03a(p,m,bc,e)
 end
 function cached_tangent_t03a(p,m,bc,ms,w)
     gp=JuBat.gp_history_for_step(ms,m)
-    weights=JuBat.NCweight(m.czm_submesh.mesh_bonded.gs.order)[1]
     ws=JuBat.assembly_workspace(m;czm_workspace=w)
     K,_,_,_=JuBat.assemble_coupled_system(m,ms.u_prev,p;czm_workspace=w,
-        damage_states=JuBat.aggregate_gp_damage_states(gp,weights),
         gp_damage_states=gp,gp_trial_states=similar(gp),
-        K_bulk_cached=JuBat.bulk_stiffness(m,p;czm_workspace=w),
-        geom_cache=JuBat.cohesive_geometry(m;czm_workspace=w),ws=ws,
         visc_beta=1.0,czm_model="mix")
     dofs,vals=JuBat.mechanical_boundary_dofs(bc)
     Kbc,_=JuBat.apply_bc_czm(K,zeros(length(ms.u_prev));bc_dofs=dofs,bc_vals=vals)
@@ -76,9 +73,8 @@ function cached_tangent_t03a(p,m,bc,ms,w)
     return ws
 end
 function residual_t03a(p,m,bc,ms,force)
-    weights=JuBat.NCweight(m.czm_submesh.mesh_bonded.gs.order)[1]
     _,f,_,_=JuBat.assemble_coupled_system(m,ms.u_prev,p;
-        czm_workspace=JuBat.CZMWorkspace(m,p),damage_states=ms.damage_states,
+        czm_workspace=JuBat.CZMWorkspace(m,p),
         gp_damage_states=ms.gp_damage_states,visc_beta=0.0,czm_model="mix")
     R=force-f; dofs,vals=JuBat.mechanical_boundary_dofs(bc)
     JuBat.set_czm_residual!(R,ms.u_prev,dofs,vals)
