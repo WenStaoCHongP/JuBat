@@ -28,11 +28,12 @@ function independent_residual(cm, param, bc, ms, force; geo=false, eigenstrain=n
     workspace = JuBat.CZMWorkspace(cm, param)
     frozen = deepcopy(ms)
     _, internal, _, _ = JuBat.assemble_coupled_system(cm, ms.u_prev, param;
-        czm_workspace=workspace,
-        gp_damage_states=frozen.gp_damage_states, visc_beta=0.0,
-        geo_nl=geo, eigenstrain=eigenstrain, plasticity=plasticity,
-        committed_plastic_states=frozen.plastic_states,
-        trial_plastic_states=plasticity ? JuBat.clone_plastic_states(frozen.plastic_states) : nothing)
+        czm=(;workspace,gp_damage_states=frozen.gp_damage_states,visc_beta=0.0,
+            gp_trial_states=nothing,gp_capture=nothing,gp_history_loading=nothing,
+            options=(;model="model1",geo_nonlinear=geo,j2_plasticity=plasticity),
+            eigenstrain,committed_plastic_states=frozen.plastic_states,
+            trial_plastic_states=plasticity ? JuBat.clone_plastic_states(frozen.plastic_states) : nothing,
+            prestress=nothing))
     residual = force - internal
     dofs, vals = JuBat.mechanical_boundary_dofs(bc)
     JuBat.set_czm_residual!(residual, ms.u_prev, dofs, vals)
@@ -48,9 +49,10 @@ function run_load_case(param, cm, bc, free_dof; force_scale, tol, max_iter,
     before = state_bytes(ms)
     zero_eigenstrain = zeros(size(cm.bulk_element, 1))
     # dt=0 at sample time 0 is an explicit static fixture, not a physical-time step.
-    result = JuBat.solve_czm_step(cm, ms, param, JuBat.MechanicalLoad(cm;dT=zero_eigenstrain,Δsoc_n=zero_eigenstrain,Δsoc_p=zero_eigenstrain,
-            F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0), options;
-        czm_workspace=JuBat.CZMWorkspace(cm, param), boundary=bc)
+    result = JuBat.solve_czm_step(cm, param, ms;
+        czm=(;load=JuBat.MechanicalLoad(cm;dT=zero_eigenstrain,Δsoc_n=zero_eigenstrain,Δsoc_p=zero_eigenstrain,
+            F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0),options=options,workspace=JuBat.CZMWorkspace(cm, param),
+            prestress=nothing,boundary=bc))
     return (; result, ms, before, force)
 end
 
@@ -63,9 +65,10 @@ function run_geo_case(param, cm, bc; amplitude, tol, max_iter,
         load_steps=1, max_iter=max_iter, tol=tol)
     before = state_bytes(ms)
     try
-        result = JuBat.solve_czm_step(cm, ms, param, JuBat.MechanicalLoad(cm;dT=eigenstrain.dT,Δsoc_n=eigenstrain.Δsn,Δsoc_p=eigenstrain.Δsp,
-            F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0), options;
-            czm_workspace=JuBat.CZMWorkspace(cm, param), boundary=bc)
+        result = JuBat.solve_czm_step(cm, param, ms;
+            czm=(;load=JuBat.MechanicalLoad(cm;dT=eigenstrain.dT,Δsoc_n=eigenstrain.Δsn,Δsoc_p=eigenstrain.Δsp,
+            F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0),options=options,workspace=JuBat.CZMWorkspace(cm, param),
+                prestress=nothing,boundary=bc))
         return (;result, ms, before, force, eigenstrain, error=nothing)
     catch error
         return (;result=nothing, ms, before, force, eigenstrain, error)

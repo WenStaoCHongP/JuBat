@@ -66,10 +66,9 @@ function run_private_probe()
         end
     end
     result=try
-        JuBat.solve_czm_arc_target_step(mesh,deepcopy(load),param,state;
-            czm_workspace=JuBat.CZMWorkspace(mesh,param),max_iter=opt.max_iter,tol=opt.tol,
-            visc_beta=1.0,czm_model=opt.model,fix_inner=opt.fix_inner,
-            wall_time_limit_seconds=opt.wall_time_limit_seconds)
+        czm,initial=JuBat.prepare_czm_arc_target_variables(mesh,param,state,deepcopy(load),opt;
+            czm_workspace=JuBat.CZMWorkspace(mesh,param),visc_beta=1.0,boundary=nothing)
+        JuBat.solve_czm_arc_target_step(mesh,param,state,initial;czm)
     finally
         JuBat.mechanical_step_observer[]=previous_observer
         open(joinpath(out,"target_events.csv"),"w") do io
@@ -79,7 +78,10 @@ function run_private_probe()
     end
     workspace=JuBat.CZMWorkspace(mesh,param)
     _,fint,_,_=JuBat.assemble_coupled_system(mesh,state.u_prev,param;
-        czm_workspace=workspace,gp_damage_states=state.gp_damage_states,visc_beta=0.0,czm_model=opt.model)
+        czm=(;workspace=workspace,gp_damage_states=state.gp_damage_states,
+            gp_trial_states=nothing,gp_capture=nothing,gp_history_loading=nothing,visc_beta=0.0,
+            options=(;model=opt.model,geo_nonlinear=false,j2_plasticity=false),
+            eigenstrain=nothing,committed_plastic_states=nothing,trial_plastic_states=nothing,prestress=nothing))
     target=load.F_ext+JuBat.assemble_thermal_chemical_load(mesh,param,load.dT,load.Δsoc_n,load.Δsoc_p)
     bc,vals=JuBat.extract_bc_dofs(mesh,param;fix_inner=opt.fix_inner)
     residual=target-fint;JuBat.set_czm_residual!(residual,state.u_prev,bc,vals)

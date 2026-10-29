@@ -109,7 +109,7 @@ function Mechanicaloutput(case::Case, variables::Dict{String, Union{Array{Float6
     return variables
 end
 
-function Calstressdisp(electrode::Electrode, mesh::Mesh, cs::Array{Float64}, T::Union{Float64, Array{Float64}})
+function Calstressdisp(electrode::Electrode, mesh::Mesh, cs, T)
     """
         fuction of diffusion-induced stress and its effect on diffusivity (in a particle)
             Input: electrode::Electrode -- electrode type NE/PE
@@ -344,28 +344,27 @@ function project_bulk_stress(czm_mesh, plastic_states)
 end
 
 """
-    compute_macro_stress(case, mech, variables, T_nodes)
+    compute_macro_stress(mesh, param, mech; plasticity)
 
 以当前已收敛 `mech.u_prev` 和同一时间层载荷恢复四个层分辨应力分量。
 返回归一化到 `scale.σ_czm` 的 NamedTuple；调用方负责决定历史记录时刻。
 """
-function compute_macro_stress(case, mech::MechState, variables, T_nodes)
+function compute_macro_stress(mesh, param, mech::MechState; plasticity)
     load=require_mechanical_load_history(mech)
     load===nothing && error("compute_macro_stress: no successful mechanical solution")
-    if case.opt.czm.j2_plasticity
+    if plasticity
         mech.plastic_states === nothing && error(
             "compute_macro_stress: J2 state is unavailable before the first converged mechanical solve")
-        return project_bulk_stress(case.mesh["czm"], mech.plastic_states)
+        return project_bulk_stress(mesh, mech.plastic_states)
     end
-    czm_mesh = case.mesh["czm"]
-    mt=czm_mesh.czm_submesh.material_type
+    mt=mesh.czm_submesh.material_type
     ne=length(mt)
     all(a->length(a)==ne,(load.dT,load.Δsn,load.Δsp)) || throw(DimensionMismatch("mechanical eigenstrain history shape"))
     all(a->all(isfinite,a),(load.dT,load.Δsn,load.Δsp)) || throw(ArgumentError("non-finite mechanical eigenstrain history"))
-    ε0=[eigenstrain_of(case.param,mt[e],load.dT[e],load.Δsn[e],load.Δsp[e]) for e in eachindex(mt)]
+    ε0=[eigenstrain_of(param,mt[e],load.dT[e],load.Δsn[e],load.Δsp[e]) for e in eachindex(mt)]
     sigma_xx, sigma_yy, sigma_xy, sigma_vm = recover_bulk_stress(
-        czm_mesh.node, czm_mesh.bulk_element, czm_mesh.czm_submesh.material_type,
-        mech.u_prev, ε0, case.param)
+        mesh.node, mesh.bulk_element, mesh.czm_submesh.material_type,
+        mech.u_prev, ε0, param)
     return (xx=sigma_xx, yy=sigma_yy, xy=sigma_xy, vonMises=sigma_vm)
 end
 
@@ -382,17 +381,18 @@ function write_macro_stress!(variables_hist, v, stress)
 end
 
 """
-    export_macro_stress(case, variables, variables_hist, v, T_nodes)
+    export_macro_stress(case, mech, variables_hist, v)
 
 恢复当前已收敛层分辨应力并写入第 `v` 个历史列。Solve 主循环另行保存最近一次
 实际 CZM 更新的恢复结果，使非更新步保持该有效状态而不是保留预分配零。
 J2 路径读取 committed 高斯点状态；无 J2 状态的其他非线性路径不分配历史键，
 此处按既有门控原样返回。
 """
-function export_macro_stress(case, mech::MechState, variables, variables_hist, v, T_nodes)
+function export_macro_stress(case, mech::MechState, variables_hist, v)
     (case.opt.czm.enabled && haskey(case.mesh, "czm")) || return variables_hist
     haskey(variables_hist, "diffusion stress xx") || return variables_hist
-    stress = compute_macro_stress(case, mech, variables, T_nodes)
+    stress = compute_macro_stress(case.mesh["czm"], case.param, mech;
+        plasticity=case.opt.czm.j2_plasticity)
     write_macro_stress!(variables_hist, v, stress)
     return variables_hist
 end
@@ -453,19 +453,10 @@ function identify_bc_nodes_bonded(submesh::CzmSubmesh, mesh_bonded::Mesh, param;
     return bc_nodes, inner_count, outer_count
 end
 
-# assemble_bonded_elastic(case, variables) -> (K_mech, F_mech)
+# assemble_bonded_elastic(submesh, param, eigenstrain) -> (K_mech, F_mech)
 # thermal_diffusion_stress_2D 的罚前装配（任务59 P2-R1 返工拆分：暴露罚前 K0/F0
 # 供自由 DOF 平衡残差独立验收；不改变装配本身、材料、罚或求解）。
-function assemble_bonded_elastic(case::Case, variables::Dict{String, Union{Array{Float64},Float64}})
-    T_nodes = variables["T_nodes"]
-    T_nodes = isa(T_nodes, AbstractVector) ? T_nodes : T_nodes[:, end]
-    ε0 = macro_eigenstrain(case, variables, T_nodes)
-    return _assemble_bonded_elastic(case, ε0)
-end
-
-function _assemble_bonded_elastic(case::Case, ε0::Vector{Float64})
-    param = case.param
-    submesh = case.mesh["czm"].czm_submesh
+function assemble_bonded_elastic(submesh::CzmSubmesh, param, eigenstrain)
     mesh = submesh.mesh_bonded
 
     ne = size(mesh.element, 1)
@@ -526,11 +517,39 @@ function _assemble_bonded_elastic(case::Case, ε0::Vector{Float64})
     @inbounds for g in 1:ngs
         e = ele_of_gp[g]
         E_e, ν_e = moduli_of(param, submesh.material_type[e])
-        factor = E_e / (1.0 - ν_e^2) * ε0[e] * (1.0 + ν_e) * wJ[g]
+        factor = E_e / (1.0 - ν_e^2) * eigenstrain[e] * (1.0 + ν_e) * wJ[g]
         coeff[g] = factor
     end
     F_mech = Assemble1D(Vi_u, dNdx, coeff, ndof) + Assemble1D(Vi_v, dNdy, coeff, ndof)
     return K_mech, F_mech
+end
+
+function solve_bonded_stress(submesh::CzmSubmesh, param, eigenstrain, boundary)
+    mesh = submesh.mesh_bonded
+    K_mech, F_mech = assemble_bonded_elastic(submesh, param, eigenstrain)
+
+    if boundary.mode === :legacy_penalty
+        penalty = 1e6 * maximum(abs, diag(K_mech))
+        for (i, bc_type) in boundary.nodes
+            bc_type === :fixed_xy || continue
+            K_mech[2 * i - 1, 2 * i - 1] += penalty
+            K_mech[2 * i, 2 * i] += penalty
+            F_mech[2 * i - 1] = 0.0
+            F_mech[2 * i] = 0.0
+        end
+        U = K_mech \ F_mech
+    else
+        dofs,vals = mechanical_boundary_dofs(boundary.conditions)
+        K_bc,F_bc = apply_bc_czm(K_mech,F_mech;bc_dofs=dofs,bc_vals=vals)
+        U = czm_linear_solve(K_bc,F_bc,dofs)
+        diagnostic = mechanical_boundary_diagnostics(U,F_mech-K_mech*U,boundary.conditions)
+        diagnostic.free_residual <= 1e-7*max(1.0,norm(F_mech)) || error(
+            "bonded directional solve has nonzero free equilibrium residual")
+    end
+
+    sigma_xx, sigma_yy, sigma_xy, sigma_vm = recover_bulk_stress(
+        mesh.node, mesh.element, submesh.material_type, U, eigenstrain, param)
+    return (u=U, xx=sigma_xx, yy=sigma_yy, xy=sigma_xy, vonMises=sigma_vm)
 end
 
 function thermal_diffusion_stress_2D(case::Case, variables::Dict{String, Union{Array{Float64},Float64}})
@@ -543,45 +562,28 @@ function thermal_diffusion_stress_2D(case::Case, variables::Dict{String, Union{A
     T_nodes = variables["T_nodes"]
     T_nodes = isa(T_nodes, AbstractVector) ? T_nodes : T_nodes[:, end]
     ε0 = macro_eigenstrain(case, variables, T_nodes)
-    K_mech, F_mech = _assemble_bonded_elastic(case, ε0)
 
-    # 边界（任务59 P2-R1）：bonded 域机械圈属性——外圈 +（fix_inner 时）内圈，
-    # 补双重属性端点 a_B（外圈）/b_B（内圈），相对罚
-    if case.opt.czm.outer_bc === :fixed_xy &&
-       case.opt.czm.fix_start === nothing && case.opt.czm.fix_end === nothing &&
-       case.opt.czm.endpoint_variant === :keep
+    # bonded 域保留原圈属性和 a_B/b_B 端点补全，以及原两种边界求解方式。
+    boundary = if case.opt.czm.outer_bc === :fixed_xy &&
+                  case.opt.czm.fix_start === nothing && case.opt.czm.fix_end === nothing &&
+                  case.opt.czm.endpoint_variant === :keep
         bc_nodes_b, _, _ = identify_bc_nodes_bonded(submesh, mesh, param;
             opt=case.opt, fix_inner=case.opt.czm.fix_inner)
-        penalty = 1e6 * maximum(abs, diag(K_mech))
-        for (i, bc_type) in bc_nodes_b
-            bc_type === :fixed_xy || continue
-            K_mech[2 * i - 1, 2 * i - 1] += penalty
-            K_mech[2 * i, 2 * i] += penalty
-            F_mech[2 * i - 1] = 0.0
-            F_mech[2 * i] = 0.0
-        end
-        U = K_mech \ F_mech
+        (mode=:legacy_penalty, nodes=bc_nodes_b)
     else
-        boundary = resolve_mechanical_bc(submesh,mesh,param,case.opt.czm;opt=case.opt)
-        dofs,vals = mechanical_boundary_dofs(boundary)
-        K_bc,F_bc = apply_bc_czm(K_mech,F_mech;bc_dofs=dofs,bc_vals=vals)
-        U = czm_linear_solve(K_bc,F_bc,dofs)
-        diagnostic = mechanical_boundary_diagnostics(U,F_mech-K_mech*U,boundary)
-        diagnostic.free_residual <= 1e-7*max(1.0,norm(F_mech)) || error(
-            "bonded directional solve has nonzero free equilibrium residual")
+        conditions = resolve_mechanical_bc(submesh,mesh,param,case.opt.czm;opt=case.opt)
+        (mode=:directional, conditions=conditions)
     end
-
-    sigma_xx, sigma_yy, sigma_xy, sigma_vm = recover_bulk_stress(
-        mesh.node, mesh.element, submesh.material_type, U, ε0, param)
+    stress = solve_bonded_stress(submesh, param, ε0, boundary)
 
     L_ref = param.scale.L
     σ_czm = param.scale.σ_czm
     new_variables = copy(variables)
-    new_variables["diffusion stress xx [Pa]"] = sigma_xx .* σ_czm
-    new_variables["diffusion stress yy [Pa]"] = sigma_yy .* σ_czm
-    new_variables["diffusion stress xy [Pa]"] = sigma_xy .* σ_czm
-    new_variables["diffusion stress vonMises [Pa]"] = sigma_vm .* σ_czm
-    new_variables["displacement x [m]"] = U[1:2:end] .* L_ref
-    new_variables["displacement y [m]"] = U[2:2:end] .* L_ref
+    new_variables["diffusion stress xx [Pa]"] = stress.xx .* σ_czm
+    new_variables["diffusion stress yy [Pa]"] = stress.yy .* σ_czm
+    new_variables["diffusion stress xy [Pa]"] = stress.xy .* σ_czm
+    new_variables["diffusion stress vonMises [Pa]"] = stress.vonMises .* σ_czm
+    new_variables["displacement x [m]"] = stress.u[1:2:end] .* L_ref
+    new_variables["displacement y [m]"] = stress.u[2:2:end] .* L_ref
     return new_variables
 end

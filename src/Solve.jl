@@ -208,7 +208,8 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     elseif !a.mech.mechanics_initialized
         nothing
     else
-        compute_macro_stress(case, a.mech, step_variables, T_nodes_carry)
+        compute_macro_stress(case.mesh["czm"], case.param, a.mech;
+            plasticity=case.opt.czm.j2_plasticity)
     end
 
     vc = 1:size(M_old,1)
@@ -386,7 +387,8 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
                     end
                     if macro_stress_active
                         candidate_stress = compute_macro_stress(
-                            case, candidate_mech, step_variables, T_nodes_czm_current)
+                            case.mesh["czm"], case.param, candidate_mech;
+                            plasticity=case.opt.czm.j2_plasticity)
                     end
                 end
             end

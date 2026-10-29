@@ -31,7 +31,10 @@ function run_checks()
     auditws=JuBat.CZMWorkspace(mesh,param)
     initialgp=JuBat.gp_history_for_step(snapshot.mech,mesh)
     _,fref,_,_=JuBat.assemble_coupled_system(mesh,snapshot.mech.u_prev,param;
-        czm_workspace=auditws,gp_damage_states=initialgp,visc_beta=0.0,czm_model=opt.model)
+        czm=(;workspace=auditws,gp_damage_states=initialgp,
+            gp_trial_states=nothing,gp_capture=nothing,gp_history_loading=nothing,visc_beta=0.0,
+            options=(;model=opt.model,geo_nonlinear=false,j2_plasticity=false),
+            eigenstrain=nothing,committed_plastic_states=nothing,trial_plastic_states=nothing,prestress=nothing))
     fref=copy(fref)
     ftarget=load.F_ext+JuBat.assemble_thermal_chemical_load(mesh,param,load.dT,load.Δsoc_n,load.Δsoc_p)
     fdelta=ftarget-fref
@@ -52,17 +55,19 @@ function run_checks()
         end
     end
     result=try
-        JuBat.solve_czm_arc_target_step(mesh,deepcopy(load),param,targetstate;
-            czm_workspace=JuBat.CZMWorkspace(mesh,param),max_iter=opt.max_iter,tol=opt.tol,
-            visc_beta=1.0,czm_model=opt.model,fix_inner=opt.fix_inner,
-            wall_time_limit_seconds=opt.wall_time_limit_seconds)
+        czm,initial=JuBat.prepare_czm_arc_target_variables(mesh,param,targetstate,deepcopy(load),opt;
+            czm_workspace=JuBat.CZMWorkspace(mesh,param),visc_beta=1.0,boundary=nothing)
+        JuBat.solve_czm_arc_target_step(mesh,param,targetstate,initial;czm)
     finally
         JuBat.mechanical_step_observer[]=oldobserver
     end
     write_check_csv(joinpath(out,"target_probe","events.csv"),targetevents)
     if result.converged
         _,fint,_,_=JuBat.assemble_coupled_system(mesh,targetstate.u_prev,param;
-            czm_workspace=auditws,gp_damage_states=targetstate.gp_damage_states,visc_beta=0.0,czm_model=opt.model)
+            czm=(;workspace=auditws,gp_damage_states=targetstate.gp_damage_states,
+                gp_trial_states=nothing,gp_capture=nothing,gp_history_loading=nothing,visc_beta=0.0,
+                options=(;model=opt.model,geo_nonlinear=false,j2_plasticity=false),
+                eigenstrain=nothing,committed_plastic_states=nothing,trial_plastic_states=nothing,prestress=nothing))
         R=ftarget-fint;JuBat.set_czm_residual!(R,targetstate.u_prev,bc,vals)
         independent_residual=norm(R)
         serialize(joinpath(out,"target_probe","accepted_mechanical_state.bin"),targetstate)
@@ -89,8 +94,9 @@ function run_checks()
     seedgaps=JuBat.cohesive_gp_separations(mesh,seed,param;czm_workspace=auditws)
     loading=branch.boundary .& (branch.q_n.*seedgaps.separation_n + branch.q_t.*seedgaps.separation_t .> 0)
     applied=fref+p4.lambda*fdelta
-    trial=JuBat.arc_equilibrium_trial(mesh,p4.u,param,p4.gp,applied,bc,vals;
-        czm_workspace=auditws,visc_beta=1.0,czm_model=opt.model,gp_history_loading=loading)
+    trial=JuBat.arc_equilibrium_trial(mesh,p4.u,param;
+        czm=(;workspace=auditws,options=(;model=opt.model),gp_damage_states=p4.gp,
+            rhs=applied,bc_dofs=bc,bc_vals=vals,visc_beta=1.0,gp_history_loading=loading))
     K,Rbc=JuBat.apply_bc_czm(trial.K_total,trial.R;bc_dofs=bc,bc_vals=vals)
     prod=JuBat.cylindrical_arc_bordered_solve(K,fload,seed,0.0,0.0,zeros(length(fload)),2.0;bc_dofs=bc)
     prod===nothing && error("production bordered tangent unavailable at the saved point")
@@ -140,8 +146,9 @@ function run_checks()
     fdrows=Any[]
     for fraction in (1e-3,1e-4,1e-5)
         h=norm(seed)*fraction
-        plus=JuBat.arc_equilibrium_trial(mesh,p4.u+h*direction,param,p4.gp,applied,bc,vals;
-            czm_workspace=auditws,visc_beta=1.0,czm_model=opt.model)
+        plus=JuBat.arc_equilibrium_trial(mesh,p4.u+h*direction,param;
+            czm=(;workspace=auditws,options=(;model=opt.model),gp_damage_states=p4.gp,
+                rhs=applied,bc_dofs=bc,bc_vals=vals,visc_beta=1.0,gp_history_loading=nothing))
         fd=-(plus.R-trial.R)/h
         growth=map((a,b)->a.D>b.D,plus.gp_damage_states,p4.gp)
         push!(fdrows,(fraction_of_previous_du=fraction,h=h,

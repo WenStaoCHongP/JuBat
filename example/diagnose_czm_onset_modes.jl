@@ -58,9 +58,17 @@ function main()
         push!(allgp,row); (i,g) in ((839,2),(840,1)) && push!(topology,row)
     end
     onset_csv(joinpath(out,"target_topology.csv"),topology);onset_csv(joinpath(out,"gp_geometry.csv"),allgp)
-    _,fref,_,_=JuBat.assemble_coupled_system(mesh,snapshot.mech.u_prev,param;czm_workspace=ws,gp_damage_states=JuBat.gp_history_for_step(snapshot.mech,mesh),visc_beta=0.0,czm_model=opt.model)
+    _,fref,_,_=JuBat.assemble_coupled_system(mesh,snapshot.mech.u_prev,param;
+        czm=(;workspace=ws,gp_damage_states=JuBat.gp_history_for_step(snapshot.mech,mesh),
+            gp_trial_states=nothing,gp_capture=nothing,gp_history_loading=nothing,visc_beta=0.0,
+            options=(;model=opt.model,geo_nonlinear=false,j2_plasticity=false),
+            eigenstrain=nothing,committed_plastic_states=nothing,trial_plastic_states=nothing,prestress=nothing))
     fref=copy(fref);fdelta=load.F_ext+JuBat.assemble_thermal_chemical_load(mesh,param,load.dT,load.Δsoc_n,load.Δsoc_p)-fref
-    Kref,_,_,_=JuBat.assemble_coupled_system(mesh,points[0].u,param;czm_workspace=ws,gp_damage_states=points[0].gp,visc_beta=0.0,czm_model=opt.model)
+    Kref,_,_,_=JuBat.assemble_coupled_system(mesh,points[0].u,param;
+        czm=(;workspace=ws,gp_damage_states=points[0].gp,
+            gp_trial_states=nothing,gp_capture=nothing,gp_history_loading=nothing,visc_beta=0.0,
+            options=(;model=opt.model,geo_nonlinear=false,j2_plasticity=false),
+            eigenstrain=nothing,committed_plastic_states=nothing,trial_plastic_states=nothing,prestress=nothing))
     B=copy(Kref[free,free]);dropzeros!(B)
     symB=norm(B-transpose(B),Inf)/norm(B,Inf);symB<1e-12 || error("elastic reference not symmetric")
     chol=cholesky(Symmetric(B));issuccess(chol) || error("elastic reference not SPD")
@@ -73,7 +81,9 @@ function main()
         branch=JuBat.arc_gp_history_boundary(gaps,mesh,param,H,opt.model)
         mask=loading_side ? copy(branch.boundary) : falses(size(H))
         applied=fref+p.lambda*fdelta
-        trial=JuBat.arc_equilibrium_trial(mesh,p.u,param,H,applied,bc,vals;czm_workspace=ws,visc_beta=1.0,czm_model=opt.model,gp_history_loading=mask)
+        trial=JuBat.arc_equilibrium_trial(mesh,p.u,param;
+            czm=(;workspace=ws,options=(;model=opt.model),gp_damage_states=H,
+                rhs=applied,bc_dofs=bc,bc_vals=vals,visc_beta=1.0,gp_history_loading=mask))
         K=copy(trial.K_total[free,free]);dropzeros!(K)
         asym=K-transpose(K);relative_asym=norm(asym,Inf)/norm(K,Inf)
         relative_asym<1e-12 || error("$name tangent asymmetry requires nonsymmetric eigensolver")

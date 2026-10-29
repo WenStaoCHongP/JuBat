@@ -322,8 +322,8 @@ function run_diag(t_all, last_stage, last_phase, last_accepted_step)
     base_rows = Any[]
     for (k,s) in enumerate(rest1_steps)
         last_accepted_step[] = k     # 5.7.3-④：BASE 自己的索引，非 capture 计数
-        r = JuBat.solve_czm_step(cm, ms_base, param, s.load, czm;
-            czm_workspace=workspace_base, boundary=boundary)
+        r = JuBat.solve_czm_step(cm, param, ms_base;
+            czm=(;workspace=workspace_base,options=czm,load=s.load,prestress=nothing,boundary))
         r.converged || error("R_BASE step $k did not converge")
         q = gp_key_quantities(ms_base)
         gp = committed_gp_separations(cm, ms_base.u_prev, DIAG_GP_ELEM, param)
@@ -360,8 +360,8 @@ function run_diag(t_all, last_stage, last_phase, last_accepted_step)
         hold_load=JuBat.MechanicalLoad(cm;dT=last_dis.load.dT,
             Δsoc_n=last_dis.load.Δsoc_n,Δsoc_p=last_dis.load.Δsoc_p,F_ext=last_dis.load.F_ext,
             dt_seconds=s.load.dt_seconds,sample_time_seconds=last_dis.load.sample_time_seconds)
-        r = JuBat.solve_czm_step(cm, ms_hold, param, hold_load, czm;
-            czm_workspace=workspace_hold, boundary=boundary)
+        r = JuBat.solve_czm_step(cm, param, ms_hold;
+            czm=(;workspace=workspace_hold,options=czm,load=hold_load,prestress=nothing,boundary))
         r.converged || error("R_HOLD_ALL step $k did not converge")
         t_acc += s.dt
         q = gp_key_quantities(ms_hold)

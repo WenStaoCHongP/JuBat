@@ -242,7 +242,9 @@ end
             u[2node-1]=factor*opening*normal[1];u[2node]=factor*opening*normal[2]
         end
         old=JuBat.gp_history_for_step(ms,cm);keys=statekey.(old);force=zeros(length(u))
-        run(v,s; b=1.0)=JuBat.arc_equilibrium_trial(cm,v,case.param,s,force,bc_dofs,bc_vals;czm_workspace=ws,czm_model="mix",visc_beta=b)
+        run(v,s; b=1.0)=JuBat.arc_equilibrium_trial(cm,v,case.param;
+            czm=(;workspace=ws,options=(;model="mix"),gp_damage_states=s,
+                rhs=force,bc_dofs,bc_vals,visc_beta=b,gp_history_loading=nothing))
         peak=run(u,old);again=run(u,old)
         @test statekey.(old)==keys
         @test statekey.(peak.gp_damage_states)==statekey.(again.gp_damage_states)

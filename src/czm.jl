@@ -104,7 +104,7 @@ end
 
 
 """
-    assemble_czm_system(czm_mesh, u, param; czm_workspace, gp_damage_states, czm_model="model1", ...)
+    assemble_czm_system(czm_mesh, u, param; czm)
 
 组装内聚力单元的全局刚度矩阵和内力向量；真实逐GP历史为唯一损伤输入。
 按 cohesive 单元 `interface_type` 直读界面参数宿主（:PE_PCC→`param.PCC`、
@@ -118,17 +118,13 @@ end
 
 K_coh/f_int_coh/separations/tractions 均借用同一会话装配缓冲；跨下一次装配保留时由调用者 copy。
 """
-function assemble_czm_system(
-    czm_mesh::CohesiveMesh,
-    u::Vector{Float64},
-    param::Params; czm_workspace::CZMWorkspace,
-    gp_damage_states::Matrix{DamageState},
-    gp_trial_states=nothing,
-    gp_capture=nothing,
-    gp_history_loading=nothing,
-    visc_beta::Float64=1.0,
-    czm_model::String="model1"
-)
+function assemble_czm_system(czm_mesh::CohesiveMesh, u, param::Params; czm)
+    gp_damage_states = czm.gp_damage_states
+    gp_trial_states = czm.gp_trial_states
+    gp_capture = czm.gp_capture
+    gp_history_loading = czm.gp_history_loading
+    visc_beta = czm.visc_beta
+    czm_model = czm.options.model
     nnode = size(czm_mesh.node, 1)
     ndof = 2 * nnode
     n_coh = length(czm_mesh.cohesive_elements)
@@ -143,8 +139,8 @@ function assemble_czm_system(
             throw(DimensionMismatch("GP output and history sizes differ"))
     end
 
-    geom_cache = cohesive_geometry(czm_mesh; czm_workspace=czm_workspace)
-    ws = assembly_workspace(czm_mesh; czm_workspace=czm_workspace)
+    geom_cache = cohesive_geometry(czm_mesh; czm_workspace=czm.workspace)
+    ws = assembly_workspace(czm_mesh; czm_workspace=czm.workspace)
 
     # 每轮重置
     fill!(ws.f_int_coh, 0.0)
@@ -966,7 +962,7 @@ end
 
 
 """
-    assemble_coupled_system(czm_mesh, u, param; czm_workspace, ...)
+    assemble_coupled_system(czm_mesh, u, param; czm)
 
 组装耦合系统（体刚度 + 内聚力）。签名按 spec v2 §7.1 改为接受 `param`，
 体内刚度按 `czm_submesh.material_type` 分组取模量。
@@ -975,41 +971,22 @@ end
 或使用 `assemble_coupled_system_full`。本接口不接受外力/热化学载荷关键字。
 K_total/f_int_total 为新数组；separations/tractions 借用会话缓冲，跨后续装配保留须 copy。
 """
-function assemble_coupled_system(
-    czm_mesh::CohesiveMesh,
-    u::Vector{Float64},
-    param::Params; czm_workspace::CZMWorkspace,
-    gp_damage_states::Matrix{DamageState},
-    gp_trial_states=nothing,
-    gp_capture=nothing,
-    gp_history_loading=nothing,
-    visc_beta::Float64=1.0,
-    czm_model::String="model1",
-    geo_nl::Bool=false,
-    eigenstrain=nothing,
-    plasticity::Bool=false,
-    committed_plastic_states=nothing,
-    trial_plastic_states=nothing,
-    prestress=nothing
-)
+function assemble_coupled_system(czm_mesh::CohesiveMesh, u, param::Params; czm)
     # 固体残差与切线（统一入口，spec §4.2）。geo_nl=false 为 Batch 1 线弹性槽位
     # （与 K_bulk*u 逐位等价）；geo_nl=true 走完全 GL（Batch 2），ε* 内嵌（D-B2-1）；
     # plasticity=true 时 PCC/NCC 用物理箔 J2（Batch 3，D-B3-0）；
     # prestress 叠加卷绕预应力 σ₀ 进残差与 K_G（Batch 2'，D-B2'-1/2）。
     f_int_bulk, K_bulk = assemble_bulk_residual_tangent(
-        czm_mesh, u, param; czm_workspace=czm_workspace,
-        geo_nl=geo_nl, eigenstrain=eigenstrain,
-        plasticity=plasticity,
-        committed_plastic_states=committed_plastic_states,
-        trial_plastic_states=trial_plastic_states,
-        prestress=prestress)
+        czm_mesh, u, param; czm_workspace=czm.workspace,
+        geo_nl=czm.options.geo_nonlinear, eigenstrain=czm.eigenstrain,
+        plasticity=czm.options.j2_plasticity,
+        committed_plastic_states=czm.committed_plastic_states,
+        trial_plastic_states=czm.trial_plastic_states,
+        prestress=czm.prestress)
 
     # 内聚力刚度和内力（使用几何缓存和工作区，透传 param）
-    K_coh, f_int_coh, separations, tractions = assemble_czm_system(
-        czm_mesh, u, param; czm_workspace=czm_workspace,
-        gp_damage_states=gp_damage_states, gp_trial_states=gp_trial_states,
-        gp_capture=gp_capture, gp_history_loading=gp_history_loading,
-        visc_beta=visc_beta, czm_model=czm_model)
+    K_coh, f_int_coh, separations, tractions =
+        assemble_czm_system(czm_mesh, u, param; czm)
 
     # 总刚度矩阵
     K_total = K_bulk + K_coh
@@ -1021,28 +998,28 @@ function assemble_coupled_system(
 end
 
 """
-    assemble_coupled_system_full(czm_mesh, u, param, dT_elem, ...; kwargs...)
+    assemble_coupled_system_full(czm_mesh, u, param, dT_elem, Δsoc_n_elem, Δsoc_p_elem; czm, F_ext=nothing)
 
-耦合系统组装 + 热-化学载荷 + 残差计算。按 spec v2 §7.1 改为接受 `param`，
-透传给 `assemble_coupled_system` 与 `assemble_thermal_chemical_load`。
+线弹性系统组装 + 外部热-化学载荷 + 残差计算；本征应变只通过外部载荷计入。
+仅消费实际 GP 参考历史，不请求试算历史或捕获输出。
 """
 function assemble_coupled_system_full(
     czm_mesh::CohesiveMesh,
     u::Vector{Float64},
     param::Params,
-    dT_elem::Vector{Float64}, Δsoc_n_elem::Vector{Float64}, Δsoc_p_elem::Vector{Float64}; czm_workspace::CZMWorkspace,
-    F_ext::Union{Vector{Float64}, Nothing}=nothing,
-    gp_damage_states::Matrix{DamageState},
-    visc_beta::Float64=1.0,
-    czm_model::String="model1"
+    dT_elem::Vector{Float64}, Δsoc_n_elem::Vector{Float64}, Δsoc_p_elem::Vector{Float64};
+    czm, F_ext::Union{Vector{Float64}, Nothing}=nothing
 )
     ndof = 2 * size(czm_mesh.node, 1)
 
-    # 组装基本系统（透传 param）
-    K_total, f_int_total, separations, tractions = assemble_coupled_system(
-        czm_mesh, u, param; czm_workspace=czm_workspace,
-        gp_damage_states=gp_damage_states,
-        visc_beta=visc_beta, czm_model=czm_model)
+    linear = (; workspace=czm.workspace, gp_damage_states=czm.gp_damage_states,
+        gp_trial_states=nothing, gp_capture=nothing, gp_history_loading=nothing,
+        visc_beta=czm.visc_beta,
+        options=(; model=czm.options.model, geo_nonlinear=false, j2_plasticity=false),
+        eigenstrain=nothing, committed_plastic_states=nothing,
+        trial_plastic_states=nothing, prestress=nothing)
+    K_total, f_int_total, separations, tractions =
+        assemble_coupled_system(czm_mesh, u, param; czm=linear)
 
     # 热-化学载荷（透传 param）
     F_thermo_chem = assemble_thermal_chemical_load(

@@ -132,9 +132,9 @@ function solve_equilibrated(K_bc::SparseMatrixCSC{Float64, Int64}, R_bc::Vector{
 end
 
 """
-    backtrack_line_search!(u, Δu, czm_mesh, param, F_ext, F_thermo_chem, R_norm_current, bc_dofs, bc_vals; czm_workspace, max_halvings=8)
+    backtrack_line_search!(evaluate, u, Δu, R_norm_current; czm, max_halvings=8)
 
-回溯线搜索（零化式 BC 残差）。仅用于 solve_czm_basic_step。
+回溯线搜索（零化式 BC 残差）；装配由调用算法的 evaluate 闭包提供。
 返回 (u_new, R_new_norm, accepted, α_used, assembly)。
 accepted 时返回的 u_new 已含 BC 赋值，外部无需再执行 u = u + α*Δu；
 未 accepted 时返回原始 u（未修改），外部应 break。
@@ -144,18 +144,17 @@ accepted 时 assembly = 被接受试探点的 (K_total, f_int, separations, trac
 逐位复用；未 accepted 时为 nothing。trial 塑性缓冲停留在接受点，同样与入口重写
 逐位一致。
 """
-function backtrack_line_search!(u::Vector{Float64}, Δu::Vector{Float64},czm_mesh::CohesiveMesh, param::Params, F_ext::Vector{Float64}, F_thermo_chem::Vector{Float64},R_norm_current::Float64,bc_dofs::AbstractVector{Int64}, bc_vals::Vector{Float64}; czm_workspace::CZMWorkspace,max_halvings::Int=8, visc_beta::Float64=1.0, czm_model::String="model1", geo_nl::Bool=false, eigenstrain=nothing, plasticity::Bool=false, committed_plastic_states=nothing, trial_plastic_states=nothing, prestress=nothing, gp_damage_states::Matrix{DamageState}, gp_trial_states=nothing)
+function backtrack_line_search!(evaluate, u, Δu, R_norm_current;
+        czm, max_halvings::Int=8)
     α = 1.0
     for _ in 1:max_halvings
         u_trial = u + α * Δu
-        apply_czm_dirichlet!(u_trial, bc_dofs, bc_vals)
+        apply_czm_dirichlet!(u_trial, czm.bc_dofs, czm.bc_vals)
 
-        K_trial, f_int_trial, sep_trial, trac_trial = assemble_coupled_system(czm_mesh, u_trial, param; czm_workspace=czm_workspace,gp_damage_states=gp_damage_states, gp_trial_states=gp_trial_states, visc_beta=visc_beta, czm_model=czm_model, geo_nl=geo_nl, eigenstrain=eigenstrain,
-        plasticity=plasticity, committed_plastic_states=committed_plastic_states,
-        trial_plastic_states=trial_plastic_states, prestress=prestress)
+        K_trial, f_int_trial, sep_trial, trac_trial = evaluate(u_trial)
 
-        R_trial = F_ext + F_thermo_chem - f_int_trial
-        set_czm_residual!(R_trial, u_trial, bc_dofs, bc_vals)
+        R_trial = czm.rhs - f_int_trial
+        set_czm_residual!(R_trial, u_trial, czm.bc_dofs, czm.bc_vals)
 
         R_trial_norm = norm(R_trial)
         if !isnan(R_trial_norm) && R_trial_norm < R_norm_current
@@ -225,6 +224,51 @@ function prepare_plastic_state_buffers(ms::MechState, czm_mesh::CohesiveMesh,
         "plastic state size $(size(committed)) must equal ($ne, 4)"))
     all(s->all(isfinite,s.eps_p) && isfinite(s.kappa),committed) || throw(ArgumentError("invalid committed plastic history"))
     return committed, clone_plastic_states(committed)
+end
+
+function prepare_czm_solver_variables(czm_mesh::CohesiveMesh, param::Params,
+        ms::MechState, load::MechanicalLoad, options::CzmOptions;
+        czm_workspace::CZMWorkspace, visc_beta, prestress, boundary)
+    eigenstrain = mechanical_eigenstrain(load)
+    u = copy(ms.u_prev)
+    gp_damage_states = gp_history_for_step(ms, czm_mesh)
+    gp_trial_states = similar(gp_damage_states)
+    gp_weights = NCweight(czm_mesh.czm_submesh.mesh_bonded.gs.order)[1]
+    damage_states = aggregate_gp_damage_states(gp_damage_states, gp_weights)
+    committed_plastic_states, trial_plastic_states =
+        prepare_plastic_state_buffers(ms, czm_mesh, options.j2_plasticity)
+    bc_dofs, bc_vals = extract_bc_dofs(czm_mesh, param;
+        fix_inner=options.fix_inner, boundary=boundary)
+    boundary === nothing || apply_czm_dirichlet!(u, bc_dofs, bc_vals)
+    validate_mechanical_boundary_mode(boundary, options.geo_nonlinear)
+
+    F_thermo_chem = if options.geo_nonlinear
+        zeros(Float64, 2 * size(czm_mesh.node, 1))
+    else
+        assemble_thermal_chemical_load(czm_mesh, param,
+            load.dT, load.Δsoc_n, load.Δsoc_p)
+    end
+    czm = CZMVariables(; workspace=czm_workspace, options, load,
+        gp_damage_states, gp_trial_states, gp_capture=nothing,
+        gp_history_loading=nothing, visc_beta, eigenstrain,
+        committed_plastic_states, trial_plastic_states, prestress, boundary,
+        bc_dofs, bc_vals, rhs=load.F_ext + F_thermo_chem)
+    return czm, (; u, damage_states, gp_weights)
+end
+
+function assemble_czm_solver_system!(czm_mesh::CohesiveMesh, u,
+        param::Params; czm::CZMVariables)
+    if czm.options.geo_nonlinear
+        return assemble_coupled_system(czm_mesh, u, param; czm)
+    end
+    # The original nongeometric main assembly did not consume eigenstrain/J2/prestress.
+    data = (; workspace=czm.workspace, gp_damage_states=czm.gp_damage_states,
+        gp_trial_states=czm.gp_trial_states, gp_capture=czm.gp_capture,
+        gp_history_loading=czm.gp_history_loading, visc_beta=czm.visc_beta,
+        options=(; model=czm.options.model, geo_nonlinear=false, j2_plasticity=false),
+        eigenstrain=nothing, committed_plastic_states=nothing,
+        trial_plastic_states=nothing, prestress=nothing)
+    return assemble_coupled_system(czm_mesh, u, param; czm=data)
 end
 
 function apply_czm_dirichlet!(u::AbstractVector{Float64}, bc_dofs::AbstractVector{Int64}, bc_vals::AbstractVector{Float64})

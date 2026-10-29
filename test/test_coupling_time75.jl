@@ -22,7 +22,17 @@ end
         # An explicit zero-duration static loading point, without time evolution.
         load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
             F_ext=zeros(length(ms.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0)
-        r=solver(m,load,c.param,ms;czm_workspace=JuBat.CZMWorkspace(m,c.param))
+        options=JuBat.CzmOptions(max_iter=50,tol=1e-8,load_steps=10,model="model1",
+            fix_inner=true,geo_nonlinear=false,j2_plasticity=false)
+        czm,initial=if solver===JuBat.solve_czm_arc_target_step
+            JuBat.prepare_czm_arc_target_variables(m,c.param,ms,load,options;
+                czm_workspace=JuBat.CZMWorkspace(m,c.param),visc_beta=1.0,boundary=nothing)
+        else
+            JuBat.prepare_czm_solver_variables(m,c.param,ms,load,options;
+                czm_workspace=JuBat.CZMWorkspace(m,c.param),visc_beta=1.0,
+                prestress=nothing,boundary=nothing)
+        end
+        r=solver(m,c.param,ms,initial;czm)
         @test r.converged && ms.mechanics_initialized
         @test ms.last_eigenstrain==(dT=z,Δsn=z,Δsp=z)
         z[1]=1.0
@@ -32,13 +42,17 @@ end
         ms=JuBat.MechState(m);z=zeros(n)
         load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
             F_ext=zeros(length(ms.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0)
-        r=solver(m,load,c.param,ms;czm_workspace=JuBat.CZMWorkspace(m,c.param),geo_nl=true)
+        options=JuBat.CzmOptions(max_iter=50,tol=1e-8,load_steps=10,model="model1",
+            fix_inner=true,geo_nonlinear=true,j2_plasticity=false)
+        czm,initial=JuBat.prepare_czm_solver_variables(m,c.param,ms,load,options;
+            czm_workspace=JuBat.CZMWorkspace(m,c.param),visc_beta=1.0,
+            prestress=nothing,boundary=nothing)
+        r=solver(m,c.param,ms,initial;czm)
         @test r.converged && ms.mechanics_initialized
         @test all(iszero,ms.last_eigenstrain.dT) && all(iszero,ms.last_eigenstrain.Δsn) && all(iszero,ms.last_eigenstrain.Δsp)
         @test ms.last_eigenstrain==(dT=load.dT,Δsn=load.Δsoc_n,Δsp=load.Δsoc_p)
         # The retired second channel must fail instead of selecting a priority.
-        @test_throws MethodError solver(m,load,c.param,ms;
-            czm_workspace=JuBat.CZMWorkspace(m,c.param),geo_nl=true,
+        @test_throws MethodError solver(m,c.param,ms,initial;czm,
             dT_elem=ones(n),Δsoc_n_elem=ones(n),Δsoc_p_elem=ones(n),
             eigenstrain=(dT=z,Δsn=z,Δsp=z))
     end
@@ -281,8 +295,14 @@ end
             m=c.mesh["czm"];z=zeros(size(m.bulk_element,1))
             load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
                 F_ext=zeros(length(bad.mech.u_prev)),dt_seconds=0.0,sample_time_seconds=bad.t_global)
-            @test_throws ArgumentError JuBat.solve_czm_basic_step(m,load,
-                c.param,bad.mech;czm_workspace=JuBat.CZMWorkspace(m,c.param))
+            options=JuBat.CzmOptions(max_iter=50,tol=1e-8,model="model1",
+                fix_inner=true,geo_nonlinear=false,j2_plasticity=false)
+            @test_throws ArgumentError begin
+                czm,initial=JuBat.prepare_czm_solver_variables(m,c.param,bad.mech,load,options;
+                    czm_workspace=JuBat.CZMWorkspace(m,c.param),visc_beta=1.0,
+                    prestress=nothing,boundary=nothing)
+                JuBat.solve_czm_basic_step(m,c.param,bad.mech,initial;czm)
+            end
         end
     end
     # Fail during final output preparation, after a successful real tail solve.

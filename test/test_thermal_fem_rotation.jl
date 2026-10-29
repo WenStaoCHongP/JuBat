@@ -209,7 +209,8 @@ function consumer66()
     v = Dict{String,Union{Array{Float64},Float64}}("T_nodes"=>fill(c.param.cell.T0+0.001,m.nlen),
         "thermal2D element soc_n"=>fill(c.param.NE.cs0-0.02,ne),
         "thermal2D element soc_p"=>fill(c.param.PE.cs0+0.02,ne))
-    K,F = JuBat.assemble_bonded_elastic(c,v)
+    K,F = JuBat.assemble_bonded_elastic(c.mesh["czm"].czm_submesh,c.param,
+        JuBat.macro_eigenstrain(c,v,v["T_nodes"]))
     bulk = JuBat.assemble_bulk_stiffness(c.mesh["czm"],c.param)
     oneD = Dict(k=>(copy(mm.gs.Ni),copy(mm.gs.dNidx),copy(mm.gs.detJ)) for (k,mm) in c.mesh if mm isa JuBat.Mesh && mm.dimension==1)
     for typ in ("L2","L3")

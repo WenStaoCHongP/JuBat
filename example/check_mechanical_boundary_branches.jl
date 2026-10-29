@@ -452,9 +452,11 @@ function compact_GP_metrics(mesh,ms,theta; czm_workspace)
 end
 
 function committed_equilibrium(mesh, param, ms, options, input, boundary; czm_workspace)
-    _,fint,_,_ = JuBat.assemble_coupled_system(mesh, ms.u_prev,param; czm_workspace=czm_workspace,
-        gp_damage_states=ms.gp_damage_states,
-        visc_beta=0.0,czm_model=options.model)
+    _,fint,_,_ = JuBat.assemble_coupled_system(mesh, ms.u_prev,param;
+        czm=(;workspace=czm_workspace,gp_damage_states=ms.gp_damage_states,
+            gp_trial_states=nothing,gp_capture=nothing,gp_history_loading=nothing,visc_beta=0.0,
+            options=(;model=options.model,geo_nonlinear=false,j2_plasticity=false),
+            eigenstrain=nothing,committed_plastic_states=nothing,trial_plastic_states=nothing,prestress=nothing))
     thermal = JuBat.assemble_thermal_chemical_load(mesh,param,input.load.dT,input.load.Δsoc_n,input.load.Δsoc_p)
     raw_residual = input.load.F_ext + thermal - fint
     return raw_residual, JuBat.mechanical_boundary_diagnostics(ms.u_prev,raw_residual,boundary)
@@ -657,8 +659,9 @@ function replay_branch(candidate,boundary,packet,theta,outdir)
         result = nothing
         local solve_error = nothing
         try
-            result = JuBat.solve_czm_step(mesh,ms,param,deepcopy(input.load),options; czm_workspace=czm_workspace,
-                prestress=input.prestress,boundary=candidate.id=="legacy" ? nothing : boundary)
+            result = JuBat.solve_czm_step(mesh,param,ms;
+                czm=(;workspace=czm_workspace,options,load=deepcopy(input.load),
+                    prestress=input.prestress,boundary=candidate.id=="legacy" ? nothing : boundary))
         catch err
             solve_error = err
         end

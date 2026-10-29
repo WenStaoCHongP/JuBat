@@ -6,12 +6,16 @@ mkpath(OUT)
     c=fixture_c("gp");m=c.mesh["czm"];w=JuBat.CZMWorkspace(m,c.param);z=zeros(size(m.bulk_element,1));F=zeros(2size(m.node,1))
     for (corrupt,expected) in ((s->pop!(s.u_prev),DimensionMismatch),(s->(s.u_prev[1]=NaN),ArgumentError),(s->pop!(s.damage_states),DimensionMismatch),(s->(s.damage_states[1].D_visc=1.1),ArgumentError),(s->(s.damage_states[1].δ_max_eff=NaN),ArgumentError))
         ms=JuBat.MechState(m);corrupt(ms);before=mech_numbers(ms)
-        @test_throws expected JuBat.solve_czm_step(m,ms,c.param,JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
-            F_ext=F,dt_seconds=0.02,sample_time_seconds=0.0),c.opt.czm;czm_workspace=w)
+        @test_throws expected JuBat.solve_czm_step(m, c.param, ms;
+            czm=(;load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
+            F_ext=F,dt_seconds=0.02,sample_time_seconds=0.0),options=c.opt.czm,workspace=w,
+                prestress=nothing,boundary=nothing))
         @test isequal(mech_numbers(ms),before)
     end
-    ms=JuBat.MechState(m);r=JuBat.solve_czm_step(m,ms,c.param,JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
-            F_ext=F,dt_seconds=0.02,sample_time_seconds=0.0),c.opt.czm;czm_workspace=w)
+    ms=JuBat.MechState(m);r=JuBat.solve_czm_step(m, c.param, ms;
+        czm=(;load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
+            F_ext=F,dt_seconds=0.02,sample_time_seconds=0.0),options=c.opt.czm,workspace=w,
+            prestress=nothing,boundary=nothing))
     @test r.converged && ms.mechanics_initialized
     for (corrupt,expected) in ((s->(s.gp_damage_states=nothing),ArgumentError),(s->(s.gp_damage_states=s.gp_damage_states[:,1:1]),DimensionMismatch),(s->(s.gp_damage_states[1].D_visc=-0.1),ArgumentError),(s->(s.gp_damage_states[1].δ_max_n=Inf),ArgumentError))
         bad=deepcopy(ms);corrupt(bad);before=mech_numbers(bad)

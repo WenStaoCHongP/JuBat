@@ -31,19 +31,24 @@ end
 function arc76_trial(param,mesh,u,eig,gp,plastic)
     trial_gp=similar(gp);trial_plastic=JuBat.clone_plastic_states(plastic)
     JuBat.assemble_coupled_system(mesh,u,param;
-        czm_workspace=JuBat.CZMWorkspace(mesh,param),
-        gp_damage_states=gp,gp_trial_states=trial_gp,geo_nl=true,
-        eigenstrain=eig,plasticity=true,committed_plastic_states=plastic,
-        trial_plastic_states=trial_plastic,visc_beta=1.0,czm_model="mix")
+        czm=(;workspace=JuBat.CZMWorkspace(mesh,param),
+            gp_damage_states=gp,gp_trial_states=trial_gp,
+            gp_capture=nothing,gp_history_loading=nothing,
+            options=(;model="mix",geo_nonlinear=true,j2_plasticity=true),
+            eigenstrain=eig,committed_plastic_states=plastic,
+            trial_plastic_states=trial_plastic,visc_beta=1.0,prestress=nothing))
     return trial_gp,trial_plastic
 end
 
 function arc76_gp_trial(param,mesh,u,eig,gp)
     trial=similar(gp)
     _,force,_,_=JuBat.assemble_coupled_system(mesh,u,param;
-        czm_workspace=JuBat.CZMWorkspace(mesh,param),
-        gp_damage_states=gp,gp_trial_states=trial,geo_nl=true,
-        eigenstrain=eig,visc_beta=1.0,czm_model="mix")
+        czm=(;workspace=JuBat.CZMWorkspace(mesh,param),
+            gp_damage_states=gp,gp_trial_states=trial,
+            gp_capture=nothing,gp_history_loading=nothing,
+            options=(;model="mix",geo_nonlinear=true,j2_plasticity=false),
+            eigenstrain=eig,visc_beta=1.0,committed_plastic_states=nothing,
+            trial_plastic_states=nothing,prestress=nothing))
     return trial,copy(force)
 end
 
@@ -97,9 +102,10 @@ function arc76_geo(param,mesh,bc,ms,eig;max_iter=1,steps=1,plasticity=false)
     options=JuBat.CzmOptions(iter_method="arc_length",geo_nonlinear=true,
         load_steps=steps,max_iter=max_iter,tol=1e-8,j2_plasticity=plasticity)
     # dt=0 at sample time 0 is an explicit static fixture, not a physical-time step.
-    return JuBat.solve_czm_step(mesh,ms,param,JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
-            F_ext=zeros(length(ms.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),options;
-        czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc)
+    return JuBat.solve_czm_step(mesh, param, ms;
+        czm=(;load=JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(length(ms.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),options=options,workspace=JuBat.CZMWorkspace(mesh,param),
+            prestress=nothing,boundary=bc))
 end
 
 @testset "76 arc path contracts" begin
@@ -186,9 +192,12 @@ end
                 trial=similar(history)
                 capture=(separation_n=zeros(size(history)),separation_t=zeros(size(history)),
                     traction_n=zeros(size(history)),traction_t=zeros(size(history)))
-                JuBat.assemble_coupled_system(mesh,u,param;czm_workspace=workspace,
-                    gp_damage_states=history,gp_trial_states=trial,gp_capture=capture,
-                    visc_beta=1.0,czm_model="mix")
+                JuBat.assemble_coupled_system(mesh,u,param;
+                    czm=(;workspace,gp_damage_states=history,gp_trial_states=trial,
+                        gp_capture=capture,gp_history_loading=nothing,visc_beta=1.0,
+                        options=(;model="mix",geo_nonlinear=false,j2_plasticity=false),
+                        eigenstrain=nothing,committed_plastic_states=nothing,
+                        trial_plastic_states=nothing,prestress=nothing))
                 return capture,trial
             end
             selected=2;element=mesh.cohesive_elements[selected]
@@ -299,29 +308,43 @@ end
         before=arc76_bytes(ms)
         load=JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
             F_ext=zeros(length(u)),dt_seconds=0.0,sample_time_seconds=0.0)
-        @test_throws ArgumentError JuBat.solve_czm_arc_geo_step(mesh,load,param,ms;
-            czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc,
-            eigenstrain_ref=mismatch,max_iter=1,tol=1e-8,n_load_steps=1)
+        options=JuBat.CzmOptions(geo_nonlinear=true,max_iter=1,tol=1e-8,load_steps=1,
+            model="model1",fix_inner=true,j2_plasticity=false)
+        @test_throws ArgumentError begin
+            czm,initial=JuBat.prepare_czm_arc_geo_variables(mesh,param,ms,load,options;
+                czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc,
+                eigenstrain_ref=mismatch,visc_beta=1.0,prestress=nothing)
+            JuBat.solve_czm_arc_geo_step(mesh,param,ms,initial;czm)
+        end
         @test arc76_bytes(ms)==before
         for geo in (false,true)
             tiny_lag=deepcopy(ms);tiny_lag.gp_damage_states[1,1].D=0.5
             tiny_lag.gp_damage_states[1,1].D_visc=prevfloat(0.5)
             before_tiny=arc76_bytes(tiny_lag)
             options=JuBat.CzmOptions(iter_method="arc_length",geo_nonlinear=geo)
-            @test_throws ArgumentError JuBat.solve_czm_step(mesh,tiny_lag,param,JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
-            F_ext=zeros(length(u)),dt_seconds=0.0,sample_time_seconds=0.0),options;
-                czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc)
+            @test_throws ArgumentError JuBat.solve_czm_step(mesh, param, tiny_lag;
+                czm=(;load=JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(length(u)),dt_seconds=0.0,sample_time_seconds=0.0),options=options,workspace=JuBat.CZMWorkspace(mesh,param),
+                    prestress=nothing,boundary=bc))
             @test arc76_bytes(tiny_lag)==before_tiny
         end
         for beta in (0.0,0.5,NaN)
-            @test_throws ArgumentError JuBat.solve_czm_arc_geo_step(mesh,load,param,ms;
-                czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc,
-                visc_beta=beta)
+            options=JuBat.CzmOptions(geo_nonlinear=true,max_iter=50,tol=1e-8,load_steps=10,
+                model="model1",fix_inner=true,j2_plasticity=false)
+            @test_throws ArgumentError begin
+                czm,initial=JuBat.prepare_czm_arc_geo_variables(mesh,param,ms,load,options;
+                    czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc,
+                    visc_beta=beta,prestress=nothing)
+                JuBat.solve_czm_arc_geo_step(mesh,param,ms,initial;czm)
+            end
             zero_load=JuBat.MechanicalLoad(mesh;dT=zeros(ne),Δsoc_n=zeros(ne),Δsoc_p=zeros(ne),
                 F_ext=zeros(length(u)),dt_seconds=0.0,sample_time_seconds=0.0)
-            @test_throws ArgumentError JuBat.solve_czm_arc_length_step(mesh,zero_load,param,ms;
-                czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc,
-                visc_beta=beta)
+            options.geo_nonlinear=false
+            @test_throws ArgumentError begin
+                czm,initial=JuBat.prepare_czm_arc_length_variables(mesh,param,ms,zero_load,options;
+                    czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc,visc_beta=beta)
+                JuBat.solve_czm_arc_length_step(mesh,param,ms,initial;czm)
+            end
         end
         @test arc76_bytes(ms)==before
         all_fixed=JuBat.MechanicalBoundary(Dict{Int64,Symbol}(n=>:fixed_xy for n in axes(mesh.node,1)),
@@ -331,9 +354,14 @@ end
         force=zeros(length(u));free=first(setdiff(eachindex(force),JuBat.mechanical_boundary_dofs(bc)[1]));force[free]=1e-5
         force_load=JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
             F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0)
-        @test_throws ArgumentError JuBat.solve_czm_arc_geo_step(mesh,force_load,param,ms;
-            czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc,
-            max_iter=1,tol=1e-8,n_load_steps=1)
+        options=JuBat.CzmOptions(geo_nonlinear=true,max_iter=1,tol=1e-8,load_steps=1,
+            model="model1",fix_inner=true,j2_plasticity=false)
+        @test_throws ArgumentError begin
+            czm,initial=JuBat.prepare_czm_arc_geo_variables(mesh,param,ms,force_load,options;
+                czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc,
+                visc_beta=1.0,prestress=nothing)
+            JuBat.solve_czm_arc_geo_step(mesh,param,ms,initial;czm)
+        end
         @test arc76_bytes(ms)==before
         lagged=deepcopy(ms);lagged.gp_damage_states[1,1].D=0.5
         lagged.gp_damage_states[1,1].D_visc=0.25;before_lag=arc76_bytes(lagged)
@@ -341,9 +369,10 @@ end
         @test arc76_bytes(lagged)==before_lag
         options=JuBat.CzmOptions(iter_method="arc_length",geo_nonlinear=true,
             viscous_enabled=true,viscous_tau=1.0)
-        @test_throws ArgumentError JuBat.solve_czm_step(mesh,ms,param,JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
-            F_ext=zeros(length(u)),dt_seconds=1.0,sample_time_seconds=0.0),options;
-            czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc)
+        @test_throws ArgumentError JuBat.solve_czm_step(mesh, param, ms;
+            czm=(;load=JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(length(u)),dt_seconds=1.0,sample_time_seconds=0.0),options=options,workspace=JuBat.CZMWorkspace(mesh,param),
+                prestress=nothing,boundary=bc))
         @test arc76_bytes(ms)==before
     end
 
@@ -366,9 +395,10 @@ end
             end
         end
         result=try
-            JuBat.solve_czm_step(mesh,ms,param,JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
-            F_ext=zeros(length(ms.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),opts;
-                czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc)
+            JuBat.solve_czm_step(mesh, param, ms;
+                czm=(;load=JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(length(ms.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),options=opts,workspace=JuBat.CZMWorkspace(mesh,param),
+                    prestress=nothing,boundary=bc))
         finally
             JuBat.mechanical_step_observer[]=nothing
         end
@@ -404,9 +434,10 @@ end
             end
         end
         caught=try
-            JuBat.solve_czm_step(mesh,rejected,param,JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
-            F_ext=zeros(length(rejected.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),opts;
-                czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc)
+            JuBat.solve_czm_step(mesh, param, rejected;
+                czm=(;load=JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(length(rejected.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),options=opts,workspace=JuBat.CZMWorkspace(mesh,param),
+                    prestress=nothing,boundary=bc))
             nothing
         catch err
             err
@@ -426,13 +457,15 @@ end
         # field to isolate buffer routing without asserting J2 switch physics.
         inactive=JuBat.MechState(mesh)
         zero_eig=(dT=zeros(ne),Δsn=zeros(ne),Δsp=zeros(ne))
-        @test JuBat.solve_czm_step(mesh,inactive,param,JuBat.MechanicalLoad(mesh;dT=zero_eig.dT,Δsoc_n=zero_eig.Δsn,Δsoc_p=zero_eig.Δsp,
-            F_ext=zeros(length(inactive.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),elastic;
-            czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc).converged
+        @test JuBat.solve_czm_step(mesh, param, inactive;
+            czm=(;load=JuBat.MechanicalLoad(mesh;dT=zero_eig.dT,Δsoc_n=zero_eig.Δsn,Δsoc_p=zero_eig.Δsp,
+            F_ext=zeros(length(inactive.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),options=elastic,workspace=JuBat.CZMWorkspace(mesh,param),
+                prestress=nothing,boundary=bc)).converged
         inactive.plastic_states=same_plastic;old_plastic=inactive.plastic_states
-        @test JuBat.solve_czm_step(mesh,inactive,param,JuBat.MechanicalLoad(mesh;dT=zero_eig.dT,Δsoc_n=zero_eig.Δsn,Δsoc_p=zero_eig.Δsp,
-            F_ext=zeros(length(inactive.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),elastic;
-            czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc).converged
+        @test JuBat.solve_czm_step(mesh, param, inactive;
+            czm=(;load=JuBat.MechanicalLoad(mesh;dT=zero_eig.dT,Δsoc_n=zero_eig.Δsn,Δsoc_p=zero_eig.Δsp,
+            F_ext=zeros(length(inactive.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),options=elastic,workspace=JuBat.CZMWorkspace(mesh,param),
+                prestress=nothing,boundary=bc)).converged
         @test inactive.plastic_states===old_plastic
     end
 
@@ -459,9 +492,10 @@ end
                 end
             end
             result=try
-                JuBat.solve_czm_step(mesh,ms,param,JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
-            F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0),options;
-                    czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc)
+                JuBat.solve_czm_step(mesh, param, ms;
+                    czm=(;load=JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0),options=options,workspace=JuBat.CZMWorkspace(mesh,param),
+                        prestress=nothing,boundary=bc))
             finally
                 JuBat.mechanical_step_observer[]=nothing
             end
@@ -491,9 +525,10 @@ end
                 failed_before=arc76_bytes(fresh_input);accepted=Ref(0)
                 JuBat.mechanical_step_observer[]=event->(event.phase==:arc_geo_substep && (accepted[]+=1))
                 caught=try
-                    JuBat.solve_czm_step(mesh,fresh_input,param,JuBat.MechanicalLoad(mesh;dT=negative.dT,Δsoc_n=negative.Δsn,Δsoc_p=negative.Δsp,
-            F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0),failed_options;
-                        czm_workspace=JuBat.CZMWorkspace(mesh,param),boundary=bc)
+                    JuBat.solve_czm_step(mesh, param, fresh_input;
+                        czm=(;load=JuBat.MechanicalLoad(mesh;dT=negative.dT,Δsoc_n=negative.Δsn,Δsoc_p=negative.Δsp,
+            F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0),options=failed_options,workspace=JuBat.CZMWorkspace(mesh,param),
+                            prestress=nothing,boundary=bc))
                     nothing
                 catch err
                     err

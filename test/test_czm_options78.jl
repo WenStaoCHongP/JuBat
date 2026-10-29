@@ -135,12 +135,17 @@ end
     end
     gp=JuBat.gp_history_for_step(ms,mesh)
     _,force,_,_=JuBat.assemble_coupled_system(mesh,ms.u_prev,c.param;
-        czm_workspace=JuBat.CZMWorkspace(mesh,c.param),
-        gp_damage_states=gp,visc_beta=1.0,czm_model=c.opt.czm.model)
+        czm=(;workspace=JuBat.CZMWorkspace(mesh,c.param),gp_damage_states=gp,
+            gp_trial_states=nothing,gp_capture=nothing,gp_history_loading=nothing,
+            visc_beta=1.0,
+            options=(;model=c.opt.czm.model,geo_nonlinear=false,j2_plasticity=false),
+            eigenstrain=nothing,committed_plastic_states=nothing,
+            trial_plastic_states=nothing,prestress=nothing))
     force=copy(force);force[bc].=0.0;z=zeros(size(mesh.bulk_element,1))
-    solved=JuBat.solve_czm_step(mesh,ms,c.param,JuBat.MechanicalLoad(mesh;dT=z,Δsoc_n=z,Δsoc_p=z,
-            F_ext=force,dt_seconds=1.0,sample_time_seconds=0.0),c.opt.czm;
-        czm_workspace=JuBat.CZMWorkspace(mesh,c.param))
+    solved=JuBat.solve_czm_step(mesh, c.param, ms;
+        czm=(;load=JuBat.MechanicalLoad(mesh;dT=z,Δsoc_n=z,Δsoc_p=z,
+            F_ext=force,dt_seconds=1.0,sample_time_seconds=0.0),options=c.opt.czm,workspace=JuBat.CZMWorkspace(mesh,c.param),
+            prestress=nothing,boundary=nothing))
     @test solved.converged && ms.mechanics_initialized
     @test maximum(s.D for s in ms.gp_damage_states) > 0.0
     y=JuBat.ModelInitialisation_MultiSPMe(c);before=options78_bytes(ms)

@@ -197,6 +197,29 @@ mutable struct DamageState
     DamageState() = new(0.0, 0.0, 0.0, 0.0, 0.0, false, 0.0)
 end
 
+"""Per-evaluation CZM inputs and trial buffers; accepted history remains in MechState."""
+@with_kw mutable struct CZMVariables{B,D}
+    workspace::CZMWorkspace
+    options::CzmOptions
+    load::MechanicalLoad
+
+    gp_damage_states::Matrix{DamageState}
+    gp_trial_states::Union{Nothing,Matrix{DamageState}}
+    gp_capture::Union{Nothing,NamedTuple}
+    gp_history_loading::Union{Nothing,AbstractMatrix{Bool}}
+
+    visc_beta::Float64
+    eigenstrain::Union{Nothing,NamedTuple}
+    committed_plastic_states::Union{Nothing,Matrix{PlasticState}}
+    trial_plastic_states::Union{Nothing,Matrix{PlasticState}}
+    prestress::Union{Nothing,Vector{NTuple{3,Float64}}}
+
+    boundary::B
+    bc_dofs::D
+    bc_vals::Vector{Float64}
+    rhs::Vector{Float64}
+end
+
 """
     MechState
 
@@ -447,8 +470,8 @@ function update_czm_damage!(case, mech::MechState, variables, T_nodes_carry; czm
 
     # 求解器收敛后在 mech 上原位提交损伤/位移（失败不触碰）
     result = solve_czm_step(
-        czm_mesh, mech, param, load, czm_opt; czm_workspace=czm_workspace,
-        prestress=prestress
+        czm_mesh, param, mech;
+        czm=(;workspace=czm_workspace,options=czm_opt,load,prestress,boundary=nothing)
     )
 
     all(isfinite, result.displacement) || error("CZM solve returned non-finite displacement")

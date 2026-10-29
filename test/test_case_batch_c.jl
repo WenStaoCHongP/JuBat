@@ -194,9 +194,10 @@ end
     eig=(dT=zeros(ne),Δsn=fill(-1.0,ne),Δsp=fill(1.0,ne))
     for _ in 1:2
         # dt=0 at sample time 0 is an explicit static fixture, not a physical-time step.
-        seeded=JuBat.solve_czm_step(m,ms,c.param,JuBat.MechanicalLoad(m;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
-            F_ext=zeros(length(ms.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),c.opt.czm;
-            czm_workspace=w)
+        seeded=JuBat.solve_czm_step(m, c.param, ms;
+            czm=(;load=JuBat.MechanicalLoad(m;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            F_ext=zeros(length(ms.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),options=c.opt.czm,workspace=w,
+                prestress=nothing,boundary=nothing))
         @test seeded.converged
     end
     @test ms.mechanics_initialized
@@ -277,33 +278,45 @@ end
     @test isempty(rt)
     c=fixture_c("gp");m=c.mesh["czm"];ms=JuBat.MechState(m);w=JuBat.CZMWorkspace(m,c.param);ne=size(m.bulk_element,1)
     @test !ms.mechanics_initialized
-    r=JuBat.solve_czm_step(m,ms,c.param,JuBat.MechanicalLoad(m;dT=zeros(ne),Δsoc_n=zeros(ne),Δsoc_p=zeros(ne),
-            F_ext=zeros(2size(m.node,1)),dt_seconds=0.02,sample_time_seconds=0.0),c.opt.czm;czm_workspace=w)
+    r=JuBat.solve_czm_step(m, c.param, ms;
+        czm=(;load=JuBat.MechanicalLoad(m;dT=zeros(ne),Δsoc_n=zeros(ne),Δsoc_p=zeros(ne),
+            F_ext=zeros(2size(m.node,1)),dt_seconds=0.02,sample_time_seconds=0.0),options=c.opt.czm,workspace=w,
+            prestress=nothing,boundary=nothing))
     @test r.converged && ms.mechanics_initialized
     @test all(iszero(s.D) for s in ms.gp_damage_states)
 end
 @testset "Initialized mechanics never reconstructs missing histories" begin
     c=fixture_c("gp");m=c.mesh["czm"];w=JuBat.CZMWorkspace(m,c.param);n=size(m.bulk_element,1);z=zeros(n)
     ms=JuBat.MechState(m)
-    r=JuBat.solve_czm_step(m,ms,c.param,JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
-            F_ext=zeros(2size(m.node,1)),dt_seconds=0.02,sample_time_seconds=0.0),c.opt.czm;czm_workspace=w)
+    r=JuBat.solve_czm_step(m, c.param, ms;
+        czm=(;load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
+            F_ext=zeros(2size(m.node,1)),dt_seconds=0.02,sample_time_seconds=0.0),options=c.opt.czm,workspace=w,
+            prestress=nothing,boundary=nothing))
     @test r.converged && ms.mechanics_initialized && ms.gp_damage_states!==nothing
     @test all(iszero(s.D) for s in ms.gp_damage_states)
     bad=deepcopy(ms);bad.gp_damage_states=nothing;before=mech_numbers(bad)
-    @test_throws ArgumentError JuBat.solve_czm_step(m,bad,c.param,JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
-            F_ext=zeros(2size(m.node,1)),dt_seconds=0.02,sample_time_seconds=0.02),c.opt.czm;czm_workspace=w)
+    @test_throws ArgumentError JuBat.solve_czm_step(m, c.param, bad;
+        czm=(;load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
+            F_ext=zeros(2size(m.node,1)),dt_seconds=0.02,sample_time_seconds=0.02),options=c.opt.czm,workspace=w,
+            prestress=nothing,boundary=nothing))
     @test mech_numbers(bad)==before
     c=fixture_c("geo");c.opt.czm.winding_prestress=false;m=c.mesh["czm"];w=JuBat.CZMWorkspace(m,c.param);n=size(m.bulk_element,1);z=zeros(n);ms=JuBat.MechState(m)
-    r=JuBat.solve_czm_step(m,ms,c.param,JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
-            F_ext=zeros(2size(m.node,1)),dt_seconds=0.02,sample_time_seconds=0.0),c.opt.czm;czm_workspace=w)
+    r=JuBat.solve_czm_step(m, c.param, ms;
+        czm=(;load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
+            F_ext=zeros(2size(m.node,1)),dt_seconds=0.02,sample_time_seconds=0.0),options=c.opt.czm,workspace=w,
+            prestress=nothing,boundary=nothing))
     @test r.converged && ms.mechanics_initialized && ms.plastic_states!==nothing
     bad=deepcopy(ms);bad.plastic_states=nothing;before=mech_numbers(bad)
-    @test_throws ArgumentError JuBat.solve_czm_step(m,bad,c.param,JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
-            F_ext=zeros(2size(m.node,1)),dt_seconds=0.02,sample_time_seconds=0.02),c.opt.czm;czm_workspace=w)
+    @test_throws ArgumentError JuBat.solve_czm_step(m, c.param, bad;
+        czm=(;load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
+            F_ext=zeros(2size(m.node,1)),dt_seconds=0.02,sample_time_seconds=0.02),options=c.opt.czm,workspace=w,
+            prestress=nothing,boundary=nothing))
     @test mech_numbers(bad)==before
     c=fixture_c("geo");m=c.mesh["czm"];w=JuBat.CZMWorkspace(m,c.param);n=size(m.bulk_element,1);z=zeros(n);ms=JuBat.MechState(m);before=mech_numbers(ms)
-    @test_throws ArgumentError JuBat.solve_czm_step(m,ms,c.param,JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
-            F_ext=zeros(2size(m.node,1)),dt_seconds=0.02,sample_time_seconds=0.0),c.opt.czm;czm_workspace=w)
+    @test_throws ArgumentError JuBat.solve_czm_step(m, c.param, ms;
+        czm=(;load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
+            F_ext=zeros(2size(m.node,1)),dt_seconds=0.02,sample_time_seconds=0.0),options=c.opt.czm,workspace=w,
+            prestress=nothing,boundary=nothing))
     @test mech_numbers(ms)==before
     y=JuBat.ModelInitialisation_MultiSPMe(c)
     vars=JuBat.CallModel(c,y,0.0;jacobi="update",mech=ms)[4]

@@ -28,17 +28,19 @@ function output77_fixture(; viscous=true, factors=(1.05,1.05), method="gp_basic"
     committed,trial=JuBat.prepare_plastic_state_buffers(ms,mesh,plasticity)
     beta=viscous ? 1/6 : 1.0
     _,force,_,_=JuBat.assemble_coupled_system(mesh,ms.u_prev,case.param;
-        czm_workspace=JuBat.CZMWorkspace(mesh,case.param),
-        gp_damage_states=gp,
-        visc_beta=beta,czm_model=model,geo_nl=geo,eigenstrain=geo ? eig : nothing,
-        plasticity=plasticity,committed_plastic_states=committed,trial_plastic_states=trial)
+        czm=(;workspace=JuBat.CZMWorkspace(mesh,case.param),gp_damage_states=gp,
+            gp_trial_states=nothing,gp_capture=nothing,gp_history_loading=nothing,
+            visc_beta=beta,options=(;model,geo_nonlinear=geo,j2_plasticity=plasticity),
+            eigenstrain=geo ? eig : nothing,committed_plastic_states=committed,
+            trial_plastic_states=trial,prestress=nothing))
     force=copy(force)
     force[JuBat.mechanical_boundary_dofs(boundary)[1]] .= 0.0
     options=JuBat.CzmOptions(iter_method=method,model=model,geo_nonlinear=geo,j2_plasticity=plasticity,
         viscous_enabled=viscous,viscous_tau=5.0,tol=1e-8)
-    result=JuBat.solve_czm_step(mesh,ms,case.param,JuBat.MechanicalLoad(mesh;dT=z,Δsoc_n=z,Δsoc_p=z,
-            F_ext=force,dt_seconds=1.0,sample_time_seconds=0.0),options;
-        czm_workspace=JuBat.CZMWorkspace(mesh,case.param),boundary=boundary)
+    result=JuBat.solve_czm_step(mesh, case.param, ms;
+        czm=(;load=JuBat.MechanicalLoad(mesh;dT=z,Δsoc_n=z,Δsoc_p=z,
+            F_ext=force,dt_seconds=1.0,sample_time_seconds=0.0),options=options,workspace=JuBat.CZMWorkspace(mesh,case.param),
+            prestress=nothing,boundary=boundary))
     case.mesh["czm"]=mesh
     (;case,mesh,ms,result,selected,options,boundary)
 end
@@ -142,13 +144,18 @@ end
     # A real unloading solve retains history peaks while its current opening falls.
     target=0.5f.ms.u_prev
     _,force,_,_=JuBat.assemble_coupled_system(f.mesh,target,f.case.param;
-        czm_workspace=JuBat.CZMWorkspace(f.mesh,f.case.param),
-        gp_damage_states=f.ms.gp_damage_states,visc_beta=0.0,czm_model="mix")
+        czm=(;workspace=JuBat.CZMWorkspace(f.mesh,f.case.param),
+            gp_damage_states=f.ms.gp_damage_states,gp_trial_states=nothing,
+            gp_capture=nothing,gp_history_loading=nothing,visc_beta=0.0,
+            options=(;model="mix",geo_nonlinear=false,j2_plasticity=false),
+            eigenstrain=nothing,committed_plastic_states=nothing,
+            trial_plastic_states=nothing,prestress=nothing))
     force=copy(force);force[JuBat.mechanical_boundary_dofs(f.boundary)[1]].=0.0
     z=zeros(size(f.mesh.bulk_element,1))
-    r=JuBat.solve_czm_step(f.mesh,f.ms,f.case.param,JuBat.MechanicalLoad(f.mesh;dT=z,Δsoc_n=z,Δsoc_p=z,
-            F_ext=force,dt_seconds=1.0,sample_time_seconds=1.0),f.options;
-        czm_workspace=JuBat.CZMWorkspace(f.mesh,f.case.param),boundary=f.boundary)
+    r=JuBat.solve_czm_step(f.mesh, f.case.param, f.ms;
+        czm=(;load=JuBat.MechanicalLoad(f.mesh;dT=z,Δsoc_n=z,Δsoc_p=z,
+            F_ext=force,dt_seconds=1.0,sample_time_seconds=1.0),options=f.options,workspace=JuBat.CZMWorkspace(f.mesh,f.case.param),
+            prestress=nothing,boundary=f.boundary))
     current_f=(;f...,result=r)
     current=output77_snapshot(current_f;time_s=2.0)
     @test current.gp_separation_n[f.selected,2] < current.gp_damage_states[f.selected,2].δ_max_n

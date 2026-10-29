@@ -176,7 +176,8 @@ function run_diagnosis()
     result=nothing
     try
         result=with_logger(logger) do
-            JuBat.solve_czm_step(mesh,ms,param,load,options;czm_workspace=workspace)
+            JuBat.solve_czm_step(mesh,param,ms;
+                czm=(;workspace,options,load,prestress=nothing,boundary=nothing))
         end
     finally
         JuBat.mechanical_step_observer[]=oldobserver
@@ -195,7 +196,10 @@ function run_diagnosis()
     open(io->TOML.print(io,labels),joinpath(out,"key_points.toml"),"w")
     audit_ws=JuBat.CZMWorkspace(mesh,param)
     _,f_ref,_,_=JuBat.assemble_coupled_system(mesh,snapshot.mech.u_prev,param;
-        czm_workspace=audit_ws,gp_damage_states=initial_gp,visc_beta=0.0,czm_model=options.model)
+        czm=(;workspace=audit_ws,gp_damage_states=initial_gp,
+            gp_trial_states=nothing,gp_capture=nothing,gp_history_loading=nothing,visc_beta=0.0,
+            options=(;model=options.model,geo_nonlinear=false,j2_plasticity=false),
+            eigenstrain=nothing,committed_plastic_states=nothing,trial_plastic_states=nothing,prestress=nothing))
     f_ref=copy(f_ref)
     target=load.F_ext+JuBat.assemble_thermal_chemical_load(mesh,param,load.dT,load.Δsoc_n,load.Δsoc_p)
     f_delta=target-f_ref
@@ -204,7 +208,10 @@ function run_diagnosis()
     audits=Any[]
     for state in sort!(collect(values(Dict(s.point=>s for s in values(saved))));by=s->s.point)
         _,f_int,_,_=JuBat.assemble_coupled_system(mesh,state.u,param;
-            czm_workspace=audit_ws,gp_damage_states=state.gp,visc_beta=0.0,czm_model=options.model)
+            czm=(;workspace=audit_ws,gp_damage_states=state.gp,
+                gp_trial_states=nothing,gp_capture=nothing,gp_history_loading=nothing,visc_beta=0.0,
+                options=(;model=options.model,geo_nonlinear=false,j2_plasticity=false),
+                eigenstrain=nothing,committed_plastic_states=nothing,trial_plastic_states=nothing,prestress=nothing))
         Rlambda=f_ref+state.lambda*f_delta-f_int
         Rtarget=target-f_int
         JuBat.set_czm_residual!(Rlambda,state.u,bc,vals)

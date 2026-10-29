@@ -15,8 +15,12 @@ K = JuBat.bulk_stiffness(mesh,p;kw...)
 f, tangent = JuBat.assemble_bulk_residual_tangent(mesh,u,p;geo_nl=true,eigenstrain=eig,kw...)
 state = JuBat.MechState(mesh)
 state.gp_damage_states = JuBat.gp_history_for_step(state,mesh)
-coupled = JuBat.assemble_coupled_system(mesh,u,p;gp_damage_states=state.gp_damage_states,
-    geo_nl=true,eigenstrain=eig,kw...)
+assembly = (; workspace, gp_damage_states=state.gp_damage_states,
+    gp_trial_states=nothing, gp_capture=nothing, gp_history_loading=nothing,
+    visc_beta=1.0, options=(; model="model1", geo_nonlinear=true, j2_plasticity=false),
+    eigenstrain=eig, committed_plastic_states=nothing,
+    trial_plastic_states=nothing, prestress=nothing)
+coupled = JuBat.assemble_coupled_system(mesh,u,p;czm=assembly)
 mapping = [mesh.czm_submesh.thermal_elem_map[c.host_outer_elem] for c in mesh.cohesive_elements]
 numeric = (;K=Matrix(K),f,tangent=Matrix(tangent),coupled_K=Matrix(coupled[1]),coupled_f=coupled[2],
     separations=coupled[3],tractions=coupled[4],mapping,node=mesh.node,bulk_element=mesh.bulk_element)
@@ -52,8 +56,7 @@ end
     @test other.bulk_asm !== workspace.bulk_asm
     saved_a = deepcopy((workspace.bulk_asm.ke,workspace.bulk_asm.fe,workspace.bulk_asm.nzval))
     saved_mech = deepcopy(state)
-    JuBat.assemble_coupled_system(mesh,2u,p;gp_damage_states=state.gp_damage_states,geo_nl=true,
-        eigenstrain=eig,czm_workspace=other)
+    JuBat.assemble_coupled_system(mesh,2u,p;czm=(;assembly...,workspace=other))
     @test (workspace.bulk_asm.ke,workspace.bulk_asm.fe,workspace.bulk_asm.nzval) == saved_a
     @test state.u_prev == saved_mech.u_prev
     @test [s.D for s in state.damage_states] == [s.D for s in saved_mech.damage_states]
@@ -61,19 +64,22 @@ end
     @test other.bulk_asm.fe !== workspace.bulk_asm.fe
     @test other.bulk_asm.nzval !== workspace.bulk_asm.nzval
     # Reuse A after B overwrote its own buffers; all A results remain exact.
-    again = JuBat.assemble_coupled_system(mesh,u,p;gp_damage_states=state.gp_damage_states,
-        geo_nl=true,eigenstrain=eig,kw...)
+    again = JuBat.assemble_coupled_system(mesh,u,p;czm=assembly)
     @test Matrix(again[1]) == numeric.coupled_K
     @test again[2] == numeric.coupled_f
-    @test_throws UndefKeywordError JuBat.assemble_czm_system(mesh,u,p;czm_workspace=workspace)
-    @test_throws UndefKeywordError JuBat.assemble_coupled_system(mesh,u,p;kw...)
+    @test_throws ErrorException JuBat.assemble_czm_system(mesh,u,p;czm=(;workspace))
+    @test_throws UndefKeywordError JuBat.assemble_coupled_system(mesh,u,p)
     @test_throws ArgumentError JuBat.bulk_stiffness(deepcopy(mesh),p;kw...)
     opt = JuBat.CzmOptions()
     # dt=0 at sample time 0 is an explicit static fixture, not a physical-time step.
-    @test_throws ArgumentError JuBat.solve_czm_step(deepcopy(mesh),state,p,JuBat.MechanicalLoad(mesh;dT=zeros(8),Δsoc_n=zeros(8),Δsoc_p=zeros(8),
-            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0),opt;kw...)
-    @test_throws ArgumentError JuBat.solve_czm_step(mesh,state,deepcopy(p),JuBat.MechanicalLoad(mesh;dT=zeros(8),Δsoc_n=zeros(8),Δsoc_p=zeros(8),
-            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0),opt;kw...)
+    @test_throws ArgumentError JuBat.solve_czm_step(deepcopy(mesh), p, state;
+        czm=(;load=JuBat.MechanicalLoad(mesh;dT=zeros(8),Δsoc_n=zeros(8),Δsoc_p=zeros(8),
+            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0),options=opt,workspace=workspace,
+            prestress=nothing,boundary=nothing))
+    @test_throws ArgumentError JuBat.solve_czm_step(mesh, deepcopy(p), state;
+        czm=(;load=JuBat.MechanicalLoad(mesh;dT=zeros(8),Δsoc_n=zeros(8),Δsoc_p=zeros(8),
+            F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0),options=opt,workspace=workspace,
+            prestress=nothing,boundary=nothing))
 
     strain = zeros(size(mesh.bulk_element,1))
     stress_a = JuBat.recover_bulk_stress_geo(mesh,u,p,strain;kw...)

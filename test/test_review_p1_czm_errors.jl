@@ -29,8 +29,11 @@ function opening_t03a(p,m,e)
 end
 function force_t03a(p,m,bc,u,gp)
     _,f,_,_=JuBat.assemble_coupled_system(m,u,p;
-        czm_workspace=JuBat.CZMWorkspace(m,p),
-        gp_damage_states=gp,visc_beta=1.0,czm_model="mix")
+        czm=(;workspace=JuBat.CZMWorkspace(m,p),gp_damage_states=gp,
+            gp_trial_states=nothing,gp_capture=nothing,gp_history_loading=nothing,
+            visc_beta=1.0,options=(;model="mix",geo_nonlinear=false,j2_plasticity=false),
+            eigenstrain=nothing,committed_plastic_states=nothing,
+            trial_plastic_states=nothing,prestress=nothing))
     force=copy(f); dofs,_=JuBat.mechanical_boundary_dofs(bc)
     force[dofs].=0.0
     return force
@@ -40,13 +43,18 @@ function solve_t03a(method,p,m,bc,ms,force,w;max_iter=50,tol=1e-8)
     if method==:basic
         options=JuBat.CzmOptions(iter_method="basic",model="mix",tol=tol,max_iter=max_iter)
         # dt=0 at sample time 0 is an explicit static fixture, not a physical-time step.
-        return JuBat.solve_czm_step(m,ms,p,JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
-            F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0),options;czm_workspace=w,boundary=bc)
+        return JuBat.solve_czm_step(m, p, ms;
+            czm=(;load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
+            F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0),options=options,workspace=w,
+                prestress=nothing,boundary=bc))
     end
     load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,F_ext=force,
         dt_seconds=0.0,sample_time_seconds=0.0)
-    return JuBat.solve_czm_arc_target_step(m,load,p,ms;czm_workspace=w,boundary=bc,
-        czm_model="mix",max_iter=max_iter,tol=tol)
+    options=JuBat.CzmOptions(model="mix",max_iter=max_iter,tol=tol,
+        fix_inner=true,geo_nonlinear=false,j2_plasticity=false)
+    czm,initial=JuBat.prepare_czm_arc_target_variables(m,p,ms,load,options;
+        czm_workspace=w,boundary=bc,visc_beta=1.0)
+    return JuBat.solve_czm_arc_target_step(m,p,ms,initial;czm)
 end
 function accepted_damage_t03a(p,m,bc,e)
     ms=JuBat.MechState(m)
@@ -64,9 +72,12 @@ end
 function cached_tangent_t03a(p,m,bc,ms,w)
     gp=JuBat.gp_history_for_step(ms,m)
     ws=JuBat.assembly_workspace(m;czm_workspace=w)
-    K,_,_,_=JuBat.assemble_coupled_system(m,ms.u_prev,p;czm_workspace=w,
-        gp_damage_states=gp,gp_trial_states=similar(gp),
-        visc_beta=1.0,czm_model="mix")
+    K,_,_,_=JuBat.assemble_coupled_system(m,ms.u_prev,p;
+        czm=(;workspace=w,gp_damage_states=gp,gp_trial_states=similar(gp),
+            gp_capture=nothing,gp_history_loading=nothing,visc_beta=1.0,
+            options=(;model="mix",geo_nonlinear=false,j2_plasticity=false),
+            eigenstrain=nothing,committed_plastic_states=nothing,
+            trial_plastic_states=nothing,prestress=nothing))
     dofs,vals=JuBat.mechanical_boundary_dofs(bc)
     Kbc,_=JuBat.apply_bc_czm(K,zeros(length(ms.u_prev));bc_dofs=dofs,bc_vals=vals)
     ws.K_bc_factor_matrix=copy(Kbc)
@@ -74,8 +85,11 @@ function cached_tangent_t03a(p,m,bc,ms,w)
 end
 function residual_t03a(p,m,bc,ms,force)
     _,f,_,_=JuBat.assemble_coupled_system(m,ms.u_prev,p;
-        czm_workspace=JuBat.CZMWorkspace(m,p),
-        gp_damage_states=ms.gp_damage_states,visc_beta=0.0,czm_model="mix")
+        czm=(;workspace=JuBat.CZMWorkspace(m,p),gp_damage_states=ms.gp_damage_states,
+            gp_trial_states=nothing,gp_capture=nothing,gp_history_loading=nothing,
+            visc_beta=0.0,options=(;model="mix",geo_nonlinear=false,j2_plasticity=false),
+            eigenstrain=nothing,committed_plastic_states=nothing,
+            trial_plastic_states=nothing,prestress=nothing))
     R=force-f; dofs,vals=JuBat.mechanical_boundary_dofs(bc)
     JuBat.set_czm_residual!(R,ms.u_prev,dofs,vals)
     return norm(R)

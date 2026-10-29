@@ -158,8 +158,8 @@ function main_lu()
                 # Rate-independent quasi-static sequence: no physical-time evolution.
                 load=JuBat.MechanicalLoad(mesh;dT=zeros_e,Δsoc_n=zeros_e,Δsoc_p=zeros_e,
                     F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0)
-                result=JuBat.solve_czm_step(mesh,state,param,load,options;
-                    czm_workspace=workspace,boundary=bc)
+                result=JuBat.solve_czm_step(mesh,param,state;
+                    czm=(;workspace,options,load,prestress=nothing,boundary=bc))
                 @test result.converged
                 if !result.converged
                     rollback = bytes_lu(state)==before
@@ -184,8 +184,10 @@ function main_lu()
                 @test all(s.D>=p.D && s.δ_max_n>=p.δ_max_n && s.δ_max_eff>=p.δ_max_eff
                     for (s,p) in zip(state.gp_damage_states,gp_before))
                 _,fint,_,_=JuBat.assemble_coupled_system(mesh,state.u_prev,param;
-                    czm_workspace=workspace,
-                    gp_damage_states=state.gp_damage_states,visc_beta=0.0,czm_model="model1")
+                    czm=(;workspace=workspace,gp_damage_states=state.gp_damage_states,
+                        gp_trial_states=nothing,gp_capture=nothing,gp_history_loading=nothing,visc_beta=0.0,
+                        options=(;model="model1",geo_nonlinear=false,j2_plasticity=false),
+                        eigenstrain=nothing,committed_plastic_states=nothing,trial_plastic_states=nothing,prestress=nothing))
                 residual=norm((force-fint)[free_dofs])
                 @test residual < options.tol
                 row=record_point("endpoint",1.0,state.u_prev,state.gp_damage_states,residual,0.0)
@@ -224,8 +226,8 @@ function main_lu()
             caught=try
                 load=JuBat.MechanicalLoad(mesh;dT=zeros_e,Δsoc_n=zeros_e,Δsoc_p=zeros_e,
                     F_ext=0.5P0*force_shape,dt_seconds=0.0,sample_time_seconds=0.0)
-                JuBat.solve_czm_step(mesh,state,param,load,options;
-                    czm_workspace=workspace,boundary=bc)
+                JuBat.solve_czm_step(mesh,param,state;
+                    czm=(;workspace,options,load,prestress=nothing,boundary=bc))
                 nothing
             catch err
                 err
