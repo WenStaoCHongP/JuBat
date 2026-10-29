@@ -1,3 +1,4 @@
+# Observer diagnostics are retired; retain production phase results, accepted states and configured snapshots.
 #= Case 2 of czm_cycling_n20: one discharge/rest half-cycle, no charge phase.
 
 Usage: julia -t1 --startup-file=no --project=. example/check_czm_n20_halfcycle.jl RUN_ID [--source-metadata-only]
@@ -129,15 +130,6 @@ function main()
     export_state(outdir,"initial",initial,case)
     snaps=JuBat.CZMSnapshot[]
     current_label=Ref("discharge")
-    pending=Ref{Any}(nothing)
-    previous_observer=JuBat.mechanical_step_observer[]
-    JuBat.mechanical_step_observer[]=function(event)
-        if event.phase==:before
-            pending[]=(phase=current_label[],ms=deepcopy(event.ms),load=deepcopy(event.load))
-        elseif event.phase==:error
-            savebin(joinpath(outdir,"failed_mechanical_input.bin"),pending[])
-        end
-    end
     summary=open(joinpath(outdir,"phase_summary.csv"),"w")
     println(summary,"phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,capacity_Ah,termination_reason,T_max_K,T_mean_end_K,D_max_element,D_mean_element,D_max_gp,Dv_max_gp,n_fractured_gp,hoop_min_Pa,hoop_max_Pa,shear_min_Pa,shear_max_Pa,recovered_element_vm_max_history_Pa,n_recorded_times")
     try
@@ -160,7 +152,6 @@ function main()
     catch err
         savebin(joinpath(outdir,"last_accepted.bin"),runtime["accepted"])
         savebin(joinpath(outdir,"czm_snapshots.bin"),snaps)
-        pending[]===nothing || savebin(joinpath(outdir,"last_mechanical_input.bin"),pending[])
         open(joinpath(outdir,"failure.txt"),"w") do io
             println(io,"phase=",current_label[])
             showerror(io,err,catch_backtrace());println(io)
@@ -168,7 +159,6 @@ function main()
         rethrow()
     finally
         close(summary)
-        JuBat.mechanical_step_observer[]=previous_observer
     end
 end
 

@@ -15,7 +15,7 @@ if "--capture-baseline" in ARGS
     loading="include(joinpath(@__DIR__, \"../src/JuBat.jl\"))"
     needle="result = JuBat.Solve(case)"
     @assert count(loading,original)==1 && count(needle,original)==1
-    capture="chemistry66 = NamedTuple[]\n    result = JuBat.Solve(case; return_final_state=true, chemical_step_observer=ev -> begin\n        ev.kind == :accepted_commit || return\n        push!(chemistry66, (;t_eval=ev.t_eval, y_before=copy(ev.y_before), y_after=copy(ev.y_after)))\n    end)\n    serialize(joinpath(OUT66, \"baseline-result.bin\"), (;result, chemistry=chemistry66, final=deepcopy(result[\"final_state\"].mech)))\n    serialize(joinpath(OUT66, \"baseline-geometry.bin\"), (thermal_nodes=case.mesh[\"thermal2D\"].node, thermal_elements=case.mesh[\"thermal2D\"].element, mechanical_nodes=case.mesh[\"czm\"].node, mechanical_elements=case.mesh[\"czm\"].bulk_element))"
+    capture="result = JuBat.Solve(case; return_final_state=true)\n    serialize(joinpath(OUT66, \"baseline-result.bin\"), (;result, final=deepcopy(result[\"final_state\"].mech)))\n    serialize(joinpath(OUT66, \"baseline-geometry.bin\"), (thermal_nodes=case.mesh[\"thermal2D\"].node, thermal_elements=case.mesh[\"thermal2D\"].element, mechanical_nodes=case.mesh[\"czm\"].node, mechanical_elements=case.mesh[\"czm\"].bulk_element))"
     instrumented=replace(replace(original,loading=>""),needle=>capture)
     write(joinpath(OUT66,"baseline-original-sha256.txt"),bytes2hex(sha256(original)))
     write(joinpath(OUT66,"baseline-instrumented.jl"),instrumented)
@@ -23,6 +23,7 @@ if "--capture-baseline" in ARGS
     exit()
 end
 if "--analyze-baseline" in ARGS
+    # Read only the archived packets below; their chemistry captures are historical.
     prior=deserialize(joinpath(ROOT66,"output","task65_scientific_review","after-production.bin"))
     current=deserialize(joinpath(ROOT66,"output","test_thermal_fem_rotation","baseline-after-capture","baseline-result.bin"))
     b,a=prior.result,current.result

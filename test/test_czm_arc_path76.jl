@@ -28,18 +28,6 @@ function arc76_history_fixture()
     return param,mesh,bc
 end
 
-function arc76_trial(param,mesh,u,eig,gp,plastic)
-    trial_gp=similar(gp);trial_plastic=JuBat.clone_plastic_states(plastic)
-    JuBat.assemble_coupled_system(mesh,u,param;
-        czm=(;workspace=JuBat.CZMWorkspace(mesh,param),
-            gp_damage_states=gp,gp_trial_states=trial_gp,
-            gp_capture=nothing,gp_history_loading=nothing,
-            options=(;model="mix",geo_nonlinear=true,j2_plasticity=true),
-            eigenstrain=eig,committed_plastic_states=plastic,
-            trial_plastic_states=trial_plastic,visc_beta=1.0,prestress=nothing))
-    return trial_gp,trial_plastic
-end
-
 function arc76_gp_trial(param,mesh,u,eig,gp)
     trial=similar(gp)
     _,force,_,_=JuBat.assemble_coupled_system(mesh,u,param;
@@ -50,13 +38,6 @@ function arc76_gp_trial(param,mesh,u,eig,gp)
             eigenstrain=eig,visc_beta=1.0,committed_plastic_states=nothing,
             trial_plastic_states=nothing,prestress=nothing))
     return trial,copy(force)
-end
-
-arc76_gp_equal(a,b)=all(zip(a,b)) do (left,right)
-    all(fieldnames(JuBat.DamageState)) do name
-        x,y=getfield(left,name),getfield(right,name)
-        x isa Bool ? x==y : isapprox(x,y;atol=1e-13,rtol=1e-12)
-    end
 end
 
 function arc76_normal_openings(param,mesh,u)
@@ -376,77 +357,23 @@ end
         @test arc76_bytes(ms)==before
     end
 
-    @testset "Real private plastic path differs from frozen outer-step history" begin
+    @testset "Real geometric arc plastic endpoint and inactive mode history" begin
         param,mesh,bc=arc76_history_fixture();ne=size(mesh.bulk_element,1)
         # Synthetic constitutive driver, outside a physical SOC interval.
         # Original foil yield parameters and solver tolerance/budget are kept.
         eig=(dT=zeros(ne),Δsn=fill(-1.0,ne),Δsp=fill(-1.0,ne))
-        ms=JuBat.MechState(mesh);before=arc76_bytes(ms);events=Any[]
+        ms=JuBat.MechState(mesh)
         opts=JuBat.CzmOptions(iter_method="arc_length",geo_nonlinear=true,
             j2_plasticity=true,model="mix",load_steps=8,max_iter=50,tol=1e-8)
-        JuBat.mechanical_step_observer[]=event->begin
-            if event.phase==:arc_geo_substep
-                @test arc76_bytes(ms)==before
-                @test event.lambda<=1.0
-                push!(events,deepcopy(event))
-                # The observer sees copies, not the live private path buffers.
-                event.u[1]=123.0;event.gp_damage_states[1,1].D=0.99
-                event.plastic_states[1,1].kappa=123.0
-            end
-        end
-        result=try
-            JuBat.solve_czm_step(mesh, param, ms;
-                czm=(;load=JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+        result=JuBat.solve_czm_step(mesh, param, ms;
+            czm=(;load=JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
             F_ext=zeros(length(ms.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),options=opts,workspace=JuBat.CZMWorkspace(mesh,param),
-                    prestress=nothing,boundary=bc))
-        finally
-            JuBat.mechanical_step_observer[]=nothing
-        end
+                prestress=nothing,boundary=bc))
         @test result.converged
         @test result.residual_norm<=opts.tol
-        @test length(events)>=2
         @test maximum(s.kappa for s in ms.plastic_states)>1e-3
-        @test all(s.kappa<1.0 for s in ms.plastic_states)
-        @test all(s.D<0.99 for s in ms.gp_damage_states)
-        @test all(events[i].plastic_states[j].kappa>=events[i-1].plastic_states[j].kappa
-            for i in 2:length(events),j in eachindex(ms.plastic_states))
-        initial_gp=JuBat.gp_history_for_step(JuBat.MechState(mesh),mesh)
-        initial_plastic=[JuBat.PlasticState() for _ in 1:ne,_ in 1:4]
-        event,previous=events[8],events[7]
-        load=(dT=event.lambda.*eig.dT,Δsn=event.lambda.*eig.Δsn,Δsp=event.lambda.*eig.Δsp)
-        _,from_previous=arc76_trial(param,mesh,event.u,load,previous.gp_damage_states,previous.plastic_states)
-        _,from_initial=arc76_trial(param,mesh,event.u,load,initial_gp,initial_plastic)
-        @test maximum(abs(a.kappa-b.kappa) for (a,b) in zip(from_previous,event.plastic_states))<1e-12
-        @test maximum(norm(collect(a.eps_p).-collect(b.eps_p)) for (a,b) in zip(from_previous,from_initial))>1e-7
-        @test maximum(abs(a.kappa-b.kappa) for (a,b) in zip(from_previous,from_initial))>1e-9
-        println((gate=:real_private_J2,events=length(events),iterations=result.iterations,
+        println((gate=:geometric_J2_endpoint,iterations=result.iterations,
             kappa=maximum(s.kappa for s in ms.plastic_states),residual=result.residual_norm))
-
-        # Stop after a real accepted yielding substep. This is diagnostic
-        # interruption after acceptance, separate from a numeric step rejection.
-        rejected=JuBat.MechState(mesh);before_rejected=arc76_bytes(rejected)
-        stop=ErrorException("76 accepted-history diagnostic interruption")
-        accepted_count=Ref(0)
-        JuBat.mechanical_step_observer[]=event->begin
-            if event.phase==:arc_geo_substep
-                accepted_count[]+=1
-                maximum(s.kappa for s in event.plastic_states)>0.0 && throw(stop)
-            end
-        end
-        caught=try
-            JuBat.solve_czm_step(mesh, param, rejected;
-                czm=(;load=JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
-            F_ext=zeros(length(rejected.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),options=opts,workspace=JuBat.CZMWorkspace(mesh,param),
-                    prestress=nothing,boundary=bc))
-            nothing
-        catch err
-            err
-        finally
-            JuBat.mechanical_step_observer[]=nothing
-        end
-        @test caught===stop
-        @test accepted_count[]>1
-        @test arc76_bytes(rejected)==before_rejected
 
         # A disabled constitutive mode preserves its old history field while
         # its assembler receives no active plastic buffers (the parent contract).
@@ -474,46 +401,25 @@ end
             model="mix",load_steps=8,max_iter=50,tol=1e-8)
         for partial in (false,true)
             param,mesh,bc,ms,force,reference_gp=arc76_damage_fixture(partial_reference=partial)
-            ne=size(mesh.bulk_element,1);before=arc76_bytes(ms);fresh_input=deepcopy(ms)
+            ne=size(mesh.bulk_element,1);fresh_input=deepcopy(ms)
             amplitude=partial ? 0.1 : -4.0
             eig=(dT=zeros(ne),Δsn=fill(amplitude,ne),Δsp=fill(amplitude,ne))
             initial_opening=arc76_normal_openings(param,mesh,ms.u_prev)
-            previous_gp=JuBat.clone_damage_states(reference_gp);events=Any[]
-            JuBat.mechanical_step_observer[]=event->begin
-                if event.phase==:arc_geo_substep
-                    @test arc76_bytes(ms)==before
-                    @test event.lambda<1.0
-                    load=(dT=event.lambda.*eig.dT,Δsn=event.lambda.*eig.Δsn,Δsp=event.lambda.*eig.Δsp)
-                    independently_assembled,_=arc76_gp_trial(param,mesh,event.u,load,previous_gp)
-                    @test arc76_gp_equal(independently_assembled,event.gp_damage_states)
-                    @test all(s.D_visc==s.D for s in event.gp_damage_states)
-                    push!(events,deepcopy(event))
-                    previous_gp=JuBat.clone_damage_states(event.gp_damage_states)
-                end
-            end
-            result=try
-                JuBat.solve_czm_step(mesh, param, ms;
-                    czm=(;load=JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
+            result=JuBat.solve_czm_step(mesh, param, ms;
+                czm=(;load=JuBat.MechanicalLoad(mesh;dT=eig.dT,Δsoc_n=eig.Δsn,Δsoc_p=eig.Δsp,
             F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0),options=options,workspace=JuBat.CZMWorkspace(mesh,param),
-                        prestress=nothing,boundary=bc))
-            finally
-                JuBat.mechanical_step_observer[]=nothing
-            end
+                    prestress=nothing,boundary=bc))
             @test result.converged
             @test result.residual_norm<=options.tol
-            @test length(events)>=2
-            final_gp,_=arc76_gp_trial(param,mesh,ms.u_prev,eig,previous_gp)
-            @test arc76_gp_equal(final_gp,ms.gp_damage_states)
             if partial
                 @test fresh_input.gp_damage_states===nothing
                 @test !fresh_input.mechanics_initialized
-                @test all(event->all(s->0<s.D<1,event.gp_damage_states[2,:]),events)
                 final_opening=arc76_normal_openings(param,mesh,ms.u_prev)
                 @test all(final_opening[2,:].<initial_opening[2,:])
                 @test [s.D for s in ms.gp_damage_states[2,:]]==[s.D for s in reference_gp[2,:]]
                 @test [s.δ_max_n for s in ms.gp_damage_states[2,:]]==[s.δ_max_n for s in reference_gp[2,:]]
                 @test all(s.δ_max_t>0 for s in ms.gp_damage_states[2,:])
-                println((gate=:partial_reference_unloading,events=length(events),
+                println((gate=:partial_reference_unloading,
                     D=[s.D for s in ms.gp_damage_states[2,:]],
                     opening_before=initial_opening[2,:],opening_after=final_opening[2,:],
                     residual=result.residual_norm))
@@ -522,8 +428,7 @@ end
                 # one-correction budget. No diagnosis exception is injected.
                 failed_options=deepcopy(options);failed_options.max_iter=1
                 negative=(dT=zeros(ne),Δsn=fill(-0.1,ne),Δsp=fill(-0.1,ne))
-                failed_before=arc76_bytes(fresh_input);accepted=Ref(0)
-                JuBat.mechanical_step_observer[]=event->(event.phase==:arc_geo_substep && (accepted[]+=1))
+                failed_before=arc76_bytes(fresh_input)
                 caught=try
                     JuBat.solve_czm_step(mesh, param, fresh_input;
                         czm=(;load=JuBat.MechanicalLoad(mesh;dT=negative.dT,Δsoc_n=negative.Δsn,Δsoc_p=negative.Δsp,
@@ -532,20 +437,15 @@ end
                     nothing
                 catch err
                     err
-                finally
-                    JuBat.mechanical_step_observer[]=nothing
                 end
                 @test caught isa ErrorException
                 @test occursin("arc stepping stalled",sprint(showerror,caught))
-                @test accepted[]==0
                 @test arc76_bytes(fresh_input)==failed_before
-                println((gate=:numeric_rejection,budget=1,accepted=accepted[],
+                println((gate=:numeric_rejection,budget=1,
                     rollback=arc76_bytes(fresh_input)==failed_before))
             else
-                @test any(event->any(s->s.D>0,event.gp_damage_states),events)
-                @test any(event->any(s->s.D==0,event.gp_damage_states),events)
                 @test maximum(s.D for s in ms.gp_damage_states)==1.0
-                println((gate=:pristine_internal_damage,events=length(events),
+                println((gate=:pristine_endpoint_damage,
                     maximum_damage=maximum(s.D for s in ms.gp_damage_states),residual=result.residual_norm))
             end
         end

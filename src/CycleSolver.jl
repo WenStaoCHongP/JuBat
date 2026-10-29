@@ -115,7 +115,7 @@ end
 # 2. 单阶段求解器
 # ========================================================================
 
-function solve_phase(case::Case, phase_type::PhaseType, t_max::Float64, initial_state::Union{NamedTuple,Nothing}; dt_range::Vector{Float64}=[1.0, 10.0], czm_snapshots::Union{Vector{CZMSnapshot},Nothing}=nothing, czm_cycle::Int=1, czm_phase::String=string(phase_type), chemical_step_observer::Union{Nothing,Function}=nothing,variables::Dict{String,Any}=Dict{String,Any}())
+function solve_phase(case::Case, phase_type::PhaseType, t_max::Float64, initial_state::Union{NamedTuple,Nothing}; dt_range::Vector{Float64}=[1.0, 10.0], czm_snapshots::Union{Vector{CZMSnapshot},Nothing}=nothing, czm_cycle::Int=1, czm_phase::String=string(phase_type),variables::Dict{String,Any}=Dict{String,Any}())
     configured_current=case.opt.Current
     configured_dt=case.opt.dt
     configured_time=case.opt.time
@@ -151,8 +151,7 @@ function solve_phase(case::Case, phase_type::PhaseType, t_max::Float64, initial_
     end
     solve_result = Solve(case; initial_state=phase_state,variables=variables, return_final_state=true,
                          czm_snapshots=czm_snapshots, czm_cycle=czm_cycle,
-                         czm_phase=czm_phase, phase_type=phase_type,
-                         chemical_step_observer=chemical_step_observer)
+                         czm_phase=czm_phase, phase_type=phase_type)
 
     reason = solve_result["termination_reason"]
     reason in ("time_limit", "phase_target_low", "phase_target_high") ||

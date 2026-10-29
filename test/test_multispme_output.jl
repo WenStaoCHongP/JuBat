@@ -133,19 +133,8 @@ reference = mode == "candidate" ? deserialize(reference_file) : Dict{String,Any}
             end
         end
         y0 = heterogeneous_state(c,0.0)
-        events = NamedTuple[]
-        observer = if mode == "candidate"
-            ev -> begin
-                if ev.kind == :accepted_commit
-                    push!(events,(y_before=copy(ev.y_before),y_after=copy(ev.y_after),
-                                  t_start=ev.t_start,t_end=ev.t_end,t_load=ev.t_load))
-                end
-            end
-        else
-            nothing
-        end
         result = JuBat.Solve(c; initial_state=(y=y0,mech=nothing,t_global=0.0),
-            return_final_state=true,chemical_step_observer=observer)
+            return_final_state=true)
         key = "multi_solve_" * mechanics
         stable = Dict(k=>v for (k,v) in scientific_result(result) if startswith(k,"thermal2D ") ||
             k in ("final_state","time [s]","cell current [A]","cell voltage [V]","temperature [K]","termination_reason"))
@@ -158,17 +147,9 @@ reference = mode == "candidate" ? deserialize(reference_file) : Dict{String,Any}
             nt = length(result["time [s]"])
             @test size(profile) == (c.mesh["negative particle"].nlen,ne,nt)
             @test reference[key*"_profile_size"] != size(profile) # Old representative output is rejected.
-            @test length(events) == nt-1
-            @test events[end].y_after == result["final_state"].y
             for e in 1:ne
                 @test profile[:,e,1] == JuBat.extract_element_state(y0,e,c)[c.index["negative particle lithium concentration"]] .* c.param.scale.cn_max
-                # Solve deliberately samples chemistry from the accepted left state.
-                # Check the real production event, not an assumed endpoint refresh.
-                for (i,event) in enumerate(events)
-                    @test profile[:,e,i+1] == JuBat.extract_element_state(event.y_before,e,c)[c.index["negative particle lithium concentration"]] .* c.param.scale.cn_max
-                end
             end
-            @test all(event.t_load == event.t_start for event in events)
         end
     end
 end

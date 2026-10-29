@@ -278,10 +278,6 @@ function apply_czm_dirichlet!(u::AbstractVector{Float64}, bc_dofs::AbstractVecto
     return u
 end
 
-# Optional internal observer for bounded diagnostic capture. It is inert in
-# production and restored by the diagnostic entry point in a finally block.
-const mechanical_step_observer = Ref{Any}(nothing)
-
 # Prepare the actual successful load before publishing any mechanical field.
 # The caller supplies the strain fields actually used by the accepted assembly.
 function commit_czm_state!(ms, mesh, u, damage, gp, strain::NamedTuple;

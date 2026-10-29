@@ -72,13 +72,8 @@ end
     short=JuBat.solve_phase(c,JuBat.PHASE_REST,0.0,a;dt_range=[0.01,0.01])
     @test short.final_state.mech.gp_damage_states===nothing
     @test size(short.final_state.mech.node_ref)==(1,2)
-    rt=Dict{String,Any}();shots=JuBat.CZMSnapshot[];prior=Ref{Any}();history=Ref{Any}();history_values=Ref{Any}();history_aliases=Ref{Any}();numbers=Ref{Any}()
-    observe=ev->if ev.kind==:accepted_commit
-        prior[]=rt["accepted"];numbers[]=mech_numbers(prior[].mech);history[]=rt["history"];history_values[]=deepcopy(history[]);history_aliases[]=copy(history[])
-    end
-    @test_throws ArgumentError JuBat.solve_phase(c,JuBat.PHASE_REST,0.02,a;dt_range=[0.01,0.01],variables=rt,czm_snapshots=shots,chemical_step_observer=observe)
-    @test isassigned(prior) && rt["accepted"]===prior[] && isequal(mech_numbers(rt["accepted"].mech),numbers[])
-    @test rt["history"]===history[] && isequal(rt["history"],history_values[])
-    @test all(rt["history"][k]===history_aliases[][k] for k in keys(history_aliases[])) && isempty(shots)
+    rt=Dict{String,Any}();shots=JuBat.CZMSnapshot[]
+    @test_throws ArgumentError JuBat.solve_phase(c,JuBat.PHASE_REST,0.02,a;dt_range=[0.01,0.01],variables=rt,czm_snapshots=shots)
+    @test isempty(shots)
     @test_throws DimensionMismatch JuBat.ensure_node_ref!(c,short.final_state.mech)
 end

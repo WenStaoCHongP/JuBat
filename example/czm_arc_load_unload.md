@@ -1,5 +1,7 @@
 # JuBat 弧长法加卸载复现试件
 
+> 2026-10-29 当前入口范围：保留真实生产求解的外部载荷目标、解析对照、目标残差、损伤历史不可逆及实际求解失败时的外部状态检查。新输出的 `accepted_points.csv` / `gp_history.csv` 只含外部 endpoint；不再导出私有弧长子步、候选/停止轨迹，也不再注入观察回调异常。下文原运行次数、私有点与回滚注入结论属于历史证据，不能作为本次删改后的验证。[删改前原件归档](../docs/planning-with-files/60_代码简化续议/observer_cleanup_originals_20261029.zip) 保留于 ZIP 的 `worktree/example/`；历史 output 未改。
+
 > 归档路径映射（2026-10-25）：原 `.codex-build/<相对路径>` 已整体迁至 `D:/Graduate student/实验数据/JuBat_workspace_cleanup_20261025_e204f97/workspace/.codex-build/<相对路径>`。历史日志原字节保留；下方绘图命令使用实际归档数据路径。
 
 `czm_arc_load_unload.jl` 使用当前工作树的 `solve_czm_step`、

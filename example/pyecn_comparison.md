@@ -30,10 +30,12 @@ julia -t1 --startup-file=no --project=. example/pyecn_comparison.jl
 | `Q_applied_interval_avg_W` | CN 对相邻原生热源取半和后的区间平均功率；启动 BE 使用当前源；初始行为空 |
 | `heat_interval_start_s` | 当前原始计算区间的起点；初始行为空 |
 | `cell_voltage_V`, `cell_current_A` | 原生电压、电流输出 |
-| `solver_time_normalized`, `solver_interval_dt_s` | 观察器记录的接受态无量纲时间、实际内部区间长度，保留极小子步的信息 |
+| `solver_time_normalized`, `solver_interval_dt_s` | 生产 `variables["history"]["time"]` 的原始无量纲接受时刻及其差分乘 `t0`，保留极小子步的信息 |
 
 `Q_applied_interval_avg_W` 和 `heat_interval_start_s` 在两份温度/热源文件中均指最后一个实际内部区间；若整数秒前存在极小对齐子步，该值不是此前完整一秒的平均功率。实际区间长度见 `solver_interval_dt_s`。
 
 时间口径：温度为区间末的接受态；原生热源由接受的左端状态计算，CN 实际使用新旧热源的半和。原生电压也随该次模型评估记录。JuBat 的 t=0 热源由初始模型真实计算，PyECN 导出器的 t=0 热源未评估、为空，两者不可把空值都视为零。
 
 改变 h 并未匹配两库的壳体/三维边界、材料参数、初始 SOC 或熵热模型。本数据可作曲线比较，不能单凭曲线差异判定任一库有误。
+
+2026-10-29：时间列直接取 `outputType="auto"` 的生产历史有效列，首行为初态、后续包含 BE 首区间；不从秒单位时间回除。整数采样与极小对齐步计数保留，原观察回调与历史之间的独立一致性校验随回调退役。

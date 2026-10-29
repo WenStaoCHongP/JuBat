@@ -1,4 +1,4 @@
-# Capture the real first-phase failure and compare public functions at that state.
+# Replay the archived first-phase failure and compare public functions at that state.
 using Test, LinearAlgebra, Statistics, Serialization, TOML, Printf
 include(joinpath(@__DIR__, "..", "src", "JuBat.jl"))
 
@@ -23,48 +23,6 @@ function voltage_example_case()
     c = JuBat.SetCase(p, o)
     md = JuBat.jellyroll_collector_seed_mesh(c.param; nθ=40, gsorder=2)
     JuBat.setup_thermal2D_mesh(c, md)
-end
-
-function capture_voltage_failure()
-    c = voltage_example_case()
-    JuBat.apply_initial_soc!(c, c.param_dim, 0.65)
-    initial = (y=copy(JuBat.ModelInitialisation_MultiSPMe(c)), mech=nothing, t_global=0.0)
-    # solve_cycling publishes this actual initial continuation record before
-    # calling its first phase; preserve that caller contract for observation.
-    variables = Dict{String,Any}("accepted" => deepcopy(initial))
-    attempt = Ref{Any}(nothing)
-    consumed = Ref{Any}(nothing)
-    failure = ""
-    observer = function(event)
-        if event.kind == :attempt_begin
-            attempt[] = event
-        end
-    end
-    old_observer = JuBat.branch_consumption_observer[]
-    try
-        JuBat.branch_consumption_observer[] = event -> begin
-            consumed[] = (event=deepcopy(event), accepted=deepcopy(variables["accepted"]),
-                          attempt=deepcopy(attempt[]))
-        end
-        # This is solve_cycling's exact first-phase call with the existing
-        # observation keyword. It neither bypasses CallModel's guard nor
-        # changes phase, material, initial state, tolerance or budget.
-        JuBat.solve_phase(c, JuBat.PHASE_DISCHARGE, 0.01, initial;
-            dt_range=[0.01, 0.01], variables=variables, czm_snapshots=nothing,
-            czm_cycle=1, czm_phase="discharge", chemical_step_observer=observer)
-    catch err
-        failure = sprint(showerror, err)
-        println("VOLTAGE_CAPTURE_FAILURE=", failure)
-        occursin("MultiSPMe local voltage mismatch", failure) || rethrow()
-    finally
-        JuBat.branch_consumption_observer[] = old_observer
-    end
-    isempty(failure) && error("specified project environment did not reproduce the voltage failure")
-    consumed[] === nothing && error("failure occurred before branch consumption was observed")
-    record = (case=c, initial=initial, consumed=consumed[], failure=failure,
-              active_project=Base.active_project(), version=string(VERSION))
-    serialize(joinpath(OUT_VOLTAGE, "failure_state.bin"), record)
-    record
 end
 
 function compare_voltage_state(record)
@@ -259,9 +217,7 @@ end
 
 mkpath(OUT_VOLTAGE)
 mode = only(ARGS)
-if mode == "capture"
-    compare_voltage_state(capture_voltage_failure())
-elseif mode == "replay"
+if mode == "replay"
     compare_voltage_state(deserialize(joinpath(OUT_VOLTAGE, "failure_state.bin")))
 elseif mode == "regression"
     c = voltage_example_case()
@@ -281,5 +237,5 @@ elseif mode == "prepare-fixture"
     serialize(VOLTAGE_FIXTURE, data)
     println("VOLTAGE_FIXTURE_PREPARED=", VOLTAGE_FIXTURE)
 else
-    error("expected capture, replay, regression or prepare-fixture")
+    error("expected replay, regression or prepare-fixture")
 end

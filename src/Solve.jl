@@ -1,4 +1,4 @@
-function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,return_final_state::Bool=false,thermal_variables::Union{Dict{String,Any},Nothing}=nothing,thermal_update_fn::Union{Function,Nothing}=nothing,thermal_record::Bool=false,polar_mesh_data::Any=nothing,czm_snapshots::Union{Vector{CZMSnapshot},Nothing}=nothing,czm_cycle::Int=1,czm_phase::String="unknown",phase_type::Union{Nothing,PhaseType}=nothing,chemical_step_observer::Union{Nothing,Function}=nothing,variables::Dict{String,Any}=Dict{String,Any}())
+function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,return_final_state::Bool=false,thermal_variables::Union{Dict{String,Any},Nothing}=nothing,thermal_update_fn::Union{Function,Nothing}=nothing,thermal_record::Bool=false,polar_mesh_data::Any=nothing,czm_snapshots::Union{Vector{CZMSnapshot},Nothing}=nothing,czm_cycle::Int=1,czm_phase::String="unknown",phase_type::Union{Nothing,PhaseType}=nothing,variables::Dict{String,Any}=Dict{String,Any}())
     check_continuous_feedback(case.opt.czm)
     if case.opt.model == "thermal"
             if thermal_variables === nothing
@@ -169,10 +169,6 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     v = 1
     timing_totals = Dict{String,Float64}("spme" => 0.0,"branch" => 0.0,"thermal" => 0.0,"czm" => 0.0,)
     timing_call_count = 0
-    # 5.7.4 返工 P2-2：独立候选/接受/eval 计数器（不复用输出列 v）
-    chem_trial_idx = 0
-    chem_accepted_idx = 0
-
     function accumulate_callmodel_timing!(totals::Dict{String,Float64}, vars::Dict{String, Union{Array{Float64},Float64}})
         totals["spme"] += get(vars, "timing spme solve [s]", 0.0)
         totals["branch"] += get(vars, "timing branch solver [s]", 0.0)
@@ -221,11 +217,6 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     initial_trial = if dt_init > 0.0
         y_c = (M_old - K_old * dt_init) \ (M_old * y0[vc] + F_old * dt_init)
         all(isfinite,y_c) || error("non-finite initial numerical state")
-        if chemical_step_observer !== nothing
-            chemical_step_observer((; kind=:init_BE,h=dt_init,t_eval=t,
-                t_start=t,t_end=t+dt_init,t_load=t,
-                M=M_old,K=K_old,F=F_old,y_before=y0[vc],y_after=y_c,step_variables))
-        end
         vcat(y_c,y_phi)
     else
         nothing
@@ -255,19 +246,12 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     # run the model
     while t < t_end
         # 电化学步
-        # 5.7.4 返工 P2-2：候选开始（独立计数器）
         y_old=variables["accepted"].y
         t_start=t
         t_candidate=min(t+(first_step ? dt_init : dt),RunTime[vt],t_end)
         h_used=t_candidate-t_start
         t_eval=first_step ? t_start : t_candidate
         theta_used=first_step ? 1.0 : theta
-        chem_trial_idx += 1
-        if chemical_step_observer !== nothing
-            chemical_step_observer((; kind = :attempt_begin, h = h_used, t_eval,
-                t_start,t_end=t_candidate,t_load=t_start,
-                trial_idx = chem_trial_idx))
-        end
         if first_step
             M_new,K_new,F_new=M_old,K_old,F_old
         else
@@ -301,13 +285,6 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
         error_y = ErrorEstimation(case, y_old, y_new, dt_min/h_used)
         if !first_step && error_y > 2 * case.opt.dtThreshold && case.opt.dtType == "auto" && t_candidate >= t_start + dt_min * 4
             # reduce dt to dt/2 and recaculate y_new
-            # 5.7.4 返工 P2-2：拒绝（独立计数，不计入库存/接受账本）
-            if chemical_step_observer !== nothing
-                chemical_step_observer((; kind = :rejected, h_used = h_used,
-                    t_eval,t_start,t_end=t_candidate,t_load=t_start,
-                    voltage=step_variables["cell voltage"]*case.param.scale.phi,
-                    error_y = error_y, trial_idx = chem_trial_idx))
-            end
             dt = h_used/2
         else
             # Cutoff decisions belong to accepted candidates. Determine the
@@ -422,11 +399,6 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             else
                 T_nodes_carry
             end
-            if chemical_step_observer !== nothing
-                y_before_ref=y_old[vc]
-                y_after_ref=candidate.y[vc]
-                K_old_ref=K_old; F_old_ref=F_old
-            end
             if record_history
                 Variable_update!(variables["history"],step_variables,v+1;debug_coupling=case.opt.debug_coupling)
                 v += 1
@@ -439,15 +411,6 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             T_nodes_carry=prepared_T_nodes
             y_old=candidate.y
             K_old=prepared_K_old; F_old=prepared_F_old
-            if chemical_step_observer !== nothing
-                chem_accepted_idx += 1
-                chemical_step_observer((;kind=:accepted_commit,h_used=h_used,dt_next=dt,theta=theta_used,
-                    t_eval,t_start,t_end=t_candidate,t_load=t_start,
-                    voltage=step_variables["cell voltage"]*case.param.scale.phi,
-                    trial_idx=chem_trial_idx,accepted_idx=chem_accepted_idx,
-                    M_new=M_new,K_old=K_old_ref,K_new=K_new,F_old=F_old_ref,F_new=F_new,
-                    y_before=y_before_ref,y_after=y_after_ref))
-            end
             t=t_candidate
             first_step=false
             termination_reason=candidate_reason

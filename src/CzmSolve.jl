@@ -8,7 +8,7 @@ include("CzmSolveArcLength.jl")
 
 czm 是含 workspace/options/load/prestress/boundary 五字段的入口 NamedTuple；
 前三项分别为真实 CZMWorkspace/CzmOptions/MechanicalLoad，后两项保持原预应力与边界模式。
-完整 CZMVariables 在算法准备阶段、原 observer 与异常作用域内构造。
+完整 CZMVariables 在算法准备阶段及求解异常作用域内构造。
 load.F_ext 为二维单位高度节点力的无量纲向量：物理 N/m 除 σ_ref*L；若给定高度 H
 上的物理总节点力 N，则除 σ_ref*L*H。坐标与位移除 L。load.dt_seconds 及 viscous_tau
 均为实际物理秒；load.sample_time_seconds 为全局物理采样秒数，不是候选发布时刻。
@@ -39,22 +39,8 @@ function solve_czm_step(czm_mesh::CohesiveMesh, param::Params, ms::MechState; cz
             throw(ArgumentError("radial_slide requires geo_nonlinear=false"))
     end
     inputs = (;workspace=czm_workspace,options=czm_opt,load,prestress,boundary)
-    observer = mechanical_step_observer[]
-    if observer === nothing
-        result = _solve_czm_step_impl(czm_mesh,param,ms;czm=inputs)
-        result.converged && (ms.mechanics_initialized=true)
-        return result
-    end
-    event = (;czm_mesh,ms,param,load,czm_opt,prestress)
-    observer(merge(event,(phase=:before,result=nothing,error=nothing)))
-    result = try
-        _solve_czm_step_impl(czm_mesh,param,ms;czm=inputs)
-    catch err
-        observer(merge(event,(phase=:error,result=nothing,error=err)))
-        rethrow()
-    end
+    result = _solve_czm_step_impl(czm_mesh,param,ms;czm=inputs)
     result.converged && (ms.mechanics_initialized=true)
-    observer(merge(event,(phase=:after,result=result,error=nothing)))
     return result
 end
 

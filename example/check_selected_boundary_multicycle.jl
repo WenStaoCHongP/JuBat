@@ -1,21 +1,7 @@
 #=
-任务63（review1 返工版）：选定基准边界（fixed_xy_S0_E1_omit_a）多循环真实耦合工况入口。
-
-返工内容（review_round1.md B1/B2 + 计划 5.5）：
-- B1/R1 已在 src 修复 endpoint_variant 门控（CzmSolve/Mechanical），本入口显式四字段配置。
-- B1/R2 消费生产循环契约：逐圈构造 CycleResult 并调用 update_soh_and_capacity! /
-  check_cycle_termination（CyclePostProcess.jl 生产函数，SOH≤阈值第二圈起生效、
-  >50% fractured 提前终止）；记录逐圈充/放容量、SOH、Q_abs、EFC 与停止原因。
-  入口校验：--case 未知名称报错；默认仅运行 BRIDGE_1，主线工况须显式指定。
-- B2/R3 电流单位：I_e 为无量纲契约字段（Σw_e·I_e=I_total），物理等效 I_eq_A=I_e·I_typ，
-  权重贡献 I_contrib_A=w_e·I_e·I_typ（5.5 流式记录真实生产消费的 w/A_eff）。
-- B2/R4 证据链：mechanical_step_observer 流式接受步（dt/残差/收敛/D），
-  失败时保存当步输入与最后提交状态；GP 相位末快照补几何/界面/匝号/历史最大分离/
-  线积分权重与末步单元分离/牵引；manifest 补 runner/配置身份、完成/退出状态、
-  热重置前后温度统计；输出入 <case>/review1_rework/，旧目录不覆盖。
-- 5.5 选定单元 thermal_elem=1：branch_consumption_observer 流式记录每次实际分流消费
-  （D_used/A_eff/w/I_e/I_contrib/守恒误差/活动集/单元温度），供损伤—分电流配对图。
-
+选定基准边界（fixed_xy_S0_E1_omit_a）的多循环真实耦合工况入口。
+保留生产 CycleResult/SOH/停止合同、相位结果、末态 GP 历史和区域损伤输出。
+逐次分流消费、力学事件及末次结果牵引/分离诊断已退役。
 用法：julia -t8 --startup-file=no --project=. example/check_selected_boundary_multicycle.jl [--case=BRIDGE_1 ...]
 =#
 include(joinpath(@__DIR__, "check_mechanical_boundary_branches.jl"))
@@ -66,11 +52,11 @@ function export_selected_element_identity(case, outdir)
     return length(coh_ids)
 end
 
-function export_gp_phaseend(case, accepted, outdir, cycle, label, last_result)
+function export_gp_phaseend(case, accepted, outdir, cycle, label)
     ms = accepted.mech
     G = ms.gp_damage_states
     cm = case.mesh["czm"]
-    L, δ_czm, σ_czm = case.param.scale.L, case.param.scale.δ_czm, case.param.scale.σ_czm
+    L, δ_czm = case.param.scale.L, case.param.scale.δ_czm
     rmin, rmax = extrema(hypot.(cm.node[:,1], cm.node[:,2])) .* L
     open(joinpath(outdir, "gp_snapshots_phaseend.csv"), "a") do f
         for k in eachindex(cm.cohesive_elements)
@@ -80,15 +66,11 @@ function export_gp_phaseend(case, accepted, outdir, cycle, label, last_result)
             y = sum(cm.node[ns, 2]) / length(ns) * L
             θ = atan(y, x) < 0 ? atan(y, x) + 2π : atan(y, x)
             turn = cm.czm_submesh.winding_turn[ce.host_outer_elem]
-            sep_n = last_result === nothing ? "" : string(last_result.separation_n[k] * δ_czm)
-            sep_t = last_result === nothing ? "" : string(last_result.separation_t[k] * δ_czm)
-            tr_n = last_result === nothing ? "" : string(last_result.traction_n[k] * σ_czm)
-            tr_t = last_result === nothing ? "" : string(last_result.traction_t[k] * σ_czm)
             for g in 1:size(G,2)
                 s = G[k,g]
                 println(f, "$cycle,$label,$k,$g,$(ce.interface_type),$turn,$x,$y,$(hypot(x,y)),$θ,$(region_of(hypot(x,y), rmin, rmax))," *
                         "$(s.D),$(s.D_visc),$(s.fractured),$(s.δ_max_n*δ_czm),$(s.δ_max_t*δ_czm),$(s.δ_max_eff*δ_czm)," *
-                        "$sep_n,$sep_t,$tr_n,$tr_t,$(ce.length)")
+                        "$(ce.length)")
             end
         end
     end
@@ -119,102 +101,6 @@ function run_case(spec, outdir)
 
     soh_carrier = SohCarrier(Float64[], 0.0)
     manifest_extra = Dict{String,Any}()
-    # --- 双观察点：机械接受步流式 + 选定单元分流消费流式 ---
-    mech_io = open(joinpath(outdir, "mech_step_stream.csv"), "w")
-    println(mech_io, "commit_idx,cycle,phase,t_phase_s,t_cycle_s,dt_s,sample_time_seconds,residual_norm,converged,D_max_elem,D_max_gp")
-    branch_io = open(joinpath(outdir, "selected_element_history.csv"), "w")
-    println(branch_io, "case,cycle,phase,step,t_phase_s,t_cycle_s,thermal_elem,last_mech_commit,area_loss_enabled," *
-        "has_damage_input,D_state_at_eval,D_used,D_committed_after,A_geom,A_eff_used,w_used,I_e,I_eq_A,I_contrib_A," *
-        "I_total_A,sum_I_contrib_A,conservation_abs_err,active_mask,inactive_reason,T_elem_K")
-    commit_idx = 0
-    commit_times = Float64[]
-    commit_D = Float64[]
-    pending_input = Ref{Any}(nothing)
-    last_result = Ref{Any}(nothing)
-    failure_dumped = Ref(false)
-    cur_cycle, cur_phase, phase_offset, phase_elapsed = Ref(0), Ref(""), Ref(0.0), Ref(0.0)
-    branch_count = 0
-    prev_branch_row = Ref{Any}(nothing)
-
-    mech_observer = function(event)
-        if event.phase == :before
-            pending_input[] = event
-        elseif event.phase == :after
-            last_result[] = event.result
-            if event.result.converged
-                commit_idx += 1
-                dt = event.load.dt_seconds
-                phase_elapsed[] += dt
-                t_phase = phase_elapsed[]
-                t_cycle = phase_offset[] + t_phase
-                push!(commit_times, t_cycle)
-                Gp = event.ms.gp_damage_states
-                dgp = maximum(Gp[e,g].D for e in 1:size(Gp,1), g in 1:size(Gp,2))
-                de = maximum(s.D for s in event.ms.damage_states)
-                println(mech_io, "$commit_idx,$(cur_cycle[]),$(cur_phase[]),$t_phase,$t_cycle,$dt,$(event.load.sample_time_seconds)," *
-                        "$(event.result.residual_norm),true,$de,$dgp")
-                push!(commit_D, de)
-                flush(mech_io)
-                pending_input[] = nothing
-            else
-                println(mech_io, "NA,$(cur_cycle[]),$(cur_phase[]),$(phase_elapsed[]),$(phase_offset[]+phase_elapsed[]),NA,$(event.load.sample_time_seconds)," *
-                        "$(event.result.residual_norm),false,NA,NA")
-            end
-        elseif event.phase == :error
-            if !failure_dumped[]
-                failure_dumped[] = true
-                fdir = joinpath(outdir, "failure")
-                mkpath(fdir)
-                open(joinpath(fdir, "failure.txt"), "w") do f
-                    println(f, sprint(showerror, event.error))
-                    println(f, "cycle=$(cur_cycle[]) phase=$(cur_phase[]) t_phase_s=$(phase_elapsed[]) commit_idx=$commit_idx")
-                end
-                pending_input[] === nothing || save_binary(joinpath(fdir, "failed_input.bin"),
-                    (; load=deepcopy(pending_input[].load), ms_before=deepcopy(pending_input[].ms)))
-                save_binary(joinpath(fdir, "last_committed_state.bin"), deepcopy(runtime["accepted"].mech))
-            end
-        end
-        return nothing
-    end
-
-    branch_observer = function(ev)
-        branch_count += 1
-        te = ev.t * t0
-        te_global = phase_offset[] + te
-        last_commit = isempty(commit_times) ? 0 : searchsortedlast(commit_times, te_global + 1e-9)
-        d_state = ev.D_elem === nothing ?
-            JuBat.map_czm_damage_to_thermal(case.mesh["czm"], runtime["accepted"].mech.damage_states,
-                length(ev.areas))[SBM_SELECTED_THERMAL_ELEM] : ev.D_elem[SBM_SELECTED_THERMAL_ELEM]
-        d_used = ev.D_elem === nothing ? "" : string(ev.D_elem[SBM_SELECTED_THERMAL_ELEM])
-        ie = ev.I_e[SBM_SELECTED_THERMAL_ELEM]
-        w1 = ev.w[SBM_SELECTED_THERMAL_ELEM]
-        contrib = w1 * ie * I_typ
-        total = ev.I_total * I_typ
-        sumc = sum(ev.w[e] * ev.I_e[e] * I_typ for e in eachindex(ev.I_e))
-        row = (cycle=cur_cycle[], phase=cur_phase[], step=branch_count, t_phase=te,
-            t_cycle=phase_offset[] + te, elem=SBM_SELECTED_THERMAL_ELEM, last_commit=last_commit,
-            has_damage=ev.D_elem !== nothing, d_state=d_state, d_used=d_used,
-            a_geom=ev.areas[SBM_SELECTED_THERMAL_ELEM], a_eff=ev.A_eff[SBM_SELECTED_THERMAL_ELEM],
-            w=w1, ie=ie, ityp=I_typ, contrib=contrib, total=total, sumc=sumc,
-            cons_err=abs(sumc - total), active=ev.active_mask[SBM_SELECTED_THERMAL_ELEM],
-            inactive_reason=ev.inactive_reason[SBM_SELECTED_THERMAL_ELEM],
-            T_elem=ev.Te_prev[SBM_SELECTED_THERMAL_ELEM])
-        prev = prev_branch_row[]
-        if prev !== nothing  # D_committed_after = 该消费之后下一次消费所见的 D_state
-            write_branch_row(branch_io, spec.id, prev, string(row.d_state))
-        end
-        prev_branch_row[] = row
-        return nothing
-    end
-
-    function flush_last_branch_row()
-        prev = prev_branch_row[]
-        prev === nothing && return nothing
-        write_branch_row(branch_io, spec.id, prev, "")
-        prev_branch_row[] = nothing
-        return nothing
-    end
-
     # --- 逐相位运行（含热重置记录、SOH/终止契约） ---
     steps_io = open(joinpath(outdir, "steps.csv"), "w")
     println(steps_io, "cycle,phase,step,time_s,voltage_V,D_max")
@@ -224,7 +110,7 @@ function run_case(spec, outdir)
         println(f, "cycle,phase,elem,I_e,I_eq_A") end
     open(joinpath(outdir, "gp_snapshots_phaseend.csv"), "w") do f
         println(f, "cycle,phase,elem,gp,iface,winding_turn,x_m,y_m,r_m,theta_rad,region,D,D_visc,fractured," *
-            "delta_max_n_m,delta_max_t_m,delta_max_eff_m,sep_n_m,sep_t_m,traction_n_Pa,traction_t_Pa,length_weight_m") end
+            "delta_max_n_m,delta_max_t_m,delta_max_eff_m,length_weight_m") end
     open(joinpath(outdir, "regional_damage_phaseend.csv"), "w") do f
         println(f, "cycle,phase,iface,region,elements,D_max,D_mean,damaged_elements") end
     open(joinpath(outdir, "cycle_summary.csv"), "w") do f
@@ -238,38 +124,13 @@ function run_case(spec, outdir)
     state = nothing
     completed_cycles, stop_reason, error_text, last_phase_done = 0, "all_cycles_complete", "", ""
     Q_abs_Ah = 0.0
-    old_mech_obs = JuBat.mechanical_step_observer[]
-    old_branch_obs = JuBat.branch_consumption_observer[]
-    pending_committed_event = Ref{Any}(nothing)
-    mechanical_capture = function(event)
-        if event.phase == :after && event.result.converged
-            pending_committed_event[] = event
-        else
-            mech_observer(event)
-        end
-        return nothing
-    end
-    accepted_capture = function(event)
-        if event.kind == :accepted_commit && pending_committed_event[] !== nothing
-            mech_observer(pending_committed_event[])
-            pending_committed_event[] = nothing
-        end
-        return nothing
-    end
-    JuBat.mechanical_step_observer[] = mechanical_capture
-    JuBat.branch_consumption_observer[] = branch_observer
     try
         for cycle in 1:spec.cycles
             cycle_phases = Dict{String,Any}()
             for (label,phase,dur) in phase_specs
-                cur_cycle[], cur_phase[] = cycle, label
-                # t_cycle 修正（2026-10-10）：全局偏移取上一相位末电化学状态（无状态=首相位 0），
-                # 相位内累计复位；观察点写出的 t_phase_s/t_cycle_s 由此恢复各自语义。
-                phase_offset[] = state === nothing ? 0.0 : Float64(state.t_global)
-                phase_elapsed[] = 0.0
                 t0p = time()
                 pr = JuBat.solve_phase(case, phase, dur, state;
-                    variables=runtime, dt_range=cycle_opt.dt_cycle, czm_cycle=cycle, chemical_step_observer=accepted_capture)
+                    variables=runtime, dt_range=cycle_opt.dt_cycle, czm_cycle=cycle)
                 wall = time() - t0p
                 state = pr.final_state
                 cycle_phases[label] = pr
@@ -291,8 +152,7 @@ function run_case(spec, outdir)
                 T_entry=mean(sr["thermal2D temperature at nodes [K]"][:,1])
                 println(phase_io, "$cycle,$label,$(pr.t_start),$(pr.t_end),$(pr.duration),$(pr.terminated_by)," *
                         "$(pr.V_start),$(pr.V_end),$(pr.T_max),$Dm,$Dmean,$(round(wall;digits=1)),false,$T_entry,$T_entry")
-                flush_last_branch_row()
-                export_gp_phaseend(case, runtime["accepted"], outdir, cycle, label, last_result[])
+                export_gp_phaseend(case, runtime["accepted"], outdir, cycle, label)
                 # 区域损伤（半径三分）
                 cm = case.mesh["czm"]
                 rs = [hypot(cm.node[c.nodes_bottom[1],1], cm.node[c.nodes_bottom[1],2]) * case.param.scale.L
@@ -341,13 +201,9 @@ function run_case(spec, outdir)
         error_text = sprint(showerror, err)
         println("[$(spec.id)] FAILED after cycle $completed_cycles (last phase done: $last_phase_done): $error_text")
     finally
-        JuBat.mechanical_step_observer[] = old_mech_obs
-        JuBat.branch_consumption_observer[] = old_branch_obs
-        flush_last_branch_row()
-        close(mech_io); close(branch_io); close(steps_io); close(phase_io)
+        close(steps_io); close(phase_io)
         manifest_extra = Dict("completed_cycles"=>completed_cycles, "stop_reason"=>stop_reason,
             "error"=>error_text, "last_phase_done"=>last_phase_done,
-            "mech_commits"=>commit_idx, "branch_consumptions"=>branch_count,
             "total_wall_s"=>round(time() - t_all; digits=1),
             "Q_abs_Ah"=>Q_abs_Ah, "EFC"=>Q_abs_Ah / 10.0)
     end
@@ -382,26 +238,18 @@ function run_case(spec, outdir)
         println(f, "# $spec.id — review1 rework run\n")
         println(f, "- Boundary: fixed_xy / S0 / E1 / omit_a; constrained nodes $(length(boundary.nodes)) (a free, b via end).")
         println(f, "- Cycles: $completed_cycles/$(spec.cycles); stop=$stop_reason; wall $(round(time()-t_all;digits=1)) s; "
-                  * "mech commits=$commit_idx, branch consumptions=$branch_count.")
+                  * "生产相位与最终状态输出。")
         println(f, "- area_loss=$(spec.area_loss), 温度逐相位继承; nθ=80; gp_basic+τ=5 s.")
         println(f, "- Selected thermal elem $SBM_SELECTED_THERMAL_ELEM: $n_coh_map cohesive elements mapped; final D_elem=$(D_elem_check[SBM_SELECTED_THERMAL_ELEM]).")
         if error_text != ""
             println(f, "- Error: ```$(error_text)```")
         end
-        println(f, "\n证据：run_manifest / constraint_nodes / source_identity(+runner) / selected_element_identity / mech_step_stream / "
-                  * "selected_element_history / steps / phase_summary / phase_end_currents(I_e,I_eq_A) / gp_snapshots_phaseend / "
-                  * "regional_damage / cycle_summary(容量/SOH/Q_abs/EFC) / failure/（如失败）。")
+        println(f, "\n证据：run_manifest / constraint_nodes / source_identity(+runner) / selected_element_identity / "
+                  * "steps / phase_summary / phase_end_currents(I_e,I_eq_A) / gp_snapshots_phaseend / "
+                  * "regional_damage / cycle_summary(容量/SOH/Q_abs/EFC)。")
     end
     println("[$(spec.id)] DONE cycles=$completed_cycles/$(spec.cycles) stop=$stop_reason wall=$(round(time()-t_all;digits=1))s")
     return stop_reason == "all_cycles_complete"
-end
-
-function write_branch_row(io, case_id, r, d_after)
-    println(io, "$case_id,$(r.cycle),$(r.phase),$(r.step),$(r.t_phase),$(r.t_cycle),$(r.elem),$(r.last_commit)," *
-            "$(r.has_damage ? "true" : "false"),$(r.has_damage ? "true" : "false"),$(r.d_state),$(r.d_used),$d_after," *
-            "$(r.a_geom),$(r.a_eff),$(r.w),$(r.ie),$(r.ie*r.ityp),$(r.contrib),$(r.total),$(r.sumc)," *
-            "$(r.cons_err),$(r.active),$(r.inactive_reason),$(r.T_elem)")
-    return nothing
 end
 
 function main(args=ARGS)

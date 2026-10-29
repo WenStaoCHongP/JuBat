@@ -1,3 +1,4 @@
+# Historical saved-input probe; candidate-event tracing is retired. Frozen source gates remain in force.
 # One fixed-target existence probe from the real accepted point5 GP history.
 using LinearAlgebra, Serialization, SHA, TOML, Printf
 const PROBE_ROOT=normpath(joinpath(@__DIR__,".."))
@@ -55,26 +56,10 @@ function run_private_probe()
     end
     write(joinpath(out,"source_diff_before.patch"),read(`git -C $PROBE_ROOT diff --binary HEAD -- src`,String))
     write(joinpath(out,"git_status_before.txt"),read(`git -C $PROBE_ROOT status --short`,String))
-    observations=Any[];stops=Dict{String,Any}[]
-    previous_observer=JuBat.mechanical_step_observer[]
-    JuBat.mechanical_step_observer[]=e->begin
-        if e.phase==:arc_candidate
-            push!(observations,(accepted=e.accepted,residual=e.residual_norm,fraction=e.fraction,mode=string(e.mode)))
-        elseif e.phase==:arc_stop
-            push!(stops,Dict("reason"=>string(e.reason),"corrections"=>e.corrections,
-                "costs"=>Dict(string(k)=>v for (k,v) in e.costs)))
-        end
-    end
-    result=try
+    result=begin
         czm,initial=JuBat.prepare_czm_arc_target_variables(mesh,param,state,deepcopy(load),opt;
             czm_workspace=JuBat.CZMWorkspace(mesh,param),visc_beta=1.0,boundary=nothing)
         JuBat.solve_czm_arc_target_step(mesh,param,state,initial;czm)
-    finally
-        JuBat.mechanical_step_observer[]=previous_observer
-        open(joinpath(out,"target_events.csv"),"w") do io
-            println(io,"accepted,residual,fraction,mode")
-            for row in observations;println(io,join(string.(values(row)),','));end
-        end
     end
     workspace=JuBat.CZMWorkspace(mesh,param)
     _,fint,_,_=JuBat.assemble_coupled_system(mesh,state.u_prev,param;
@@ -101,7 +86,7 @@ function run_private_probe()
         "source_unchanged_83"=>unchanged,"candidate_mode"=>candidate_mode,
         "source_head"=>readchomp(`git -C $PROBE_ROOT rev-parse HEAD`),
         "script_sha256"=>probe_sha(@__FILE__),"snapshot_sha256"=>probe_sha(input),
-        "accepted_point_sha256"=>probe_sha(pointpath),"stops"=>stops,
+        "accepted_point_sha256"=>probe_sha(pointpath),
         "scope"=>"Existence of target equilibrium for the true point5 history, not validation of its physical path or a full cycle")
     open(io->TOML.print(io,record),joinpath(out,"probe_receipt.toml"),"w")
     result.converged && serialize(joinpath(out,"target_state.bin"),state)

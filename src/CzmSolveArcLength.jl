@@ -86,11 +86,6 @@ end
     arc_wall_expired(start_ns::UInt64, limit_seconds::Float64) =
         limit_seconds > 0.0 && (time_ns() - start_ns) * 1e-9 >= limit_seconds
 
-    function arc_observe(event::Function)
-        observer = mechanical_step_observer[]
-        observer === nothing || observer(event())
-    end
-
     arc_merit(residual::Float64, constraint::Float64, radius_sq::Float64,
         tol::Float64) = 0.5 * ((residual / tol)^2 + (constraint / (tol * radius_sq))^2)
 
@@ -558,7 +553,6 @@ end
                 result.residual_norm = committed.residual_norm
                 fill_czm_result!(result, u, trial.damage_states,
                     committed.separations, committed.tractions)
-                arc_observe(() -> (;phase=:arc_stop,reason=:balanced_target,costs=copy(costs),corrections=costs[:corrections]))
                 commit_czm_state!(ms,czm_mesh,u,trial.damage_states,trial.gp_damage_states,
                     mechanical_eigenstrain(czm.load))
                 return result
@@ -601,9 +595,6 @@ end
                 candidate_phi = 0.5 * (candidate_trial.residual_norm/tol)^2
                 candidate_ok = isfinite(candidate_phi) && candidate_phi < phi &&
                     candidate_phi <= (1.0 - 2e-4*α)*phi
-                arc_observe(() -> (;phase=:arc_candidate,attempt=0,accepted=candidate_ok,
-                    lambda=1.0,residual_norm=candidate_trial.residual_norm,constraint_relative=0.0,
-                    gp_history_start=clone_damage_states(gp_damage_start),mode=:target,fraction=α))
                 if candidate_ok
                     u = candidate
                     accepted = true
@@ -635,7 +626,6 @@ end
         result.iterations = corrections
         result.residual_norm = norm(R_start)
         fill_czm_result!(result, u_start, damage_start, separations, tractions)
-        arc_observe(() -> (;phase=:arc_stop,reason=:target_not_converged,costs=copy(costs),corrections=costs[:corrections]))
         return result
     end
 
@@ -978,10 +968,6 @@ end
                         gp_states = trial.gp_damage_states
                         czm.gp_damage_states = gp_states
                         converged_substep = true
-                        arc_observe(() -> (;phase=:arc_substep,attempt=load_step,lambda=load_progress,
-                            u=copy(u),gp_history_start=clone_damage_states(gp_start),
-                            gp_damage_states=clone_damage_states(gp_states),residual_norm=trial.residual_norm,
-                            constraint_relative=abs(arc_constraint)/arc_target_sq,direction_ok))
                         @debug "arc accepted" load_start load_progress u_norm=norm(u) damage_max=maximum(s.D for s in gp_states)
                         previous_u_tangent = u - u_start
                         previous_arc_control = (nominal_increment=delta_nom_current,
@@ -1079,10 +1065,6 @@ end
                         direction_ok = cylindrical_arc_forward(candidate_p, direction_u)
                         candidate_ok = direction_ok && isfinite(candidate_phi) && candidate_phi < phi &&
                             candidate_phi <= (1.0 - 2e-4*fraction)*phi
-                        arc_observe(() -> (;phase=:arc_candidate,attempt=load_step,accepted=candidate_ok,
-                            lambda=candidate.lambda,residual_norm=candidate_trial.residual_norm,
-                            constraint_relative=abs(candidate_g)/arc_target_sq,
-                            gp_history_start=clone_damage_states(gp_start),mode=corrector_mode,fraction))
                         if candidate_ok
                             u, load_progress = candidate.u, candidate.lambda
                             candidate_accepted = true
@@ -1197,7 +1179,6 @@ end
             return corrected
         end
         @warn "CZM arc-length path did not reach a balanced target load" reason=stop_reason load_progress=load_progress attempts=load_step corrections=total_iter residual=R_norm
-        arc_observe(() -> (;phase=:arc_stop,reason=stop_reason,costs=copy(costs),corrections=total_iter))
         return result
     end
 
@@ -1506,13 +1487,6 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, param::Params,
             previous_lambda_tangent = Δλ_step / previous_norm
             push!(lambda_history, λ)
             push!(step_history, Δl_step)
-            observer = mechanical_step_observer[]
-            if observer !== nothing
-                observer((phase=:arc_geo_substep,lambda=λ,u=copy(u),
-                    gp_damage_states=clone_damage_states(gp_start),
-                    plastic_states=plasticity ? clone_plastic_states(committed_plastic_states) : nothing,
-                    residual=last_residual,arc_radius=Δl_step,ms=ms))
-            end
             continue
         end
 

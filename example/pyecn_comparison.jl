@@ -103,24 +103,16 @@ function main()
         @printf("COMPARISON_CONFIG end=3600s dt=1s h=30 ntheta=20 ne=%d nT=%d CZM/area/J2/geo=OFF\n", size(mesh.element, 1), mesh.nlen)
         flush(stdout)
 
-        # Observe accepted times before conversion to seconds loses tiny alignment intervals.
-        solver_times = [0.0]
-        solver_dts = Union{Missing,Float64}[missing]
-        function record_time(event)
-            if event.kind == :accepted_commit
-                push!(solver_times, event.t_end)
-                push!(solver_dts, event.h_used * case.param.scale.t0)
-            end
-        end
+        runtime = Dict{String,Any}()
         started = time_ns()
-        result = JuBat.Solve(case; chemical_step_observer=record_time)
+        result = JuBat.Solve(case; variables=runtime)
         metadata["solve_wall_s"] = (time_ns() - started) * 1e-9
         times = vec(result["time [s]"])
+        solver_times = vec(runtime["history"]["time"][1, 1:length(times)])
+        solver_dts = [missing; diff(solver_times) .* case.param.scale.t0]
         temperatures = result["thermal2D temperature at nodes [K]"]
-        length(solver_times) == length(times) || error("Accepted/output history length mismatch")
         all(isfinite, temperatures) && all(isfinite, times) || error("Non-finite temperature/time history")
         all(>(0.0), diff(solver_times)) || error("Non-increasing accepted solver times")
-        times == solver_times .* case.param.scale.t0 || error("Accepted/output times disagree")
         Tmean = [JuBat.thermal2D_volume_average_temperature(mesh, @view temperatures[:, k]) for k in eachindex(times)]
         Qtotal = vec(result["total heat source [W]"])
         Qcheck = vec(transpose(element_volumes) * (result["heat_source_fields"] .* case.param.scale.q))

@@ -1,3 +1,4 @@
+# Historical saved-input probe; candidate-event tracing is retired. Frozen source gates remain in force.
 # Two bounded same-state diagnostics after the unchanged 2011s production replay.
 using LinearAlgebra, SparseArrays, Serialization, SHA, TOML, Printf
 const CHECK_ROOT=normpath(joinpath(@__DIR__,".."))
@@ -44,24 +45,11 @@ function run_checks()
 
     # Diagnostic 1: one existing fixed-target solver call, with original history/tolerance/budget.
     targetstate=deepcopy(snapshot.mech);before=check_bytes(targetstate)
-    targetevents=Any[];stops=Dict{String,Any}[]
-    oldobserver=JuBat.mechanical_step_observer[]
-    JuBat.mechanical_step_observer[]=e->begin
-        if e.phase==:arc_candidate
-            push!(targetevents,(accepted=e.accepted,residual_norm=e.residual_norm,fraction=e.fraction,mode=string(e.mode)))
-        elseif e.phase==:arc_stop
-            push!(stops,Dict("reason"=>string(e.reason),"corrections"=>e.corrections,
-                "costs"=>Dict(string(k)=>v for (k,v) in e.costs)))
-        end
-    end
-    result=try
+    result=begin
         czm,initial=JuBat.prepare_czm_arc_target_variables(mesh,param,targetstate,deepcopy(load),opt;
             czm_workspace=JuBat.CZMWorkspace(mesh,param),visc_beta=1.0,boundary=nothing)
         JuBat.solve_czm_arc_target_step(mesh,param,targetstate,initial;czm)
-    finally
-        JuBat.mechanical_step_observer[]=oldobserver
     end
-    write_check_csv(joinpath(out,"target_probe","events.csv"),targetevents)
     if result.converged
         _,fint,_,_=JuBat.assemble_coupled_system(mesh,targetstate.u_prev,param;
             czm=(;workspace=auditws,gp_damage_states=targetstate.gp_damage_states,
@@ -80,7 +68,7 @@ function run_checks()
             "reported_residual"=>result.residual_norm,"independent_target_residual"=>independent_residual,
             "max_GP_damage"=>maximum(s.D for s in targetstate.gp_damage_states),
             "state_unchanged_on_failure"=>result.converged || check_bytes(targetstate)==before,
-            "stops"=>stops,"scope"=>"Target equilibrium existence probe; not a connected-history path or full-cycle acceptance"))
+            "scope"=>"Target equilibrium existence probe; not a connected-history path or full-cycle acceptance"))
     end
     println("TARGET_PROBE converged=",result.converged," iterations=",result.iterations,
         " residual=",independent_residual," Dmax=",maximum(s.D for s in targetstate.gp_damage_states));flush(stdout)

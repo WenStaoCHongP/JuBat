@@ -29,10 +29,6 @@ function map_czm_damage_to_thermal(czm_mesh::CohesiveMesh, damage_states::Abstra
 	return D_per_thermal
 end
 
-# 任务63 B2（R4/5.5）：可选分流消费观察点。默认 nothing 惰性；诊断入口在
-# finally 中恢复，生产路径零开销。事件字段见 CallModel_MultiSPMe 内回调处。
-const branch_consumption_observer = Ref{Any}(nothing)
-
 # 任务63 R0-c/M0：球体积平均（FE/高斯口径，与 ElectrodeDiffusion 的 r² 质量装配同一
 # 积分：q = gs.x²·weight·detJ，c_bar = Σ q_gp·c_h(r_gp)/Σ q_gp = 1ᵀMc/1ᵀM1）。
 # 网格必须是 NE/PE 对应的 negative/positive particle 径向网格（Nrn/Nrp 决定），
@@ -118,20 +114,6 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
             "I_total=$I_total (normalized), t=$t (normalized), " *
             "time_s=$(t * case.param.scale.t0); refusing SPMe/thermal assembly")
     end
-
-    # 任务63 B2（R4/5.5）：可选分流消费观察点——每次实际消费后原位回调，惰性无开销。
-    # 事件携带真实消费输入（D_elem、areas）与产出（I_e、w、A_eff、活动集），t 为归一化时间。
-    obs_branch = branch_consumption_observer[]
-    obs_branch === nothing || obs_branch((; t=t, I_total=I_total, areas=areas,
-        D_elem=D_elem_area_loss, I_e=copy(I_e), Vc=Vc, Te_prev=copy(Te_prev),
-        w=copy(variables["thermal2D branch weight"]),
-        A_eff=copy(variables["thermal2D effective area"]),
-        a=copy(variables["thermal2D branch area factor"]),
-        gamma=variables["thermal2D total effective area factor"],
-        I_branch=copy(variables["thermal2D element branch current [A]"]),
-        active_mask=copy(variables["thermal2D active_mask"]),
-        deactivated_mask=copy(variables["thermal2D deactivated_mask"]),
-        inactive_reason=copy(variables["thermal2D inactive_reason"])))
 
     # active_elements：实际分流活动支路索引（面积活跃 ∩ 电压截止；任务59 Q6 裁决）
     variables["active_elements"] = Float64.(findall(==(1.0), variables["thermal2D active_mask"]))

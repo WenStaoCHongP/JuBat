@@ -146,19 +146,17 @@ end
 end
 
 @testset "native short Solve is identical with diagnostics off and on" begin
-    outputs=Any[]; current_calls=Vector{Float64}[]; observer_events=Any[]
+    outputs=Any[]; current_calls=Vector{Float64}[]
     for debug in (false,true)
-        calls=Float64[]; events=Any[]
+        calls=Float64[]
         case=simple_case(debug)
         case.opt.Current=t->(push!(calls,t);0.5)
-        result=JuBat.Solve(case;return_final_state=true,
-            chemical_step_observer=e->push!(events,deepcopy(e)))
+        result=JuBat.Solve(case;return_final_state=true)
         push!(outputs,Dict(k=>v for (k,v) in result if k!="final_state" && (!startswith(k,"timing ") || k=="timing CallModel calls")))
-        push!(current_calls,calls);push!(observer_events,events)
+        push!(current_calls,calls)
         @test all(isfinite,result["cell voltage [V]"])
         @test result["termination_reason"]=="time_limit"
     end
     @test isequal(outputs[1],outputs[2])
     @test current_calls[1]==current_calls[2]
-    @test isequal(observer_events[1],observer_events[2])
 end

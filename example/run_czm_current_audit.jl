@@ -73,27 +73,12 @@ function run_current_audit()
     ENV["JUBAT_EXPORT_FIELD_DATA"] = "1"
     outdir = joinpath(@__DIR__, "..", "output", "czm_cycling", ENV["JUBAT_RUN_TAG"])
     mkpath(outdir)
-    original_observer = JuBat.branch_consumption_observer[]
-    # Evaluation diagnostics include trial calls; accepted history is exported separately.
-    open(joinpath(outdir,"branch_evaluations.csv"),"w") do io
-        println(io,"evaluation,phase_local_time_normalized,I_total_normalized,gamma,D_consumed_max,residual_normalized")
-        count = 0
-        JuBat.branch_consumption_observer[] = event -> begin
-            count += 1
-            println(io,join((count,event.t,event.I_total,event.gamma,maximum(event.D_elem),sum(event.a .* event.I_e)-event.I_total),','))
-            flush(io)
-        end
-        try
-            run = main()
-            serialize(joinpath(outdir,"phase_end_states.bin"), [(cr.cycle_idx,ph.phase_type,ph.final_state) for cr in run.result.cycle_results for ph in (cr.discharge,cr.rest1,cr.charge,cr.rest2)])
-            @assert !run.case.opt.czm.geo_nonlinear && !run.case.opt.czm.j2_plasticity
-            @assert run.case.opt.czm.area_loss_enabled && run.case.opt.czm.viscous_enabled
-            export_current_audit(run)
-            println("CURRENT_AUDIT_EXPORT_COMPLETE: ",outdir)
-        finally
-            JuBat.branch_consumption_observer[] = original_observer
-        end
-    end
+    run = main()
+    serialize(joinpath(outdir,"phase_end_states.bin"), [(cr.cycle_idx,ph.phase_type,ph.final_state) for cr in run.result.cycle_results for ph in (cr.discharge,cr.rest1,cr.charge,cr.rest2)])
+    @assert !run.case.opt.czm.geo_nonlinear && !run.case.opt.czm.j2_plasticity
+    @assert run.case.opt.czm.area_loss_enabled && run.case.opt.czm.viscous_enabled
+    export_current_audit(run)
+    println("CURRENT_AUDIT_EXPORT_COMPLETE: ",outdir)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

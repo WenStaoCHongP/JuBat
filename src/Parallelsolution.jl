@@ -489,7 +489,7 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 	end
 
 	w = A_eff ./ sum(A_eff)
-	# 任务63 B2：暴露真实消费权重/有效面积（ON=A_eff/ΣA_eff，OFF=几何权重），供诊断观察点与结果导出
+	# 任务63 B2：暴露真实消费权重/有效面积（ON=A_eff/ΣA_eff，OFF=几何权重），供结果导出
 	variables["thermal2D branch weight"] = w
 	variables["thermal2D effective area"] = A_eff
 	I_density_target = I_total / gamma

@@ -1,17 +1,9 @@
 #=
-任务62：真实一次完整循环输入采集及独立力学边界重放。
+真实机械输入包的独立边界重放；observer 输入采集入口已退役。
 
-单次入口（Julia 1.11.2，建议 -t1，GKSwstype=100）：
-  julia --startup-file=no --project=. example/check_mechanical_boundary_branches.jl
-
-默认采集完整一次循环：1800s放电→600s静置→1800s充电→600s静置。
-仅调试时使用：--max-steps=1 或 --window-seconds=60；这两项明确属于部分窗口。
-可选命令行参数：--collect-only
-  --packet=<本脚本此前保存的 input_packet.bin> 只重放已采集包，核对源码身份。
-  --max-steps 控制采集的实际已接受机械步数；不改真实自适应 dt。
-
-所有数据写入 @__DIR__/../output/check_mechanical_boundary_branches/。
-该实验隔离同一真实循环载荷下的力学边界效应；不属于容量或寿命验证。
+julia --startup-file=no --project=. example/check_mechanical_boundary_branches.jl --packet=<已有 input_packet.bin>
+保留已保存输入包的身份门、生产求解、残差与外部状态检查，不重新采集载荷。
+输出 @__DIR__/../output/check_mechanical_boundary_branches/。
 =#
 using Printf, Serialization, SHA, Dates, LinearAlgebra, Statistics, TOML, Plots
 include(joinpath(@__DIR__, "..", "src", "JuBat.jl"))
@@ -20,27 +12,16 @@ using .JuBat
 const BC_DIAGNOSTIC_ROOT = normpath(joinpath(@__DIR__, ".."))
 const BC_DIAGNOSTIC_OUTPUT = joinpath(BC_DIAGNOSTIC_ROOT, "output", "check_mechanical_boundary_branches")
 
-struct MechanicalCaptureComplete <: Exception end
-
 function diagnostic_arguments(args)
-    max_steps, window_seconds, packet_path, collect_only = nothing, nothing, nothing, false
+    packet_path = nothing
     for arg in args
-        if startswith(arg, "--max-steps=")
-            max_steps = parse(Int, split(arg, "="; limit=2)[2])
-        elseif startswith(arg, "--window-seconds=")
-            window_seconds = parse(Float64, split(arg, "="; limit=2)[2])
-        elseif startswith(arg, "--packet=")
+        if startswith(arg, "--packet=")
             packet_path = abspath(split(arg, "="; limit=2)[2])
-        elseif arg == "--collect-only"
-            collect_only = true
         else
             throw(ArgumentError("unknown argument: $arg"))
         end
     end
-    max_steps === nothing || max_steps > 0 || throw(ArgumentError("--max-steps must be positive"))
-    window_seconds === nothing || (isfinite(window_seconds) && window_seconds > 0) ||
-        throw(ArgumentError("--window-seconds must be finite and positive"))
-    return (; max_steps, window_seconds, packet_path, collect_only)
+    return (; packet_path)
 end
 
 function serialized_hash(value)
@@ -167,154 +148,6 @@ function diagnostic_cycle_options()
     return JuBat.CycleOption(n_cycles=1,t_charge=1800.0,
         t_discharge=1800.0,t_rest1=600.0,t_rest2=600.0,
         SOC_init=0.65)
-end
-
-function collect_input_packet(settings, outdir, sources)
-    isdefined(JuBat, :mechanical_step_observer) || error("internal mechanical_step_observer seam is required")
-    case = build_collection_case(outdir)
-    runtime = Dict{String,Any}()
-    inputs, baseline_after, baseline_results = Any[], Any[], Any[]
-    pending = Ref{Any}(nothing)
-    elapsed = Ref(0.0)
-    phase_elapsed,phase_offset = Ref(0.0),Ref(0.0)
-    phase_label = Ref("discharge")
-    captured_param, captured_options = Ref{Any}(nothing), Ref{Any}(nothing)
-    failed = Ref{Any}(nothing)
-    old_observer = JuBat.mechanical_step_observer[]
-    old_observer === nothing || error("another mechanical observer is already active")
-    capture_error = Ref("")
-    observer = function(event)
-        if event.phase == :before
-            settings.max_steps===nothing || length(inputs) < settings.max_steps || throw(MechanicalCaptureComplete())
-            dt = event.load.dt_seconds
-            isfinite(dt) && dt > 0 || error("capture received invalid physical dt_seconds=$dt")
-            if captured_param[] === nothing
-                captured_param[] = deepcopy(event.param)
-                captured_options[] = deepcopy(event.czm_opt)
-            end
-            before = deepcopy(event.ms)
-            if !isempty(baseline_after) && isequal(mechanical_state_identity(before),mechanical_state_identity(baseline_after[end]))
-                before = baseline_after[end] # 同一不可修改提交快照共享存储，减少完整循环包内存。
-            end
-            pending[] = (; index=length(inputs) + 1, cycle=1, phase=phase_label[],
-                time_s=phase_offset[] + phase_elapsed[] + dt, phase_time_s=phase_elapsed[] + dt,
-                load=deepcopy(event.load), ms_before=before,
-                prestress=deepcopy(event.prestress))
-        elseif event.phase == :after
-            pending[] === nothing && error("capture :after without :before")
-            if event.result.converged
-                push!(inputs, pending[])
-                push!(baseline_after, deepcopy(event.ms))
-                push!(baseline_results, deepcopy(event.result))
-                elapsed[] = pending[].time_s
-                phase_elapsed[] = pending[].phase_time_s
-            else
-                capture_error[] = "baseline mechanical solve did not converge: $(event.result.residual_norm)"
-                failed[] = pending[]
-            end
-            pending[] = nothing
-        elseif event.phase == :error
-            event.error isa MechanicalCaptureComplete || (capture_error[] = sprint(showerror, event.error))
-        else
-            error("unknown mechanical observer event $(event.phase)")
-        end
-    end
-    stop_reason = "complete_cycle"
-    completed_cycles = 0
-    phases = Any[]
-    chemical_thermal_state = nothing
-    cycle_opt = diagnostic_cycle_options()
-    try
-        pending_committed_event = Ref{Any}(nothing)
-    mechanical_capture = function(event)
-        if event.phase == :after && event.result.converged
-            pending_committed_event[] = event
-        else
-            observer(event)
-        end
-        return nothing
-    end
-    accepted_capture = function(event)
-        if event.kind == :accepted_commit && pending_committed_event[] !== nothing
-            observer(pending_committed_event[])
-            pending_committed_event[] = nothing
-        end
-        return nothing
-    end
-    JuBat.mechanical_step_observer[] = mechanical_capture
-        specs = (("discharge",JuBat.PHASE_DISCHARGE,cycle_opt.t_discharge),
-            ("rest1",JuBat.PHASE_REST,cycle_opt.t_rest1),
-            ("charge",JuBat.PHASE_CHARGE,cycle_opt.t_charge),
-            ("rest2",JuBat.PHASE_REST,cycle_opt.t_rest2))
-        for (label,phase,duration) in specs
-            if settings.window_seconds !== nothing && label != "discharge"
-                stop_reason = "explicit_partial_discharge_window"
-                break
-            end
-            phase_label[],phase_elapsed[] = label,0.0
-            phase_offset[] = chemical_thermal_state===nothing ? 0.0 : Float64(chemical_thermal_state.t_global)
-            t_max = settings.window_seconds===nothing ? duration : settings.window_seconds
-            previous_state_hash = serialized_hash(chemical_thermal_state)
-            phase_result = JuBat.solve_phase(case,phase,t_max,chemical_thermal_state;
-                variables=runtime,dt_range=cycle_opt.dt_cycle, chemical_step_observer=accepted_capture)
-            chemical_thermal_state = phase_result.final_state
-            push!(phases,(; phase=label,start_s=phase_result.t_start,end_s=phase_result.t_end,
-                duration_s=phase_result.duration,current_A=only(unique(phase_result.solve_result["cell current [A]"])),terminated_by=string(phase_result.terminated_by),
-                initial_chemical_thermal_hash=previous_state_hash,final_chemical_thermal_hash=serialized_hash(chemical_thermal_state),
-                case_initial_SOC_setting=cycle_opt.SOC_init,reset_T_before_phase=false))
-            println("CAPTURE_PHASE=$label COMPLETED_PHASES=$(length(phases))/4 TIME_S=$(phase_result.t_end) ACCEPTED_MECHANICAL_STEPS=$(length(inputs))")
-        end
-        completed_cycles = length(phases)==4 ? 1 : 0
-    catch err
-        if err isa MechanicalCaptureComplete
-            stop_reason = "accepted_step_limit"
-        else
-            capture_error[] = sprint(showerror, err)
-            stop_reason = "collection_failed"
-        end
-    finally
-        JuBat.mechanical_step_observer[] = old_observer
-    end
-    # 失败输入单独保留，不能冒充已接受时间窗口。
-    failed_input = failed[] === nothing ? pending[] : failed[]
-    mesh = clone_static_mesh(case.mesh["czm"])
-    param = captured_param[] === nothing ? deepcopy(case.param) : captured_param[]
-    options = captured_options[] === nothing ? deepcopy(case.opt.czm) : captured_options[]
-    config = (; origin="example/czm_cycling.jl one complete cycle", ntheta=80, current_A=5.0,
-        SOC_init=0.65, dt_cycle=cycle_opt.dt_cycle, phase_duration_s=(1800.0,600.0,1800.0,600.0),
-        requested_window_s=settings.window_seconds,
-        max_accepted_steps=settings.max_steps,
-        PCC=(sigma_max_Pa=case.param_dim.PCC.σ_max, tau_max_Pa=case.param_dim.PCC.τ_max,
-            K_n_Pa_per_m=case.param_dim.PCC.K_n, K_t_Pa_per_m=case.param_dim.PCC.K_t,
-            G_c_J_per_m2=case.param_dim.PCC.G_c, G_c_t_J_per_m2=case.param_dim.PCC.G_c_t),
-        NCC=(sigma_max_Pa=case.param_dim.NCC.σ_max, tau_max_Pa=case.param_dim.NCC.τ_max,
-            K_n_Pa_per_m=case.param_dim.NCC.K_n, K_t_Pa_per_m=case.param_dim.NCC.K_t,
-            G_c_J_per_m2=case.param_dim.NCC.G_c, G_c_t_J_per_m2=case.param_dim.NCC.G_c_t),
-        area_loss_enabled=true, temperature_policy="inherit",
-        czm_options=options_identity(options))
-    packet = (; schema="JuBat mechanical boundary packet v2", created_at=string(now()),
-        sources, source_hash=serialized_hash(sources), config, config_hash=serialized_hash(config),
-        mesh, mesh_hash=serialized_hash(static_mesh_identity(mesh)), param,
-        param_hash=serialized_hash(param), options, inputs, baseline_after, baseline_results,
-        failed_input, last_committed=deepcopy(runtime["accepted"].mech), actual_end_time_s=elapsed[],
-        completed_cycles,completed_phases=phases,final_chemical_thermal_state=chemical_thermal_state,
-        stop_reason, collection_error=capture_error[])
-    sha = save_binary(joinpath(outdir, "input_packet.bin"), packet)
-    write_csv(joinpath(outdir, "input_steps.csv"),
-        ("step", "cycle", "phase", "time_s", "phase_time_s", "dt_seconds", "sample_time_seconds", "F_ext_hash", "dT_hash", "delta_soc_n_hash",
-            "delta_soc_p_hash", "before_state_hash", "committed_state_hash", "GP_count", "D_max_GP", "D_max_element"),
-        ((x.index, x.cycle, x.phase, x.time_s, x.phase_time_s, x.load.dt_seconds, x.load.sample_time_seconds, serialized_hash(x.load.F_ext),
-            serialized_hash(x.load.dT), serialized_hash(x.load.Δsoc_n), serialized_hash(x.load.Δsoc_p),
-            serialized_hash(mechanical_state_identity(x.ms_before)),
-            serialized_hash(mechanical_state_identity(packet.baseline_after[k])),
-            length(packet.baseline_after[k].gp_damage_states),
-            maximum(s.D for s in packet.baseline_after[k].gp_damage_states),
-            maximum(s.D for s in packet.baseline_after[k].damage_states)) for (k,x) in enumerate(inputs)))
-    println("INPUT_PACKET_SHA256=$sha")
-    write_csv(joinpath(outdir,"capture_phases.csv"),("phase","start_s","end_s","duration_s","current_A","terminated_by",
-        "initial_chemical_thermal_hash","final_chemical_thermal_hash","case_initial_SOC_setting","reset_T_before_phase"),(Tuple(p) for p in phases))
-    println("CAPTURE_ACCEPTED_STEPS=$(length(inputs)) ACTUAL_END_TIME_S=$(elapsed[]) COMPLETED_CYCLES=$completed_cycles STOP=$stop_reason")
-    return packet, sha
 end
 
 function validate_packet(packet, sources)
@@ -652,8 +485,7 @@ function replay_branch(candidate,boundary,packet,theta,outdir)
     peak_D = -Inf
     last_diagnostics,last_raw = nothing,nothing
     t_start = time_ns()
-    # 关闭采集回调，分支只调用力学求解，绝不回写共同输入包。
-    JuBat.mechanical_step_observer[] === nothing || error("observer unexpectedly active during replay")
+    # 分支只调用力学求解，绝不回写共同输入包。
     for (k,input) in enumerate(packet.inputs)
         before = deepcopy(ms)
         result = nothing
@@ -799,19 +631,14 @@ end
 
 function main(args=ARGS)
     settings = diagnostic_arguments(args)
-    stored_packet = settings.packet_path===nothing ? nothing : open(deserialize,settings.packet_path)
-    is_partial = stored_packet===nothing ?
-        (settings.max_steps!==nothing || settings.window_seconds!==nothing) : stored_packet.completed_cycles!=1
+    stored_packet = open(deserialize,settings.packet_path)
+    is_partial = stored_packet.completed_cycles!=1
     outdir = is_partial ? joinpath(BC_DIAGNOSTIC_OUTPUT,"partial_validation") : BC_DIAGNOSTIC_OUTPUT
     mkpath(outdir)
     sources = source_identity()
     write_csv(joinpath(outdir,"source_identity.csv"),("source_relative_path","sha256"),
         ((s.path,s.sha256) for s in sources))
-    packet,packet_sha = if settings.packet_path === nothing
-        collect_input_packet(settings,outdir,sources)
-    else
-        (stored_packet,bytes2hex(sha256(read(settings.packet_path))))
-    end
+    packet,packet_sha = stored_packet,bytes2hex(sha256(read(settings.packet_path)))
     validate_packet(packet,sources)
     open(joinpath(outdir,"identity.toml"),"w") do io
         TOML.print(io,Dict("schema"=>packet.schema,"source_sha256"=>packet.source_hash,
@@ -821,7 +648,6 @@ function main(args=ARGS)
             "completed_cycles"=>packet.completed_cycles,"completed_phases"=>length(packet.completed_phases),
             "stop_reason"=>packet.stop_reason,"collection_error"=>packet.collection_error))
     end
-    settings.collect_only && return isempty(packet.collection_error)
     return replay_all_branches(packet,packet_sha,outdir)
 end
 

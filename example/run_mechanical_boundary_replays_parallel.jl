@@ -9,7 +9,7 @@
 
 上限：4个独立worker，每个最多2 Julia线程、2 BLAS线程；无共享演化状态或缓存。
 正式输出 output/run_mechanical_boundary_replays_parallel/；烟测输出其 parallel_smoke/。
-冻结的 check_mechanical_boundary_branches.jl 和 src/ 均保持原样。
+只读重放已有输入包；check_mechanical_boundary_branches.jl 的新输入采集入口已退役，历史包和输出不改。
 
 每个进程在反序列化输入包前，先用与采集会话相同的 build_collection_case 序列
 重建一次案例（约6s）。输入包的 param 字段携带 JuBat 模块内匿名编号闭包

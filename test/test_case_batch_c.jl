@@ -5,40 +5,15 @@ mkpath(OUT_C)
 state_numbers(a)=(;y=copy(a.y),mech=mech_numbers(a.mech),t=a.t_global)
 
 if !("--entry-only" in ARGS)
-@testset "C accepted observer slices preserve publication and off/on results" begin
+@testset "C repeated solves preserve the seed and numerical results" begin
     c=fixture_c("gp")
     seed=(y=copy(JuBat.ModelInitialisation_MultiSPMe(c)),
         mech=JuBat.MechState(c.mesh["czm"]),t_global=0.0)
     seed_before=state_numbers(seed)
     off=JuBat.Solve(c;initial_state=seed,return_final_state=true)
-    rt=Dict{String,Any}(); previous=Ref{Any}(); previous_values=Ref{Any}()
-    published_times=Float64[]
-    observer=ev->begin
-        if ev.kind==:attempt_begin
-            previous[]=rt["accepted"]
-            previous_values[]=state_numbers(previous[])
-            @test previous[].t_global ≈ ev.t_start*c.param.scale.t0
-        elseif ev.kind==:accepted_commit
-            vc=1:length(ev.y_before)
-            accepted=rt["accepted"]; accepted_before=state_numbers(accepted)
-            @test ev.y_before == previous_values[].y[vc]
-            @test ev.y_after == accepted.y[vc]
-            @test accepted !== previous[]
-            @test ev.y_before !== ev.y_after
-            @test ev.t_end > ev.t_start
-            @test ev.h_used == ev.t_end-ev.t_start
-            @test ev.t_load == ev.t_start
-            @test accepted.t_global ≈ ev.t_end*c.param.scale.t0
-            push!(published_times,accepted.t_global)
-            @test ev.accepted_idx == length(published_times)
-            fill!(ev.y_before,-123.0)
-            fill!(ev.y_after,-456.0)
-            @test state_numbers(accepted) == accepted_before
-            @test state_numbers(previous[]) == previous_values[]
-        end
-    end
-    on=JuBat.Solve(c;initial_state=seed,variables=rt,return_final_state=true,
-        chemical_step_observer=observer)
+    rt=Dict{String,Any}()
+    on=JuBat.Solve(c;initial_state=seed,variables=rt,return_final_state=true)
+    published_times=vec(on["time [s]"])
     @test length(published_times)>1
     @test all(diff(published_times).>0)
     @test last(published_times)==on["final_state"].t_global
@@ -52,13 +27,8 @@ end
     @test !(:contact in fieldnames(JuBat.MechState))
     for kind in ("gp","geo")
         c=fixture_c(kind); rt=Dict{String,Any}(); shots=JuBat.CZMSnapshot[]
-        mechanical_dt=Float64[]
-        JuBat.mechanical_step_observer[]=ev->(ev.phase==:before && push!(mechanical_dt,ev.load.dt_seconds))
-        r=try
-            JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,0.03,nothing;dt_range=[0.01,0.01],variables=rt,czm_snapshots=shots)
-        finally
-            JuBat.mechanical_step_observer[]=nothing
-        end
+        r=JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,0.03,nothing;dt_range=[0.01,0.01],variables=rt,czm_snapshots=shots)
+        mechanical_dt=[shot.mechanical_dt_s for shot in shots]
         @test isapprox(mechanical_dt,[0.010036,0.019964];rtol=16eps(Float64),atol=1e-15)
         a=r.final_state
         @test state_numbers(a)==state_numbers(rt["accepted"])
@@ -99,75 +69,11 @@ end
     end
 end
 
-@testset "C production preparation failure leaves prior acceptance" begin
-    c=fixture_c("gp");c.opt.debug_coupling=true;original_current=c.opt.Current
-    rt=Dict{String,Any}(); shots=JuBat.CZMSnapshot[]; before=Ref{Any}(); hist=Ref{Any}(); observed=Ref(false)
-    JuBat.mechanical_step_observer[]=ev->begin
-        if ev.phase==:after && ev.result.converged
-            observed[]=true
-            # Real history conversion failure after successful candidate mechanics.
-            rt["history"]["cell voltage"]=zeros(2,size(rt["history"]["cell voltage"],2))
-            before[]=state_numbers(rt["accepted"]);hist[]=deepcopy(rt["history"])
-        end
-    end
-    try
-        @test_throws DimensionMismatch JuBat.solve_phase(c,JuBat.PHASE_CHARGE,0.03,nothing;dt_range=[0.01,0.01],variables=rt,czm_snapshots=shots)
-    finally
-        JuBat.mechanical_step_observer[]=nothing
-    end
-    @test observed[]
-    @test c.opt.Current===original_current
-    @test state_numbers(rt["accepted"])==before[]
-    @test isequal(rt["history"],hist[])
-    @test isempty(shots)
-    # A user callback after publication sees a committed state even if it throws.
-    c=fixture_c("gp");rt=Dict{String,Any}(); seen=Ref{Any}()
-    cb=ev->if ev.kind==:accepted_commit
-        seen[]=state_numbers(rt["accepted"]);error("post-commit observer fixture")
-    end
-    @test_throws ErrorException JuBat.Solve(c;variables=rt,chemical_step_observer=cb)
-    @test state_numbers(rt["accepted"])==seen[]
-end
-
-@testset "C actual chemical rejection is transactional" begin
-    p=JuBat.ChooseCell("Jellyroll");o=JuBat.Option(model="SPMe",Nn=3,Ns=2,Np=3,Nrn=4,Nrp=4,thermalmodel="none",per_element_spme=false)
-    o.Current=t->t<0.006 ? 0.0 : 0.5;o.time=[0.0,0.025];o.dt=[0.001,0.008];o.dtType="auto";o.dtThreshold=1e-10
-    c=JuBat.SetCase(p,o);rt=Dict{String,Any}();shots=JuBat.CZMSnapshot[];saved=Ref{Any}();rejected=Ref(0)
-    cb=ev->begin
-        if ev.kind==:attempt_begin
-            saved[]=(state_numbers(rt["accepted"]),deepcopy(rt["history"]),deepcopy(shots))
-        elseif ev.kind==:rejected
-            rejected[]+=1
-            @test state_numbers(rt["accepted"])==saved[][1]
-            @test isequal(rt["history"],saved[][2])
-            @test shots==saved[][3]
-        end
-    end
-    JuBat.Solve(c;variables=rt,czm_snapshots=shots,chemical_step_observer=cb)
-    @test rejected[]==2
-end
-
-@testset "C real mechanical solver failure is transactional" begin
+@testset "C real mechanical solver failure does not publish snapshots" begin
     c=fixture_c("geo");c.opt.czm.max_iter=1;c.opt.czm.update_interval=1
     a=(y=copy((c.opt.per_element_spme ? JuBat.ModelInitialisation_MultiSPMe(c) : JuBat.ModelInitialisation(c))),mech=deepcopy((haskey(c.mesh,"czm") ? JuBat.MechState(c.mesh["czm"]) : nothing)),t_global=0.0);a.y[c.index["thermal2D temperature"]].=1.2
-    rt=Dict{String,Any}();shots=JuBat.CZMSnapshot[];saved=Ref{Any}();failed=Ref(false)
-    JuBat.mechanical_step_observer[]=ev->begin
-        if ev.phase==:before
-            saved[]=(state_numbers(rt["accepted"]),deepcopy(rt["history"]))
-        elseif ev.phase==:after
-            failed[]=!ev.result.converged
-        elseif ev.phase==:error
-            failed[]=true
-        end
-    end
-    try
-        @test_throws ErrorException JuBat.Solve(c;initial_state=a,variables=rt,czm_snapshots=shots)
-    finally
-        JuBat.mechanical_step_observer[]=nothing
-    end
-    @test failed[]
-    @test state_numbers(rt["accepted"])==saved[][1]
-    @test isequal(rt["history"],saved[][2])
+    rt=Dict{String,Any}();shots=JuBat.CZMSnapshot[]
+    @test_throws ErrorException JuBat.Solve(c;initial_state=a,variables=rt,czm_snapshots=shots)
     @test isempty(shots)
 end
 
@@ -208,16 +114,11 @@ end
     @test maximum(s.kappa for s in ms.plastic_states)>0
     a=(y=copy((c.opt.per_element_spme ? JuBat.ModelInitialisation_MultiSPMe(c) : JuBat.ModelInitialisation(c))),mech=deepcopy(ms),t_global=0.0)
     a=(;a...,t_global=0.1)
-    before=state_numbers(a);branchD=Any[]; rt=Dict{String,Any}()
-    JuBat.branch_consumption_observer[]=ev->push!(branchD,copy(ev.D_elem))
-    try
-        r=JuBat.solve_phase(c,JuBat.PHASE_REST,0.0,a;dt_range=[0.01,0.01],variables=rt)
-        @test mech_numbers(r.final_state.mech)==mech_numbers(ms)
-        @test r.final_state.mech.node_ref !== ms.node_ref
-        @test maximum(s.kappa for s in r.final_state.mech.plastic_states)==maximum(s.kappa for s in ms.plastic_states)
-    finally
-        JuBat.branch_consumption_observer[]=nothing
-    end
+    before=state_numbers(a);rt=Dict{String,Any}()
+    r=JuBat.solve_phase(c,JuBat.PHASE_REST,0.0,a;dt_range=[0.01,0.01],variables=rt)
+    @test mech_numbers(r.final_state.mech)==mech_numbers(ms)
+    @test r.final_state.mech.node_ref !== ms.node_ref
+    @test maximum(s.kappa for s in r.final_state.mech.plastic_states)==maximum(s.kappa for s in ms.plastic_states)
     @test state_numbers(a)==before
     fresh=fixture_c("geo");fresh.opt.czm.winding_prestress=false
     fresh.opt.czm.iter_method="load_substep";fresh.opt.czm.max_iter=200;fresh.opt.czm.tol=1e-8
@@ -239,21 +140,19 @@ end
     for g in axes(G,2);G[e,g]=JuBat.clone_damage_state(peak);end
     ms.gp_damage_states=G
     ms.damage_states=JuBat.aggregate_gp_damage_states(G,JuBat.NCweight(m.czm_submesh.mesh_bonded.gs.order)[1])
-    a=(y=copy((c.opt.per_element_spme ? JuBat.ModelInitialisation_MultiSPMe(c) : JuBat.ModelInitialisation(c))),mech=deepcopy(ms),t_global=0.0);before=state_numbers(a);Dseen=Any[]
-    JuBat.branch_consumption_observer[]=ev->push!(Dseen,copy(ev.D_elem))
-    try
-        r=JuBat.solve_phase(c,JuBat.PHASE_REST,0.02,a;dt_range=[0.01,0.01])
-        @test maximum(first(Dseen))>0
-        @test all(n.D>=old.D for (n,old) in zip(r.final_state.mech.gp_damage_states,a.mech.gp_damage_states))
-        @test r.final_state.mech.mechanics_initialized
-        @test state_numbers(a)==before
-        fresh=fixture_c("gp")
-        rr=JuBat.solve_phase(fresh,JuBat.PHASE_REST,0.02,a;dt_range=[0.01,0.01])
-        @test state_numbers(r.final_state)==state_numbers(rr.final_state)
-        @test isequal(numerical_result(r.solve_result),numerical_result(rr.solve_result))
-    finally
-        JuBat.branch_consumption_observer[]=nothing
-    end
+    a=(y=copy((c.opt.per_element_spme ? JuBat.ModelInitialisation_MultiSPMe(c) : JuBat.ModelInitialisation(c))),mech=deepcopy(ms),t_global=0.0);before=state_numbers(a)
+    vars=JuBat.CallModel(c,copy(a.y),0.0;jacobi="update",mech=a.mech)[4]
+    expected=JuBat.map_czm_damage_to_thermal(m,a.mech.damage_states,size(c.mesh["thermal2D"].element,1))
+    @test maximum(expected)>0
+    @test vars["thermal2D effective area"]==c.mesh["thermal2D element area"].*(1.0.-expected)
+    r=JuBat.solve_phase(c,JuBat.PHASE_REST,0.02,a;dt_range=[0.01,0.01])
+    @test all(n.D>=old.D for (n,old) in zip(r.final_state.mech.gp_damage_states,a.mech.gp_damage_states))
+    @test r.final_state.mech.mechanics_initialized
+    @test state_numbers(a)==before
+    fresh=fixture_c("gp")
+    rr=JuBat.solve_phase(fresh,JuBat.PHASE_REST,0.02,a;dt_range=[0.01,0.01])
+    @test state_numbers(r.final_state)==state_numbers(rr.final_state)
+    @test isequal(numerical_result(r.solve_result),numerical_result(rr.solve_result))
 end
 end
 
@@ -261,14 +160,7 @@ end
     @test all(!isdefined(JuBat,n) for n in (:AcceptedState,:AcceptedStamp,:PhaseInputs,:initial_accepted_state,:phase_inputs,:replace_accepted,:accepted_from_step))
     p=JuBat.ChooseCell("Jellyroll");o=JuBat.Option(model="SPMe",Nn=3,Ns=2,Np=3,Nrn=4,Nrp=4,thermalmodel="none",per_element_spme=false)
     o.Current=_ ->0.5;o.time=[0.0,0.02];o.dt=[0.01,0.01];o.dtType="constant"
-    c=JuBat.SetCase(p,o);c.opt.y0=copy(JuBat.ModelInitialisation(c));seed=copy(c.opt.y0);rt=Dict{String,Any}();seen=Ref(false)
-    cb=ev->if ev.kind==:init_BE
-        seen[]=true
-        @test !haskey(rt,"accepted") && !haskey(rt,"history")
-        error("copy boundary fixture")
-    end
-    @test_throws ErrorException JuBat.Solve(c;variables=rt,chemical_step_observer=cb)
-    @test seen[] && c.opt.y0==seed && isempty(rt)
+    c=JuBat.SetCase(p,o);c.opt.y0=copy(JuBat.ModelInitialisation(c));seed=copy(c.opt.y0)
     valid=JuBat.Solve(c;return_final_state=true)
     @test valid["final_state"].y !== c.opt.y0 && c.opt.y0==seed
     # A real electrochemical module can produce non-finite voltage with finite y;

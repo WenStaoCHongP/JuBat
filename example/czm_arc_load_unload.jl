@@ -1,3 +1,4 @@
+# Current exports contain external endpoints only; private continuation and injected-stop diagnostics are retired.
 #=
 Force load -> unload -> reload using JuBat's production nongeometric arc solver.
 This is a locally clamped Q4/COH2D4 material benchmark, not a battery cycle.
@@ -103,10 +104,9 @@ function main_lu()
             "young_modulus_czm"=>E,"nu"=>nu,
             "git_head"=>readchomp(`git -C $ROOT_LU rev-parse HEAD`),"julia_version"=>string(VERSION)))
     end
-    endpoints = Any[]; points = Any[]; histories = Any[]; stops = Any[]
-    oldobserver = JuBat.mechanical_step_observer[]
+    endpoints = Any[]; points = Any[]; histories = Any[]
     peak_history = Ref(0.0)
-    active_step = Ref(0); substeps = Ref(0); previous_force = Ref(0.0)
+    active_step = Ref(0); previous_force = Ref(0.0)
     phase_start_force = Ref(0.0); phase_target_force = Ref(0.0)
     globalpoint = Ref(0)
     function record_point(kind,lambda,u,gp,residual,constraint)
@@ -137,23 +137,10 @@ function main_lu()
     @testset "JuBat force load-unload-reload" begin
         try
             for (step,ratio) in enumerate(ratios)
-                active_step[]=step;substeps[]=0
+                active_step[]=step
                 phase_start_force[]=previous_force[];phase_target_force[]=ratio*P0
                 before=bytes_lu(state)
                 gp_before=JuBat.gp_history_for_step(state,mesh)
-                JuBat.mechanical_step_observer[] = event -> begin
-                    if event.phase == :arc_substep
-                        @test bytes_lu(state)==before
-                        @test event.direction_ok
-                        @test event.residual_norm < options.tol
-                        substeps[]+=1
-                        record_point("arc_substep",event.lambda,event.u,event.gp_damage_states,
-                            event.residual_norm,event.constraint_relative)
-                    elseif event.phase == :arc_stop
-                        push!(stops,(step=step,phase=phases[step],reason=string(event.reason),
-                            corrections=event.corrections))
-                    end
-                end
                 force=phase_target_force[]*force_shape
                 # Rate-independent quasi-static sequence: no physical-time evolution.
                 load=JuBat.MechanicalLoad(mesh;dT=zeros_e,Δsoc_n=zeros_e,Δsoc_p=zeros_e,
@@ -167,13 +154,9 @@ function main_lu()
                     open(joinpath(OUT_LU,"failed_target.toml"),"w") do io
                         TOML.print(io,Dict("step"=>step,"phase"=>phases[step],"force_ratio"=>ratio,
                             "converged"=>false,"completed_targets"=>length(endpoints),"total_targets"=>length(ratios),
-                            "reason"=>last(stops).reason,
                             "result_residual"=>result.residual_norm,"iterations"=>result.iterations,
-                            "accepted_private_substeps"=>substeps[],"old_state_preserved"=>rollback,
-                            "remaining_stages_executed"=>false,
-                            "last_private_damage"=>last(points).damage_max,
-                            "last_private_lambda"=>last(points).lambda,
-                            "last_private_force_error"=>last(points).total_force_nd-last(points).analytic_force_nd))
+                            "old_state_preserved"=>rollback,
+                            "remaining_stages_executed"=>false))
                     end
                     serialize(joinpath(OUT_LU,"failed_input.bin"),
                         (;mesh,param,state=deepcopy(state),force,options,boundary=bc))
@@ -193,9 +176,9 @@ function main_lu()
                 row=record_point("endpoint",1.0,state.u_prev,state.gp_damage_states,residual,0.0)
                 push!(endpoints,merge((step=step,phase=phases[step],force_ratio=ratio),
                     Base.structdiff(row,NamedTuple{(:point,:step,:phase,:kind,:published,:lambda)}),
-                    (arc_substeps=substeps[],iterations=result.iterations)))
-                @printf("%2d %-21s P/P0=%.6f gap/d0=%.6f D=%.9f residual=%.3e arc=%d\n",
-                    step,phases[step],ratio,row.opening_czm/ip.δ_0,row.damage_max,residual,substeps[])
+                    (iterations=result.iterations,)))
+                @printf("%2d %-21s P/P0=%.6f gap/d0=%.6f D=%.9f residual=%.3e\n",
+                    step,phases[step],ratio,row.opening_czm/ip.δ_0,row.damage_max,residual)
                 previous_force[]=phase_target_force[]
             end
             peak=endpoints[5]
@@ -209,36 +192,9 @@ function main_lu()
             for r in endpoints[6:13]
                 @test isapprox(r.total_force_nd,peak.analytic_unload_stiffness_nd*r.opening_nd;atol=2e-9,rtol=2e-7)
             end
-            @test sum(r.arc_substeps for r in endpoints)>0
-            @test any(r.arc_substeps>0 for r in endpoints if r.phase=="unloading")
-            @test any(r.arc_substeps>0 for r in endpoints if r.phase=="reload_within_peak")
-
-            # Deliberately interrupt after a real accepted private arc substep.
-            # This checks atomic publication, not numerical-failure recovery.
-            saved=bytes_lu(state);interrupted=Ref(false)
-            diagnostic_stop=ErrorException("load-unload rollback diagnostic")
-            JuBat.mechanical_step_observer[]=event->begin
-                if event.phase==:arc_substep
-                    interrupted[]=true
-                    throw(diagnostic_stop)
-                end
-            end
-            caught=try
-                load=JuBat.MechanicalLoad(mesh;dT=zeros_e,Δsoc_n=zeros_e,Δsoc_p=zeros_e,
-                    F_ext=0.5P0*force_shape,dt_seconds=0.0,sample_time_seconds=0.0)
-                JuBat.solve_czm_step(mesh,param,state;
-                    czm=(;workspace,options,load,prestress=nothing,boundary=bc))
-                nothing
-            catch err
-                err
-            end
-            @test caught === diagnostic_stop
-            @test interrupted[]
-            @test bytes_lu(state)==saved
         finally
-            JuBat.mechanical_step_observer[]=oldobserver
             for (name,rows) in (("endpoints.csv",endpoints),("accepted_points.csv",points),
-                    ("gp_history.csv",histories),("solver_stops.csv",stops))
+                    ("gp_history.csv",histories))
                 open(joinpath(OUT_LU,name),"w") do io
                     isempty(rows) && return
                     println(io,join(string.(keys(first(rows))),','))
@@ -271,7 +227,6 @@ function main_lu()
         "Kt_czm"=>ip.K_t,"gap_scale_L_over_delta_czm"=>scale_gap,
         "sigma_czm_Pa"=>param.scale.σ_czm,"length_scale_m"=>param.scale.L,
         "delta_czm_m"=>param.scale.δ_czm,"young_modulus_czm"=>E,"nu"=>nu,
-        "arc_substeps"=>sum(r.arc_substeps for r in endpoints),
         "max_endpoint_residual"=>maximum(r.residual_norm for r in endpoints),
         "max_analytic_force_error"=>maximum(abs(r.total_force_nd-r.analytic_force_nd) for r in points),
         "max_analytic_damage_error"=>maximum(abs(r.damage_max-r.analytic_damage) for r in points),
@@ -280,7 +235,7 @@ function main_lu()
         TOML.print(io,configuration)
     end
     write(joinpath(OUT_LU,"git_status.txt"),read(`git -C $ROOT_LU status --short`,String))
-    println("PASS: ",length(endpoints)," force targets, ",configuration["arc_substeps"]," accepted arc substeps")
+    println("PASS: ",length(endpoints)," force targets")
 end
 
 try

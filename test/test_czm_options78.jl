@@ -53,22 +53,21 @@ end
             mech=JuBat.MechState(c.mesh["czm"]),t_global=7.0)
         history=Dict("sentinel"=>[9.0]);cache=JuBat.CZMWorkspace(c.mesh["czm"],c.param)
         rt=Dict{String,Any}("accepted"=>seed,"history"=>history,"czm_workspace"=>cache)
-        snapshots=JuBat.CZMSnapshot[];events=Ref(0)
+        snapshots=JuBat.CZMSnapshot[]
         seed_before=options78_bytes(seed);history_before=options78_bytes(history)
         param_before=options78_bytes((c.param,c.param_dim))
         time=c.opt.time;dt=c.opt.dt;current=c.opt.Current
         c.opt.czm.continuous_feedback=true
-        observer=_ -> (events[]+=1)
         err=options78_error(() -> entry==:direct ?
-            JuBat.Solve(c;initial_state=seed,variables=rt,czm_snapshots=snapshots,chemical_step_observer=observer) :
+            JuBat.Solve(c;initial_state=seed,variables=rt,czm_snapshots=snapshots) :
             JuBat.solve_phase(c,JuBat.PHASE_CHARGE,0.025,seed;
-                variables=rt,dt_range=[0.01,0.01],czm_snapshots=snapshots,chemical_step_observer=observer))
+                variables=rt,dt_range=[0.01,0.01],czm_snapshots=snapshots))
         @test err isa ArgumentError
         @test err isa Exception && occursin("continuous_feedback",sprint(showerror,err))
         @test rt["accepted"] === seed && options78_bytes(seed) == seed_before
         @test rt["history"] === history && options78_bytes(history) == history_before
         @test rt["czm_workspace"] === cache
-        @test isempty(snapshots) && events[] == 0
+        @test isempty(snapshots)
         @test options78_bytes((c.param,c.param_dim)) == param_before
         @test c.opt.time === time && c.opt.dt === dt && c.opt.Current === current
         @test c.opt.czm.continuous_feedback && c.opt.czm.area_loss_enabled == area_loss
@@ -149,27 +148,24 @@ end
     @test solved.converged && ms.mechanics_initialized
     @test maximum(s.D for s in ms.gp_damage_states) > 0.0
     y=JuBat.ModelInitialisation_MultiSPMe(c);before=options78_bytes(ms)
-    records=Any[];prior=JuBat.branch_consumption_observer[]
-    JuBat.branch_consumption_observer[]=ev -> push!(records,deepcopy(ev))
-    try
-        for enabled in (false,true)
-            c.opt.czm.area_loss_enabled=enabled
-            JuBat.CallModel(c,copy(y),0.0;jacobi="update",mech=ms)
-            @test !c.opt.czm.continuous_feedback
-        end
-    finally
-        JuBat.branch_consumption_observer[]=prior
+    records=Any[]
+    for enabled in (false,true)
+        c.opt.czm.area_loss_enabled=enabled
+        vars=JuBat.CallModel(c,copy(y),0.0;jacobi="update",mech=ms)[4]
+        push!(records,(A_eff=vars["thermal2D effective area"],I_e=vars["thermal2D element current"]))
+        @test !c.opt.czm.continuous_feedback
     end
     off,on=records
-    @test off.D_elem === nothing && off.A_eff == off.areas
+    areas=c.mesh["thermal2D element area"]
+    @test off.A_eff == areas
     expected=JuBat.map_czm_damage_to_thermal(mesh,ms.damage_states,size(c.mesh["thermal2D"].element,1))
-    @test on.D_elem == expected && maximum(on.D_elem) > 0.0
-    @test on.A_eff == on.areas.*(1.0.-on.D_elem)
+    @test maximum(expected) > 0.0
+    @test on.A_eff == areas.*(1.0.-expected)
     @test any(on.A_eff .< off.A_eff)
     @test on.I_e != off.I_e
     @test options78_bytes(ms) == before
     println("AREA78 real_gp_Dmax=",maximum(s.D for s in ms.gp_damage_states),
-        " mapped_Dmax=",maximum(on.D_elem)," reduced_branches=",count(on.A_eff.<off.A_eff),
+        " mapped_Dmax=",maximum(expected)," reduced_branches=",count(on.A_eff.<off.A_eff),
         " current_max_difference=",maximum(abs.(on.I_e.-off.I_e)))
 end
 end

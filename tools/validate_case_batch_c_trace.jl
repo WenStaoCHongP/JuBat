@@ -33,36 +33,6 @@ function fixture_c(kind; param=JuBat.ChooseCell("Jellyroll"))
     return c
 end
 
-function phase_trace(kind)
-    c=fixture_c(kind);state=(y=copy((c.opt.per_element_spme ? JuBat.ModelInitialisation_MultiSPMe(c) : JuBat.ModelInitialisation(c))),mech=deepcopy((haskey(c.mesh,"czm") ? JuBat.MechState(c.mesh["czm"]) : nothing)),t_global=0.0)
-    events=Any[];mechanics=Any[];branches=Any[];phases=Any[]
-    JuBat.mechanical_step_observer[]=ev->push!(mechanics,(;phase=ev.phase,dt=ev.load.dt_seconds,
-        mech=mech_numbers(ev.ms),result=ev.result===nothing ? nothing :
-        (;u=copy(ev.result.displacement),damage=copy(ev.result.damage),converged=ev.result.converged,residual=ev.result.residual_norm)))
-    JuBat.branch_consumption_observer[]=ev->push!(branches,(;t=ev.t,D=deepcopy(ev.D_elem),w=copy(ev.w),I=copy(ev.I_e)))
-    try
-        for (phase,I) in ((JuBat.PHASE_DISCHARGE,0.5),(JuBat.PHASE_REST,0.0),(JuBat.PHASE_CHARGE,-0.5),(JuBat.PHASE_REST,0.0))
-            result=JuBat.solve_phase(c,phase,0.03,state;dt_range=[0.01,0.01],
-                chemical_step_observer=ev->push!(events,deepcopy(ev)))
-            state=result.final_state
-            push!(phases,(;result=numerical_result(result.solve_result),y=copy(state.y),
-                t_global=state.t_global,mech=mech_numbers(state.mech)))
-        end
-    finally
-        JuBat.mechanical_step_observer[]=nothing;JuBat.branch_consumption_observer[]=nothing
-    end
-    return (;events,mechanics,branches,phases)
-end
-
-function reject_trace()
-    p=JuBat.ChooseCell("Jellyroll");o=JuBat.Option(model="SPMe",Nn=3,Ns=2,Np=3,Nrn=4,Nrp=4,
-        thermalmodel="none",per_element_spme=false)
-    o.Current=t->t<0.006 ? 0.0 : 0.5;o.time=[0.0,0.025];o.dt=[0.001,0.008];o.dtType="auto";o.dtThreshold=1e-10
-    c=JuBat.SetCase(p,o);events=Any[]
-    r=JuBat.Solve(c;return_final_state=true,chemical_step_observer=ev->push!(events,deepcopy(ev)))
-    return (;result=numerical_result(r),y=r["final_state"].y,events)
-end
-
 if abspath(PROGRAM_FILE)==@__FILE__
     println("Historical B-to-C comparison retired: current temperature/current contract intentionally changes its exported trace. Reusable fixtures remain available via include; historical output is preserved.")
 end
