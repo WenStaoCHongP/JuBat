@@ -43,17 +43,19 @@ function solve_t03a(method,p,m,bc,ms,force,w;max_iter=50,tol=1e-8)
     if method==:basic
         options=JuBat.CzmOptions(iter_method="basic",model="mix",tol=tol,max_iter=max_iter)
         # dt=0 at sample time 0 is an explicit static fixture, not a physical-time step.
+        bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(bc)
         return JuBat.solve_czm_step(m, p, ms;
             czm=(;load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
             F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0),options=options,workspace=w,
-                prestress=nothing,boundary=bc))
+                prestress=nothing,boundary=bc,bc_dofs,bc_vals))
     end
     load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,F_ext=force,
         dt_seconds=0.0,sample_time_seconds=0.0)
     options=JuBat.CzmOptions(model="mix",max_iter=max_iter,tol=tol,
         fix_inner=true,geo_nonlinear=false,j2_plasticity=false)
+    bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(bc)
     czm,initial=JuBat.prepare_czm_arc_target_variables(m,p,ms,load,options;
-        czm_workspace=w,boundary=bc,visc_beta=1.0)
+        czm_workspace=w,boundary=bc,bc_dofs,bc_vals,visc_beta=1.0)
     return JuBat.solve_czm_arc_target_step(m,p,ms,initial;czm)
 end
 function accepted_damage_t03a(p,m,bc,e)

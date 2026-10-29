@@ -30,7 +30,7 @@ function run_mesh_refinement_off()
     @assert !case.opt.czm.geo_nonlinear && !case.opt.czm.j2_plasticity && !case.opt.czm.area_loss_enabled && !case.opt.czm.continuous_feedback
     @assert co.dt_cycle==[5.0,5.0] && case.opt.dtType=="auto" && co.SOC_init==0.65 && case.opt.Current(0.0)==5.0
     @assert (co.t_discharge,co.t_rest1)==(1800.0,600.0)
-    @assert case.opt.czm.outer_bc==:fixed_xy && !case.opt.czm.fix_inner && case.opt.czm.endpoint_variant==:keep
+    @assert case.opt.czm.outer_bc==:fixed_xy && !case.opt.czm.fix_inner && case.opt.czm.start_bc==:none && case.opt.czm.end_bc==:fixed
     case.opt.czm.snapshot_path=""
     JuBat.apply_initial_soc!(case,case.param_dim,co.SOC_init)
     fresh=(y=copy(JuBat.ModelInitialisation_MultiSPMe(case)),mech=deepcopy(setup.mechanical_seed),t_global=0.0)
@@ -111,7 +111,7 @@ function run_mesh_refinement_off()
         "actual_step_contract"=>"BE startup 3.6e-5s per phase; nominal5s, phase-end clipping retained",
         "entry_sha256"=>entry_sha,"BLAS_threads"=>BLAS.get_num_threads(),"thermal_nodes"=>tm.nlen,"thermal_elements"=>ne,"bulk_elements"=>nb,"cohesive_elements"=>nc,"cohesive_GP_count"=>nc*length(gp_xi),"mechanical_nodes"=>size(cm.node,1),"state_vector_length"=>length(fresh.y),
         "angle_endpoint_max_unitvector_error"=>max_angle_error,"interface_chord_m"=>Dict("min"=>minimum(c.length*L for c in cm.cohesive_elements),"max"=>maximum(c.length*L for c in cm.cohesive_elements),"mean"=>mean(c.length*L for c in cm.cohesive_elements)),
-        "boundary"=>Dict("outer_bc"=>string(case.opt.czm.outer_bc),"fix_inner"=>case.opt.czm.fix_inner,"endpoint_variant"=>string(case.opt.czm.endpoint_variant)),
+        "boundary"=>Dict("outer_bc"=>string(case.opt.czm.outer_bc),"fix_inner"=>case.opt.czm.fix_inner,"start_bc"=>string(case.opt.czm.start_bc),"end_bc"=>string(case.opt.czm.end_bc)),
         "force_norm_units"=>"dimensionless nodal-force Euclidean norm; multiply by sigma_czm*L for N/m; mesh dependent, not a continuum invariant")
     open(io->TOML.print(io,metadata),joinpath(out,"run_metadata.toml"),"w")
     runtime=Dict{String,Any}("accepted"=>deepcopy(fresh))

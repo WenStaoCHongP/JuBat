@@ -36,30 +36,6 @@ function clone_damage_states(damage_states::AbstractArray{DamageState})
 end
 
 """
-    extract_bc_dofs(czm_mesh, param; fix_inner=true)
-
-从 czm_mesh 提取 Dirichlet BC 的自由度列表和对应值（每次求解入口现算，
-不缓存——identify_bc_nodes_czm 为 O(nnode)，成本可忽略）。
-"""
-function extract_bc_dofs(czm_mesh::CohesiveMesh, param; fix_inner::Bool=true, boundary=nothing)
-    boundary === nothing || return mechanical_boundary_dofs(boundary)
-    bc_nodes, _, _, _ = identify_bc_nodes_czm(czm_mesh, param; fix_inner=fix_inner)
-    bc_dofs = Int64[]
-    bc_vals = Float64[]
-    for (node, bc_type) in bc_nodes
-        if bc_type == :fixed_xy
-            push!(bc_dofs, 2 * node - 1); push!(bc_vals, 0.0)
-            push!(bc_dofs, 2 * node);     push!(bc_vals, 0.0)
-        elseif bc_type == :fixed_x
-            push!(bc_dofs, 2 * node - 1); push!(bc_vals, 0.0)
-        elseif bc_type == :fixed_y
-            push!(bc_dofs, 2 * node);     push!(bc_vals, 0.0)
-        end
-    end
-    return bc_dofs, bc_vals
-end
-
-"""
     same_csc_contents(A, B) -> Bool
 
 仅当两个 CSC 矩阵的尺寸、稀疏结构和存储数值完全一致时返回 `true`。
@@ -228,7 +204,7 @@ end
 
 function prepare_czm_solver_variables(czm_mesh::CohesiveMesh, param::Params,
         ms::MechState, load::MechanicalLoad, options::CzmOptions;
-        czm_workspace::CZMWorkspace, visc_beta, prestress, boundary)
+        czm_workspace::CZMWorkspace, visc_beta, prestress, boundary, bc_dofs, bc_vals)
     eigenstrain = mechanical_eigenstrain(load)
     u = copy(ms.u_prev)
     gp_damage_states = gp_history_for_step(ms, czm_mesh)
@@ -237,9 +213,7 @@ function prepare_czm_solver_variables(czm_mesh::CohesiveMesh, param::Params,
     damage_states = aggregate_gp_damage_states(gp_damage_states, gp_weights)
     committed_plastic_states, trial_plastic_states =
         prepare_plastic_state_buffers(ms, czm_mesh, options.j2_plasticity)
-    bc_dofs, bc_vals = extract_bc_dofs(czm_mesh, param;
-        fix_inner=options.fix_inner, boundary=boundary)
-    boundary === nothing || apply_czm_dirichlet!(u, bc_dofs, bc_vals)
+    apply_czm_dirichlet!(u, bc_dofs, bc_vals)
     validate_mechanical_boundary_mode(boundary, options.geo_nonlinear)
 
     F_thermo_chem = if options.geo_nonlinear

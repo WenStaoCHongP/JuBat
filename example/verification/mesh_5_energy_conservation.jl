@@ -61,6 +61,12 @@ function main()
 
     czm_mesh = JuBat.create_czm_mesh(mesh_data.czm_submesh, mesh_th)
     case.mesh["czm"] = czm_mesh
+    case.mesh["mechanical boundary nodes"] = (
+        bonded=JuBat.mechanical_boundary_nodes(mesh_data.czm_submesh.mesh_bonded,
+            mesh_data.czm_submesh.mesh_bonded.element, mesh_data.czm_submesh, case.param),
+        czm=JuBat.mechanical_boundary_nodes(case.mesh["czm"],
+            case.mesh["czm"].bulk_element, mesh_data.czm_submesh, case.param),
+    )
     n_coh = length(czm_mesh.cohesive_elements)
 
     @printf("  热单元: %d,  节点: %d,  CZM单元: %d\n", ne, mesh_th.nlen, n_coh)

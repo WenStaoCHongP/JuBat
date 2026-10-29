@@ -74,6 +74,12 @@ function run_czm_case(param_dim, nθ)
 
     czm_mesh = JuBat.create_czm_mesh(mesh_data.czm_submesh, case.mesh["thermal2D"])
     case.mesh["czm"] = czm_mesh
+    case.mesh["mechanical boundary nodes"] = (
+        bonded=JuBat.mechanical_boundary_nodes(mesh_data.czm_submesh.mesh_bonded,
+            mesh_data.czm_submesh.mesh_bonded.element, mesh_data.czm_submesh, case.param),
+        czm=JuBat.mechanical_boundary_nodes(case.mesh["czm"],
+            case.mesh["czm"].bulk_element, mesh_data.czm_submesh, case.param),
+    )
 
     result = JuBat.Solve(case)
     return result, czm_mesh, mesh_data

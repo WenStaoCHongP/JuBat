@@ -494,7 +494,7 @@ end
 
     function prepare_czm_arc_target_variables(czm_mesh::CohesiveMesh, param::Params,
             ms::MechState, load::MechanicalLoad, options::CzmOptions;
-            czm_workspace::CZMWorkspace, visc_beta, boundary, initial_u=nothing,
+            czm_workspace::CZMWorkspace, visc_beta, boundary, bc_dofs, bc_vals, initial_u=nothing,
             wall_started_ns=time_ns())
         F_ext = load.F_ext
         u_start = copy(ms.u_prev)
@@ -503,8 +503,7 @@ end
         weights = NCweight(czm_mesh.czm_submesh.mesh_bonded.gs.order)[1]
         damage_start = aggregate_gp_damage_states(gp_damage_start, weights)
         result = CZMResult(length(u), length(czm_mesh.cohesive_elements))
-        bc_dofs, bc_vals = extract_bc_dofs(czm_mesh, param; fix_inner=options.fix_inner, boundary=boundary)
-        boundary === nothing || apply_czm_dirichlet!(u,bc_dofs,bc_vals)
+        apply_czm_dirichlet!(u,bc_dofs,bc_vals)
         F_target = F_ext + assemble_thermal_chemical_load(czm_mesh, param,
             load.dT, load.Δsoc_n, load.Δsoc_p)
         check_czm_external_load(bc_dofs,F_target)
@@ -636,7 +635,7 @@ end
 
     function prepare_czm_arc_length_variables(czm_mesh::CohesiveMesh, param::Params,
             ms::MechState, load::MechanicalLoad, options::CzmOptions;
-            czm_workspace::CZMWorkspace, visc_beta, boundary)
+            czm_workspace::CZMWorkspace, visc_beta, boundary, bc_dofs, bc_vals)
         F_ext = load.F_ext
         wall_time_limit_seconds = options.wall_time_limit_seconds
         isfinite(visc_beta) && visc_beta == 1.0 || throw(ArgumentError(
@@ -656,8 +655,7 @@ end
         weights = NCweight(czm_mesh.czm_submesh.mesh_bonded.gs.order)[1]
         damage_states = aggregate_gp_damage_states(gp_states, weights)
 
-        bc_dofs, bc_vals = extract_bc_dofs(czm_mesh, param; fix_inner=options.fix_inner, boundary=boundary)
-        boundary === nothing || apply_czm_dirichlet!(u,bc_dofs,bc_vals)
+        apply_czm_dirichlet!(u,bc_dofs,bc_vals)
 
         F_thermo_chem_total = assemble_thermal_chemical_load(czm_mesh, param, load.dT, load.Δsoc_n, load.Δsoc_p)
         czm = CZMVariables(;workspace=czm_workspace,options,load,
@@ -693,7 +691,7 @@ end
         zero_czm_bc_entries!(F_load_bc, bc_dofs)
         if all(iszero, F_load_bc)
             target_czm, target_initial = prepare_czm_arc_target_variables(czm_mesh,
-                param, ms, load, czm.options; czm_workspace, visc_beta, boundary, wall_started_ns)
+                param, ms, load, czm.options; czm_workspace, visc_beta, boundary, bc_dofs, bc_vals, wall_started_ns)
             return solve_czm_arc_target_step(czm_mesh, param, ms, target_initial;
                 czm=target_czm, costs)
         end
@@ -727,7 +725,7 @@ end
             target_options.max_iter = target_max_iter
             target_czm, target_initial = prepare_czm_arc_target_variables(czm_mesh,
                 param, target_ms, load, target_options;
-                czm_workspace, visc_beta, boundary, initial_u, wall_started_ns)
+                czm_workspace, visc_beta, boundary, bc_dofs, bc_vals, initial_u, wall_started_ns)
             target_result = solve_czm_arc_target_step(czm_mesh, param, target_ms,
                 target_initial; czm=target_czm, costs)
             return target_result, target_ms
@@ -1184,7 +1182,7 @@ end
 
 function prepare_czm_arc_geo_variables(czm_mesh::CohesiveMesh, param::Params,
         ms::MechState, load::MechanicalLoad, options::CzmOptions;
-        czm_workspace::CZMWorkspace, visc_beta, prestress, boundary,
+        czm_workspace::CZMWorkspace, visc_beta, prestress, boundary, bc_dofs, bc_vals,
         eigenstrain_ref=nothing)
     F_ext = load.F_ext
     eigenstrain = mechanical_eigenstrain(load)
@@ -1214,7 +1212,6 @@ function prepare_czm_arc_geo_variables(czm_mesh::CohesiveMesh, param::Params,
     damage_states = aggregate_gp_damage_states(gp_start, gp_weights)
     committed_plastic_states, trial_plastic_states =
         prepare_plastic_state_buffers(ms, czm_mesh, plasticity)
-    bc_dofs, bc_vals = extract_bc_dofs(czm_mesh, param; fix_inner=options.fix_inner, boundary=boundary)
     validate_mechanical_boundary_mode(boundary,true)
     zero_bc_vals = zeros(Float64, length(bc_vals))
 

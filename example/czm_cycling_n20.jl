@@ -310,6 +310,12 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
     case = JuBat.setup_thermal2D_mesh(case, mesh_data)
     mesh_th = case.mesh["thermal2D"]
     case.mesh["czm"] = JuBat.create_czm_mesh(mesh_data.czm_submesh, mesh_th)
+    case.mesh["mechanical boundary nodes"] = (
+        bonded=JuBat.mechanical_boundary_nodes(mesh_data.czm_submesh.mesh_bonded,
+            mesh_data.czm_submesh.mesh_bonded.element, mesh_data.czm_submesh, case.param),
+        czm=JuBat.mechanical_boundary_nodes(case.mesh["czm"],
+            case.mesh["czm"].bulk_element, mesh_data.czm_submesh, case.param),
+    )
     mechanical_seed=JuBat.MechState(case.mesh["czm"])
     return (; case, mesh_data, mechanical_seed, cycle_opt, casedir)
 end

@@ -20,9 +20,8 @@ function benchmark_n80_cycle(outdir)
     try
         case = build_collection_case(outdir)
         czm = case.opt.czm
-        czm.outer_bc, czm.fix_inner, czm.fix_start, czm.fix_end = :fixed_xy, false, false, true
-        czm.endpoint_variant = :omit_a
-        boundary = JuBat.resolve_mechanical_bc(case.mesh["czm"], case.param, czm; opt=case.opt)
+        czm.outer_bc, czm.fix_inner, czm.start_bc, czm.end_bc = :fixed_xy, false, :none, :fixed
+        boundary = JuBat.resolve_mechanical_bc(case.mesh["mechanical boundary nodes"].czm, case.mesh["czm"].node, czm)
         length(boundary.nodes) == 92 || error("BRIDGE_1 requires 92 constrained nodes")
         !haskey(boundary.nodes, boundary.a) || error("BRIDGE_1 requires a free")
         haskey(boundary.nodes, boundary.b) || error("BRIDGE_1 requires b fixed")

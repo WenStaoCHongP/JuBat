@@ -9,7 +9,6 @@ include("CouplingState.jl")  # 固定边界几何及 CZM 工作区类型定义
 include("SetCase.jl")
 include("CzmBC.jl")  # CZM 边界条件（含支承/端点约束解析、方向投影与刚体转动规范）
 include("czm.jl")  # CZM 本构与系统装配
-include("CzmMesh.jl")  # CZM 网格拓扑与构造
 include("CzmUnitMesh.jl")  # 单元级条带网格（验证用）
 include("CzmSolve.jl")
 include("CzmPostProcess.jl")  # CZM 后处理/统计/损伤管理
@@ -65,7 +64,7 @@ export create_czm_mesh, create_unit_czm_strip, compute_separation
 export BilinearCohesiveLaw, CohesiveStepData, cohesive_response
 export assemble_czm_system, assemble_coupled_system, assemble_bulk_stiffness
 export assemble_thermal_chemical_load, assemble_coupled_system_full
-export apply_bc_czm, identify_bc_nodes_czm
+export apply_bc_czm
 export newton_raphson_czm, solve_czm_step, solve_czm_basic_step, solve_czm_arc_length_step
 export collector_params, bulk_stiffness, cohesive_geometry, assembly_workspace
 export get_damage_statistics, check_fracture_criterion, reset_damage_states!, accumulate_cycle_damage!

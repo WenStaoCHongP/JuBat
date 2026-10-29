@@ -6,6 +6,9 @@ mkpath(OUT_B)
 
 p = JuBat.SetCase(JuBat.ChooseCell("Jellyroll"),JuBat.Option()).param
 mesh, meta = JuBat.create_unit_czm_strip(p)
+pins = Dict{Int64,Symbol}(node=>:fixed_xy for node in meta.bottom_nodes)
+boundary = JuBat.MechanicalBoundary(pins,mesh.node,Dict{Int64,Vector{Symbol}}(),
+    Set{Int64}(),Set{Int64}(),Set{Int64}(),Set{Int64}(),0,0,0,0)
 workspace = JuBat.CZMWorkspace(mesh,p)
 kw = (;czm_workspace=workspace)
 ndof = 2size(mesh.node,1)
@@ -72,14 +75,16 @@ end
     @test_throws ArgumentError JuBat.bulk_stiffness(deepcopy(mesh),p;kw...)
     opt = JuBat.CzmOptions()
     # dt=0 at sample time 0 is an explicit static fixture, not a physical-time step.
+    bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
     @test_throws ArgumentError JuBat.solve_czm_step(deepcopy(mesh), p, state;
         czm=(;load=JuBat.MechanicalLoad(mesh;dT=zeros(8),Δsoc_n=zeros(8),Δsoc_p=zeros(8),
             F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0),options=opt,workspace=workspace,
-            prestress=nothing,boundary=nothing))
+            prestress=nothing,boundary=boundary,bc_dofs,bc_vals))
+    bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
     @test_throws ArgumentError JuBat.solve_czm_step(mesh, deepcopy(p), state;
         czm=(;load=JuBat.MechanicalLoad(mesh;dT=zeros(8),Δsoc_n=zeros(8),Δsoc_p=zeros(8),
             F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0),options=opt,workspace=workspace,
-            prestress=nothing,boundary=nothing))
+            prestress=nothing,boundary=boundary,bc_dofs,bc_vals))
 
     strain = zeros(size(mesh.bulk_element,1))
     stress_a = JuBat.recover_bulk_stress_geo(mesh,u,p,strain;kw...)
@@ -99,9 +104,9 @@ end
     opt.iter_method = "arc_length"
     load=JuBat.MechanicalLoad(mesh;dT=zeros(8),Δsoc_n=zeros(8),Δsoc_p=zeros(8),
         F_ext=zeros(ndof),dt_seconds=0.0,sample_time_seconds=0.0)
-    JuBat.save_czm_step_snapshot(path,mesh,deepcopy(state),p,load,opt)
+    JuBat.save_czm_step_snapshot(path,mesh,deepcopy(state),p,load,opt,boundary)
     payload = deserialize(path)
-    @test payload.format_version==2
+    @test payload.format_version==3
     @test payload.load.dT==load.dT && payload.load.Δsoc_n==load.Δsoc_n && payload.load.Δsoc_p==load.Δsoc_p
     @test payload.load.F_ext==load.F_ext && payload.load.dt_seconds==0.0 && payload.load.sample_time_seconds==0.0
     legacy_path=joinpath(OUT_B,"unsupported_v1_snapshot.bin")

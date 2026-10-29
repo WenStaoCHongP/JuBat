@@ -24,12 +24,16 @@ end
         options=JuBat.CzmOptions(max_iter=50,tol=1e-8,load_steps=10,model="model1",
             fix_inner=true,geo_nonlinear=false,j2_plasticity=false)
         czm,initial=if solver===JuBat.solve_czm_arc_target_step
+            boundary = JuBat.resolve_mechanical_bc(c.mesh["mechanical boundary nodes"].czm,m.node,options)
+            bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
             JuBat.prepare_czm_arc_target_variables(m,c.param,ms,load,options;
-                czm_workspace=JuBat.CZMWorkspace(m,c.param),visc_beta=1.0,boundary=nothing)
+                czm_workspace=JuBat.CZMWorkspace(m,c.param),visc_beta=1.0,boundary=boundary,bc_dofs,bc_vals)
         else
+            boundary = JuBat.resolve_mechanical_bc(c.mesh["mechanical boundary nodes"].czm,m.node,options)
+            bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
             JuBat.prepare_czm_solver_variables(m,c.param,ms,load,options;
                 czm_workspace=JuBat.CZMWorkspace(m,c.param),visc_beta=1.0,
-                prestress=nothing,boundary=nothing)
+                prestress=nothing,boundary=boundary,bc_dofs,bc_vals)
         end
         r=solver(m,c.param,ms,initial;czm)
         @test r.converged && ms.mechanics_initialized
@@ -43,9 +47,11 @@ end
             F_ext=zeros(length(ms.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0)
         options=JuBat.CzmOptions(max_iter=50,tol=1e-8,load_steps=10,model="model1",
             fix_inner=true,geo_nonlinear=true,j2_plasticity=false)
+        boundary = JuBat.resolve_mechanical_bc(c.mesh["mechanical boundary nodes"].czm,m.node,options)
+        bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
         czm,initial=JuBat.prepare_czm_solver_variables(m,c.param,ms,load,options;
             czm_workspace=JuBat.CZMWorkspace(m,c.param),visc_beta=1.0,
-            prestress=nothing,boundary=nothing)
+            prestress=nothing,boundary=boundary,bc_dofs,bc_vals)
         r=solver(m,c.param,ms,initial;czm)
         @test r.converged && ms.mechanics_initialized
         @test all(iszero,ms.last_eigenstrain.dT) && all(iszero,ms.last_eigenstrain.Δsn) && all(iszero,ms.last_eigenstrain.Δsp)
@@ -185,9 +191,11 @@ end
             options=JuBat.CzmOptions(max_iter=50,tol=1e-8,model="model1",
                 fix_inner=true,geo_nonlinear=false,j2_plasticity=false)
             @test_throws ArgumentError begin
+                boundary = JuBat.resolve_mechanical_bc(c.mesh["mechanical boundary nodes"].czm,m.node,options)
+                bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
                 czm,initial=JuBat.prepare_czm_solver_variables(m,c.param,bad.mech,load,options;
                     czm_workspace=JuBat.CZMWorkspace(m,c.param),visc_beta=1.0,
-                    prestress=nothing,boundary=nothing)
+                    prestress=nothing,boundary=boundary,bc_dofs,bc_vals)
                 JuBat.solve_czm_basic_step(m,c.param,bad.mech,initial;czm)
             end
         end

@@ -61,7 +61,7 @@ function run_gp_off_fixed5_cycle()
         "comparison_scope"=>"Same-source gp_basic OFF cycle attempt; only dt_cycle changes from [1,10] to [5,5] seconds",
         "actual_step_contract"=>"Each phase starts with a real BE startup interval of 3.6e-5 seconds; subsequent nominal intervals are 5 seconds, with phase-end clipping",
         "entry_sha256"=>entry_sha,"BLAS_threads"=>BLAS.get_num_threads(),
-        "boundary"=>Dict("outer_bc"=>string(case.opt.czm.outer_bc),"fix_inner"=>case.opt.czm.fix_inner,"endpoint_variant"=>string(case.opt.czm.endpoint_variant)),
+        "boundary"=>Dict("outer_bc"=>string(case.opt.czm.outer_bc),"fix_inner"=>case.opt.czm.fix_inner,"start_bc"=>string(case.opt.czm.start_bc),"end_bc"=>string(case.opt.czm.end_bc)),
         "solver_costs"=>"not exposed by gp_basic; columns omitted","initial_state"=>"fresh undamaged solve_cycling construction")
     open(io->TOML.print(io,metadata),joinpath(out,"run_metadata.toml"),"w")
     runtime=Dict{String,Any}("accepted"=>deepcopy(fresh))

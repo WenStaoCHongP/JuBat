@@ -121,12 +121,11 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     opt.debug_log_path = joinpath(outdir, "simple_coupling_debug.log")
     opt.czm.enabled = true
     opt.czm.model = "mix"
-    # 知识库研究基准：fixed_xy_S0_E1_omit_a。
+    # 知识库研究基准：内圈自由、外圈全固定、起点不额外固定、终点全固定。
     opt.czm.outer_bc = :fixed_xy
     opt.czm.fix_inner = false
-    opt.czm.fix_start = false
-    opt.czm.fix_end = true
-    opt.czm.endpoint_variant = :omit_a
+    opt.czm.start_bc = :none
+    opt.czm.end_bc = :fixed
     opt.czm.iter_method = get(ENV, "JUBAT_CZM_METHOD", "basic")
     opt.czm.max_iter = parse(Int, get(ENV, "JUBAT_CZM_MAX_ITER", string(opt.czm.max_iter)))
     if lowercase(opt.czm.iter_method) in ("arc_length", "arclength", "arc-length")
@@ -194,10 +193,17 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     mesh_th = case.mesh["thermal2D"]
 
     case.mesh["czm"] = JuBat.create_czm_mesh(mesh_data.czm_submesh, case.mesh["thermal2D"])
-    boundary = JuBat.resolve_mechanical_bc(case.mesh["czm"], case.param, opt.czm; opt=opt)
-    @printf("  力学边界: %s / inner=%s / start=%s / end=%s / endpoint=%s / 约束节点=%d / a固定=%s / b固定=%s\n",
-        string(opt.czm.outer_bc), opt.czm.fix_inner, opt.czm.fix_start, opt.czm.fix_end,
-        string(opt.czm.endpoint_variant), length(boundary.nodes),
+    case.mesh["mechanical boundary nodes"] = (
+        bonded=JuBat.mechanical_boundary_nodes(mesh_data.czm_submesh.mesh_bonded,
+            mesh_data.czm_submesh.mesh_bonded.element, mesh_data.czm_submesh, case.param),
+        czm=JuBat.mechanical_boundary_nodes(case.mesh["czm"],
+            case.mesh["czm"].bulk_element, mesh_data.czm_submesh, case.param),
+    )
+    boundary = JuBat.resolve_mechanical_bc(case.mesh["mechanical boundary nodes"].czm,
+        case.mesh["czm"].node, opt.czm)
+    @printf("  力学边界: %s / inner=%s / start=%s / end=%s / 约束节点=%d / a固定=%s / b固定=%s\n",
+        string(opt.czm.outer_bc), opt.czm.fix_inner, opt.czm.start_bc, opt.czm.end_bc,
+        length(boundary.nodes),
         haskey(boundary.nodes, boundary.a), haskey(boundary.nodes, boundary.b))
     open(joinpath(outdir, "mechanical_boundary.csv"), "w") do io
         println(io, "node_id,mode,is_a,is_b")

@@ -277,7 +277,7 @@ end
 """
     macro_eigenstrain(case, variables, T_nodes) -> Vector{Float64}
 
-逐力学体单元特征应变，与在线 CZM 热-化学载荷同源（`eigenstrain_of`：
+逐力学体单元特征应变，沿用 CZM 相同的场映射与特征应变公式（`eigenstrain_of`：
 alphaT(mt)·dT + Ω(mt)/3·Δsoc(mt)，α/β 分层分辨率）；dT 按父热单元，
 Δsoc 按材料分发（集流体/隔膜只有热应变，电极膨胀只作用于本层涂层）。
 """
@@ -397,65 +397,10 @@ function export_macro_stress(case, mech::MechState, variables_hist, v)
     return variables_hist
 end
 
-"""
-    thermal_diffusion_stress_2D(case, variables)
-
-仅固体力学流程（opt.czm.enabled=false）的层分辨宏观应力工具函数：在
-`czm_submesh.mesh_bonded`（Φ 合并、无内聚力单元）上按逐层刚度（`moduli_of`）
-与逐层特征应变求解线性弹性静力平衡，返回有量纲结果。
-
-# 输入
-- `case.mesh["czm"]`：需由 `jellyroll_collector_seed_mesh(czm_enabled=true)` +
-  `create_czm_mesh` 构建（`opt.czm.enabled` 可保持 false，在线 CZM 路径不受影响）
-- `variables["T_nodes"]`：归一化节点温度（T/T_ref；向量或历史矩阵取末列）
-- `variables["thermal2D element soc_n/soc_p"]`：归一化化学计量比
-- 边界：几何外圈固定；内圈按 `opt.czm.fix_inner`（默认 true = 内外均固定）；
-  双重属性端点 a_B（外圈）/b_B（内圈）由 bonded 拓扑补全（任务59 P2-R1）
-
-# 输出（返回 copy(variables) 增键，均为有量纲）
-- `"diffusion stress xx/yy/xy/vonMises [Pa]"`（σ_czm 空间恢复后 ×scale.σ_czm）
-- `"displacement x/y [m]"`（L 归一化位移 ×scale.L）
-"""
-# identify_bc_nodes_bonded(submesh, mesh_bonded, param; opt=nothing, fix_inner=true)
-#     -> (bc_nodes::Dict{Int,Symbol}, inner_count::Int, outer_count::Int)
-# CZM 关闭路径（thermal_diffusion_stress_2D，mesh_bonded 域）的机械边界（任务59 P2-R1）：
-# 几何内/外圈 + 双重属性端点 a_B/b_B，节点由 bonded 自己的 element 拓扑取得——
-# a_B=第二 SP 层首元素第2节点（外圈固定属性）、b_B=第一 PE 层末元素第4节点（内圈属性）。
-# fix_inner=true 固定 O_B∪I_B；false 仅固定 O_B（b_B 释放）。
-# 不引入 CZM 路径的 S/E 端点锚定、不改共用热学 identify_boundary_nodes。
-function identify_bc_nodes_bonded(submesh::CzmSubmesh, mesh_bonded::Mesh, param; opt=nothing, fix_inner::Bool=true)
-    nnode = mesh_bonded.nlen
-    bc_nodes = Dict{Int64, Symbol}()
-    is_inner, is_outer = identify_boundary_nodes(mesh_bonded, param, opt)
-    inner_count = 0
-    outer_count = 0
-    for i in 1:nnode
-        if fix_inner && is_inner[i]
-            bc_nodes[i] = :fixed_xy
-            inner_count += 1
-        end
-        if is_outer[i]
-            bc_nodes[i] = :fixed_xy
-            outer_count += 1
-        end
-    end
-    _, _, a_B, b_B = mechanical_endpoint_topology(submesh, mesh_bonded.element)
-    # 双重属性端点补固定与计数：圈属性各自去重（跨圈重叠允许计入两边，
-    # 总固定集合由 Dict 键天然去重）
-    if !is_outer[a_B]
-        bc_nodes[a_B] = :fixed_xy
-        outer_count += 1
-    end
-    if fix_inner && !is_inner[b_B]
-        bc_nodes[b_B] = :fixed_xy
-        inner_count += 1
-    end
-    return bc_nodes, inner_count, outer_count
-end
 
 # assemble_bonded_elastic(submesh, param, eigenstrain) -> (K_mech, F_mech)
 # thermal_diffusion_stress_2D 的罚前装配（任务59 P2-R1 返工拆分：暴露罚前 K0/F0
-# 供自由 DOF 平衡残差独立验收；不改变装配本身、材料、罚或求解）。
+# 供自由 DOF 平衡残差独立验收；边界施加由 CzmBC.jl 处理）。
 function assemble_bonded_elastic(submesh::CzmSubmesh, param, eigenstrain)
     mesh = submesh.mesh_bonded
 
@@ -528,30 +473,35 @@ function solve_bonded_stress(submesh::CzmSubmesh, param, eigenstrain, boundary)
     mesh = submesh.mesh_bonded
     K_mech, F_mech = assemble_bonded_elastic(submesh, param, eigenstrain)
 
-    if boundary.mode === :legacy_penalty
-        penalty = 1e6 * maximum(abs, diag(K_mech))
-        for (i, bc_type) in boundary.nodes
-            bc_type === :fixed_xy || continue
-            K_mech[2 * i - 1, 2 * i - 1] += penalty
-            K_mech[2 * i, 2 * i] += penalty
-            F_mech[2 * i - 1] = 0.0
-            F_mech[2 * i] = 0.0
-        end
-        U = K_mech \ F_mech
-    else
-        dofs,vals = mechanical_boundary_dofs(boundary.conditions)
-        K_bc,F_bc = apply_bc_czm(K_mech,F_mech;bc_dofs=dofs,bc_vals=vals)
-        U = czm_linear_solve(K_bc,F_bc,dofs)
-        diagnostic = mechanical_boundary_diagnostics(U,F_mech-K_mech*U,boundary.conditions)
-        diagnostic.free_residual <= 1e-7*max(1.0,norm(F_mech)) || error(
-            "bonded directional solve has nonzero free equilibrium residual")
-    end
+    K_bc,F_bc = apply_bc_czm(K_mech,F_mech;bc_dofs=boundary.bc_dofs,bc_vals=boundary.bc_vals)
+    U = czm_linear_solve(K_bc,F_bc,boundary.bc_dofs)
+    diagnostic = mechanical_boundary_diagnostics(U,F_mech-K_mech*U,boundary.bc_dofs)
+    diagnostic.free_residual <= 1e-7*max(1.0,norm(F_mech)) || error(
+        "bonded directional solve has nonzero free equilibrium residual")
 
     sigma_xx, sigma_yy, sigma_xy, sigma_vm = recover_bulk_stress(
         mesh.node, mesh.element, submesh.material_type, U, eigenstrain, param)
     return (u=U, xx=sigma_xx, yy=sigma_yy, xy=sigma_xy, vonMises=sigma_vm)
 end
 
+"""
+    thermal_diffusion_stress_2D(case, variables)
+
+仅固体力学流程（opt.czm.enabled=false）的层分辨宏观应力工具函数：在
+`czm_submesh.mesh_bonded`（Φ 合并、无内聚力单元）上按逐层刚度（`moduli_of`）
+与逐层特征应变求解线性弹性静力平衡，返回有量纲结果。
+
+# 输入
+- `case.mesh["czm"]`：需由 `jellyroll_collector_seed_mesh(czm_enabled=true)` +
+  `create_czm_mesh` 构建（`opt.czm.enabled` 可保持 false，在线 CZM 路径不受影响）
+- `variables["T_nodes"]`：归一化节点温度（T/T_ref；向量或历史矩阵取末列）
+- `variables["thermal2D element soc_n/soc_p"]`：归一化化学计量比
+- 边界：读取 bonded 网格的静态节点属性，按同一 `opt.czm` 配置解析圈与端面约束。
+
+# 输出（返回 copy(variables) 增键，均为有量纲）
+- `"diffusion stress xx/yy/xy/vonMises [Pa]"`（σ_czm 空间恢复后 ×scale.σ_czm）
+- `"displacement x/y [m]"`（L 归一化位移 ×scale.L）
+"""
 function thermal_diffusion_stress_2D(case::Case, variables::Dict{String, Union{Array{Float64},Float64}})
     # === 入口断言：参数集必须定义 E_coat 才能启用宏观力学 ===
     @assert case.param_dim.PE.E_coat > 0 && case.param_dim.NE.E_coat > 0 "宏观力学分析需要 PE/NE.E_coat > 0；当前参数集未定义极片模量（E_coat=0）。请在参数文件中补全 PE/PE.nu_coat/NE.E_coat/NE.nu_coat，或禁用 mechanicalmodel=\"full\"。"
@@ -563,17 +513,10 @@ function thermal_diffusion_stress_2D(case::Case, variables::Dict{String, Union{A
     T_nodes = isa(T_nodes, AbstractVector) ? T_nodes : T_nodes[:, end]
     ε0 = macro_eigenstrain(case, variables, T_nodes)
 
-    # bonded 域保留原圈属性和 a_B/b_B 端点补全，以及原两种边界求解方式。
-    boundary = if case.opt.czm.outer_bc === :fixed_xy &&
-                  case.opt.czm.fix_start === nothing && case.opt.czm.fix_end === nothing &&
-                  case.opt.czm.endpoint_variant === :keep
-        bc_nodes_b, _, _ = identify_bc_nodes_bonded(submesh, mesh, param;
-            opt=case.opt, fix_inner=case.opt.czm.fix_inner)
-        (mode=:legacy_penalty, nodes=bc_nodes_b)
-    else
-        conditions = resolve_mechanical_bc(submesh,mesh,param,case.opt.czm;opt=case.opt)
-        (mode=:directional, conditions=conditions)
-    end
+    node_sets = case.mesh["mechanical boundary nodes"].bonded
+    conditions = resolve_mechanical_bc(node_sets, mesh.node, case.opt.czm)
+    bc_dofs, bc_vals = mechanical_boundary_dofs(conditions)
+    boundary = (; conditions, bc_dofs, bc_vals)
     stress = solve_bonded_stress(submesh, param, ε0, boundary)
 
     L_ref = param.scale.L

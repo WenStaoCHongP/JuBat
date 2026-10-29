@@ -49,10 +49,11 @@ function run_load_case(param, cm, bc, free_dof; force_scale, tol, max_iter,
     before = state_bytes(ms)
     zero_eigenstrain = zeros(size(cm.bulk_element, 1))
     # dt=0 at sample time 0 is an explicit static fixture, not a physical-time step.
+    bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(bc)
     result = JuBat.solve_czm_step(cm, param, ms;
         czm=(;load=JuBat.MechanicalLoad(cm;dT=zero_eigenstrain,Δsoc_n=zero_eigenstrain,Δsoc_p=zero_eigenstrain,
             F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0),options=options,workspace=JuBat.CZMWorkspace(cm, param),
-            prestress=nothing,boundary=bc))
+            prestress=nothing,boundary=bc,bc_dofs,bc_vals))
     return (; result, ms, before, force)
 end
 
@@ -65,10 +66,11 @@ function run_geo_case(param, cm, bc; amplitude, tol, max_iter,
         load_steps=1, max_iter=max_iter, tol=tol)
     before = state_bytes(ms)
     try
+        bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(bc)
         result = JuBat.solve_czm_step(cm, param, ms;
             czm=(;load=JuBat.MechanicalLoad(cm;dT=eigenstrain.dT,Δsoc_n=eigenstrain.Δsn,Δsoc_p=eigenstrain.Δsp,
             F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0),options=options,workspace=JuBat.CZMWorkspace(cm, param),
-                prestress=nothing,boundary=bc))
+                prestress=nothing,boundary=bc,bc_dofs,bc_vals))
         return (;result, ms, before, force, eigenstrain, error=nothing)
     catch error
         return (;result=nothing, ms, before, force, eigenstrain, error)

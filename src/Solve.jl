@@ -259,13 +259,6 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             timing_call_count += 1
             accumulate_callmodel_timing!(timing_totals, step_variables)
         end
-        # SOC/temperature are sampled from the accepted left state; forcing
-        # uses t_eval. Preserve that explicit load before recording new T.
-        T_nodes_czm_current = if multi_spme_enabled
-            copy(vec(step_variables["thermal2D temperature at nodes"]))
-        else
-            T_nodes_carry
-        end
         Mt = M_new - theta_used * K_new * h_used
         Kt = (1 - theta_used) * K_old * h_used + M_new
         Ft = theta_used * F_new * h_used + (1 - theta_used) * F_old * h_used
@@ -325,9 +318,8 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
                 end
             end
             terminal=t_candidate==t_end || candidate_reason!="time_limit"
-            # Keep the accepted left-state load; the mechanical dt accounts
-            # for elapsed accepted intervals, and its result is published at
-            # this candidate endpoint. This is explicit staggered coupling.
+            # Mechanics consumes this candidate's right-end state; its dt
+            # accumulates accepted intervals before the unified publication.
             a=variables["accepted"]
             candidate_mech=a.mech
             candidate_stress=latest_macro_stress
@@ -341,9 +333,10 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
                     candidate_mech=deepcopy(a.mech)
                     t_czm_ns = time_ns()
                     try
-                        czm_result = update_czm_damage!(case, candidate_mech, step_variables, T_nodes_czm_current;
+                        czm_result = update_czm_damage!(case, candidate_mech, y_new;
                             dt_seconds=candidate_pending_dt * case.param.scale.t0,
-                            sample_time_seconds=a.t_global, czm_workspace=variables["czm_workspace"])
+                            sample_time_seconds=phase_time_origin+(t_candidate-t0)*case.param.scale.t0,
+                            czm_workspace=variables["czm_workspace"])
                         mechanical_dt_s=candidate_pending_dt * case.param.scale.t0
                         candidate_pending_dt=0.0
                         step_variables = czm_output_to_variables(czm_result, step_variables;

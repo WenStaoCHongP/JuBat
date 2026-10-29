@@ -1,3 +1,4 @@
+# Frozen source/BC diagnostic; its saved-input identity gate and old boundary semantics do not apply to the MB candidate.
 # Historical saved-input probe; candidate-event tracing is retired. Frozen source gates remain in force.
 # Two bounded same-state diagnostics after the unchanged 2011s production replay.
 using LinearAlgebra, SparseArrays, Serialization, SHA, TOML, Printf

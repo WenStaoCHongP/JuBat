@@ -9,7 +9,7 @@
 | 主题 | 主要源码 | KB 底稿 |
 |---|---|---|
 | 参数与归一化 | src/Option.jl、src/parameters/Jellyroll.jl | 01_参数定义与归一化.md、15_颗粒与极片模量区分.md |
-| 几何、边界 | src/Jellyrollmodel.jl、src/CzmMesh.jl、src/CzmBC.jl | 02_几何与网格.md、03_边界条件.md |
+| 几何、边界 | src/Jellyrollmodel.jl（含 CZM 网格构造与静态边界节点属性）、src/CzmBC.jl | 02_几何与网格.md、03_边界条件.md |
 | 电化学 | src/SPMe.jl、src/CallModel.jl | 04_电化学模型_SPMe.md |
 | 热学 | src/ThermalDistributed.jl、src/ThermalPolar2D.jl | 05_热模型_二维分布式.md |
 | 力学、CZM | src/Mechanical.jl、src/czm.jl、src/CzmSolve.jl | 06_内聚力模型_CZM.md |

@@ -17,7 +17,14 @@ function options78_case(; enabled=true, area_loss=false)
     c=JuBat.SetCase(JuBat.ChooseCell("Jellyroll"),options78_opt(;enabled,area_loss))
     md=JuBat.jellyroll_collector_seed_mesh(c.param;nθ=8,gsorder=2,czm_enabled=enabled)
     c=JuBat.setup_thermal2D_mesh(c,md)
-    enabled && (c.mesh["czm"]=JuBat.create_czm_mesh(md.czm_submesh,c.mesh["thermal2D"]))
+    if enabled
+        c.mesh["czm"]=JuBat.create_czm_mesh(md.czm_submesh,c.mesh["thermal2D"])
+        c.mesh["mechanical boundary nodes"] = (
+            bonded=JuBat.mechanical_boundary_nodes(md.czm_submesh.mesh_bonded,
+                md.czm_submesh.mesh_bonded.element,md.czm_submesh,c.param),
+            czm=JuBat.mechanical_boundary_nodes(c.mesh["czm"],
+                c.mesh["czm"].bulk_element,md.czm_submesh,c.param))
+    end
     return c
 end
 
@@ -123,8 +130,9 @@ end
 
 @testset "False preserves area feedback from real accepted damage" begin
     c=options78_case();mesh=c.mesh["czm"];ms=JuBat.MechState(mesh)
-    bc,_=JuBat.extract_bc_dofs(mesh,c.param)
-    selected=findfirst(e -> all(n -> !(2n-1 in bc) && !(2n in bc),e.nodes_top),mesh.cohesive_elements)
+    boundary = JuBat.resolve_mechanical_bc(c.mesh["mechanical boundary nodes"].czm,mesh.node,c.opt.czm)
+    bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
+    selected=findfirst(e -> all(n -> !(2n-1 in bc_dofs) && !(2n in bc_dofs),e.nodes_top),mesh.cohesive_elements)
     @test selected !== nothing
     element=mesh.cohesive_elements[selected]
     ip=JuBat.collector_params(c.param,element.interface_type)
@@ -140,11 +148,11 @@ end
             options=(;model=c.opt.czm.model,geo_nonlinear=false,j2_plasticity=false),
             eigenstrain=nothing,committed_plastic_states=nothing,
             trial_plastic_states=nothing,prestress=nothing))
-    force=copy(force);force[bc].=0.0;z=zeros(size(mesh.bulk_element,1))
+    force=copy(force);force[bc_dofs].=0.0;z=zeros(size(mesh.bulk_element,1))
     solved=JuBat.solve_czm_step(mesh, c.param, ms;
         czm=(;load=JuBat.MechanicalLoad(mesh;dT=z,Δsoc_n=z,Δsoc_p=z,
             F_ext=force,dt_seconds=1.0,sample_time_seconds=0.0),options=c.opt.czm,workspace=JuBat.CZMWorkspace(mesh,c.param),
-            prestress=nothing,boundary=nothing))
+            prestress=nothing,boundary=boundary,bc_dofs,bc_vals))
     @test solved.converged && ms.mechanics_initialized
     @test maximum(s.D for s in ms.gp_damage_states) > 0.0
     y=JuBat.ModelInitialisation_MultiSPMe(c);before=options78_bytes(ms)

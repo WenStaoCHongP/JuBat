@@ -6,8 +6,8 @@ include("CzmSolveArcLength.jl")
 """
     solve_czm_step(czm_mesh, param, ms; czm)
 
-czm 是含 workspace/options/load/prestress/boundary 五字段的入口 NamedTuple；
-前三项分别为真实 CZMWorkspace/CzmOptions/MechanicalLoad，后两项保持原预应力与边界模式。
+czm 是含 workspace/options/load/prestress/boundary/bc_dofs/bc_vals 的入口 NamedTuple；
+边界及自由度在实际调用入口解析一次，求解与目标校正只读复用。
 完整 CZMVariables 在算法准备阶段及求解异常作用域内构造。
 load.F_ext 为二维单位高度节点力的无量纲向量：物理 N/m 除 σ_ref*L；若给定高度 H
 上的物理总节点力 N，则除 σ_ref*L*H。坐标与位移除 L。load.dt_seconds 及 viscous_tau
@@ -17,6 +17,7 @@ load.F_ext 为二维单位高度节点力的无量纲向量：物理 N/m 除 σ_
 function solve_czm_step(czm_mesh::CohesiveMesh, param::Params, ms::MechState; czm)
     load, czm_opt, czm_workspace = czm.load, czm.options, czm.workspace
     prestress, boundary = czm.prestress, czm.boundary
+    bc_dofs, bc_vals = czm.bc_dofs, czm.bc_vals
     length(ms.u_prev)==2size(czm_mesh.node,1) || throw(DimensionMismatch("CZM displacement length"))
     all(isfinite,ms.u_prev) || throw(ArgumentError("non-finite CZM displacement"))
     length(ms.damage_states)==length(czm_mesh.cohesive_elements) || throw(DimensionMismatch("element damage history length"))
@@ -27,18 +28,11 @@ function solve_czm_step(czm_mesh::CohesiveMesh, param::Params, ms::MechState; cz
     czm_workspace.param === param || throw(ArgumentError("CZM workspace belongs to different frozen parameters"))
     czm_opt.outer_bc === :radial_slide && czm_opt.geo_nonlinear && throw(ArgumentError(
         "radial_slide requires geo_nonlinear=false"))
-    if boundary === nothing && (czm_opt.outer_bc !== :fixed_xy ||
-            czm_opt.fix_start !== nothing || czm_opt.fix_end !== nothing ||
-            czm_opt.endpoint_variant !== :keep)
-        boundary = resolve_mechanical_bc(czm_mesh,param,czm_opt)
-    end
-    if boundary !== nothing
-        boundary.coordinates == czm_mesh.node || throw(ArgumentError(
-            "mechanical boundary coordinates differ from solver mesh"))
-        czm_opt.geo_nonlinear && any(==(:radial),values(boundary.nodes)) &&
-            throw(ArgumentError("radial_slide requires geo_nonlinear=false"))
-    end
-    inputs = (;workspace=czm_workspace,options=czm_opt,load,prestress,boundary)
+    boundary.coordinates == czm_mesh.node || throw(ArgumentError(
+        "mechanical boundary coordinates differ from solver mesh"))
+    czm_opt.geo_nonlinear && any(==(:radial),values(boundary.nodes)) &&
+        throw(ArgumentError("radial_slide requires geo_nonlinear=false"))
+    inputs = (;workspace=czm_workspace,options=czm_opt,load,prestress,boundary,bc_dofs,bc_vals)
     result = _solve_czm_step_impl(czm_mesh,param,ms;czm=inputs)
     result.converged && (ms.mechanics_initialized=true)
     return result
@@ -76,15 +70,16 @@ end
 
 function save_czm_step_snapshot(path::String, czm_mesh::CohesiveMesh,
         ms_before::MechState, param::Params, load::MechanicalLoad,
-        czm_opt::CzmOptions)
+        czm_opt::CzmOptions, boundary)
     payload = (
-        format_version=2,
+        format_version=3,
         source=czm_snapshot_source_state(),
         czm_mesh=czm_mesh,
         mech=ms_before,
         param=param,
         load=deepcopy(load),
         czm_opt=deepcopy(czm_opt),
+        boundary=deepcopy(boundary),
     )
     mkpath(dirname(path))
     temp_path = path * ".tmp"
@@ -99,7 +94,7 @@ function replay_czm_step_snapshot(path::String)
     snapshot = open(deserialize, path)
     snapshot.format_version == 1 && throw(ArgumentError(
         "CZM snapshot format 1 lacks the mechanical sampling time and cannot be migrated automatically"))
-    snapshot.format_version == 2 || throw(ArgumentError(
+    snapshot.format_version == 3 || throw(ArgumentError(
         "unsupported CZM snapshot format $(snapshot.format_version)"))
     snapshot.source == czm_snapshot_source_state() || throw(ArgumentError(
         "CZM snapshot source differs from the current source tree"))
@@ -107,9 +102,11 @@ function replay_czm_step_snapshot(path::String)
     czm_opt = deepcopy(snapshot.czm_opt)
     czm_opt.snapshot_path = ""
     czm_workspace = CZMWorkspace(snapshot.czm_mesh, snapshot.param)
+    boundary = snapshot.boundary
+    bc_dofs, bc_vals = mechanical_boundary_dofs(boundary)
     result = solve_czm_step(snapshot.czm_mesh, snapshot.param, ms;
         czm=(;workspace=czm_workspace,options=czm_opt,load=deepcopy(snapshot.load),
-            prestress=nothing,boundary=nothing))
+            prestress=nothing,boundary,bc_dofs,bc_vals))
     return result, ms
 end
 
@@ -121,6 +118,7 @@ CZM 单步统一入口。演化状态在 `ms::MechState` 上收敛提交；失�
 function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechState; czm)
     load, czm_opt, czm_workspace = czm.load, czm.options, czm.workspace
     prestress, boundary = czm.prestress, czm.boundary
+    bc_dofs, bc_vals = czm.bc_dofs, czm.bc_vals
     method = lowercase(czm_opt.iter_method)
     gp_arc = method in ("arc_length", "arclength", "arc-length") &&
         !czm_opt.geo_nonlinear
@@ -151,19 +149,19 @@ function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechSta
     result = try
         if method == "load_substep"
             czm, initial = prepare_czm_solver_variables(czm_mesh, param, ms, load,
-                deepcopy(czm_opt); czm_workspace, visc_beta, prestress, boundary)
+                deepcopy(czm_opt); czm_workspace, visc_beta, prestress, boundary, bc_dofs, bc_vals)
             newton_raphson_czm(czm_mesh, param, ms, initial; czm)
         elseif method == "basic" || method == "gp_basic"
             czm, initial = prepare_czm_solver_variables(czm_mesh, param, ms, load,
-                deepcopy(czm_opt); czm_workspace, visc_beta, prestress, boundary)
+                deepcopy(czm_opt); czm_workspace, visc_beta, prestress, boundary, bc_dofs, bc_vals)
             solve_czm_basic_step(czm_mesh, param, ms, initial; czm)
         elseif (method == "arc_length" || method == "arclength" || method == "arc-length") && geo_nl
             czm, initial = prepare_czm_arc_geo_variables(czm_mesh, param, ms, load,
-                deepcopy(czm_opt); czm_workspace, visc_beta, prestress, boundary)
+                deepcopy(czm_opt); czm_workspace, visc_beta, prestress, boundary, bc_dofs, bc_vals)
             solve_czm_arc_geo_step(czm_mesh, param, ms, initial; czm)
         elseif method == "arc_length" || method == "arclength" || method == "arc-length"
             czm, initial = prepare_czm_arc_length_variables(czm_mesh, param, ms, load,
-                deepcopy(czm_opt); czm_workspace, visc_beta, boundary)
+                deepcopy(czm_opt); czm_workspace, visc_beta, boundary, bc_dofs, bc_vals)
             solve_czm_arc_length_step(czm_mesh, param, ms, initial; czm)
         else
             error("Unknown CZM iteration method: $(czm_opt.iter_method). Use 'basic', 'gp_basic', 'load_substep', or 'arc_length'.")
@@ -172,7 +170,7 @@ function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechSta
         if snapshot_enabled
             try
                 save_czm_step_snapshot(czm_opt.snapshot_path, czm_mesh,
-                    ms_before, param, load_before, czm_opt)
+                    ms_before, param, load_before, czm_opt, boundary)
             catch snapshot_err
                 error("CZM solve failed: $(sprint(showerror, err)); snapshot failed: $(sprint(showerror, snapshot_err))")
             end
@@ -181,7 +179,7 @@ function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechSta
     end
     if snapshot_enabled && !result.converged
         save_czm_step_snapshot(czm_opt.snapshot_path, czm_mesh,
-            ms_before, param, load_before, czm_opt)
+            ms_before, param, load_before, czm_opt, boundary)
     end
     return result
 end

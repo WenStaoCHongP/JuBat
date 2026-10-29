@@ -139,6 +139,12 @@ function build_collection_case(outdir)
     mesh_data = JuBat.jellyroll_collector_seed_mesh(case.param; nθ=80, czm_enabled=true, gsorder=2)
     case = JuBat.setup_thermal2D_mesh(case, mesh_data)
     case.mesh["czm"] = JuBat.create_czm_mesh(mesh_data.czm_submesh, case.mesh["thermal2D"])
+    case.mesh["mechanical boundary nodes"] = (
+        bonded=JuBat.mechanical_boundary_nodes(mesh_data.czm_submesh.mesh_bonded,
+            mesh_data.czm_submesh.mesh_bonded.element, mesh_data.czm_submesh, case.param),
+        czm=JuBat.mechanical_boundary_nodes(case.mesh["czm"],
+            case.mesh["czm"].bulk_element, mesh_data.czm_submesh, case.param),
+    )
 
     JuBat.apply_initial_soc!(case, case.param_dim, 0.65)
     return case
@@ -172,6 +178,7 @@ function validate_packet(packet, sources)
     return nothing
 end
 
+# 历史冻结入口：保留旧边界工况及输入包对应的旧源码；不适用于 MB 新节点属性/边界接口。
 function candidate_matrix(packet)
     candidates = Any[]
     # 旧调用先重放，逐步检查其与采集状态完全一致。
@@ -583,6 +590,7 @@ function replay_branch(candidate,boundary,packet,theta,outdir)
         diagnostics=last_diagnostics,wall_seconds,error=error_text)
 end
 
+# 历史冻结入口：保留旧边界工况及输入包对应的旧源码；不适用于 MB 新节点属性/边界接口。
 function replay_all_branches(packet,packet_sha,outdir)
     mesh,param = packet.mesh,packet.param
     theta = unfolded_angles(mesh,param)

@@ -74,10 +74,11 @@ function history73_solve(param,mesh,boundary,ms,force,method;geo=false,max_iter=
     opt=JuBat.CzmOptions(iter_method=method,geo_nonlinear=geo,viscous_enabled=false,
         max_iter=max_iter,tol=1e-8,load_steps=2)
     # dt=0 at sample time 0 is an explicit static fixture, not a physical-time step.
+    bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
     return JuBat.solve_czm_step(mesh, param, ms;
         czm=(;load=JuBat.MechanicalLoad(mesh;dT=z,Δsoc_n=z,Δsoc_p=z,
             F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0),options=opt,workspace=JuBat.CZMWorkspace(mesh,param),
-            prestress=nothing,boundary=boundary))
+            prestress=nothing,boundary=boundary,bc_dofs,bc_vals))
 end
 
 @testset "73 actual solver entries retain nonuniform GP history" begin
@@ -189,16 +190,18 @@ end
         dt_seconds=0.0,sample_time_seconds=0.0)
     options=JuBat.CzmOptions(max_iter=50,tol=1e-8,model="model1",
         fix_inner=true,geo_nonlinear=false,j2_plasticity=false)
+    bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(bc)
     czm,initial=JuBat.prepare_czm_solver_variables(m,p,a,load,options;
-        czm_workspace=JuBat.CZMWorkspace(m,p),visc_beta=1.0,prestress=nothing,boundary=bc)
+        czm_workspace=JuBat.CZMWorkspace(m,p),visc_beta=1.0,prestress=nothing,boundary=bc,bc_dofs,bc_vals)
     r1=JuBat.solve_czm_basic_step(m,p,a,initial;czm)
     @test r1.converged
     @test a.mechanics_initialized
     @test a.gp_damage_states !== nothing
     bad=deepcopy(a);bad.gp_damage_states=nothing;before=history73_keys(bad)
     @test_throws ArgumentError begin
+        bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(bc)
         bad_czm,bad_initial=JuBat.prepare_czm_solver_variables(m,p,bad,load,options;
-            czm_workspace=JuBat.CZMWorkspace(m,p),visc_beta=1.0,prestress=nothing,boundary=bc)
+            czm_workspace=JuBat.CZMWorkspace(m,p),visc_beta=1.0,prestress=nothing,boundary=bc,bc_dofs,bc_vals)
         JuBat.solve_czm_basic_step(m,p,bad,bad_initial;czm=bad_czm)
     end
     @test history73_keys(bad)==before
@@ -208,10 +211,11 @@ end
     p,m,bc,e=history73_fixture(order=3)
     ms=JuBat.MechState(m)
     z=zeros(size(m.bulk_element,1))
+    bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(bc)
     initial=JuBat.solve_czm_step(m, p, ms;
         czm=(;load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
             F_ext=zeros(length(ms.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),options=JuBat.CzmOptions(iter_method="gp_basic"),workspace=JuBat.CZMWorkspace(m,p),
-            prestress=nothing,boundary=bc))
+            prestress=nothing,boundary=bc,bc_dofs,bc_vals))
     @test initial.converged
     for g in 1:3
         s=ms.gp_damage_states[1,g]
@@ -234,10 +238,11 @@ end
         # the helper itself did not invent an elapsed time or relax D_visc.
         z=zeros(size(m.bulk_element,1))
         old=deepcopy(ms.gp_damage_states)
+        bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(bc)
         r=JuBat.solve_czm_step(m, p, ms;
             czm=(;load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
             F_ext=zeros(length(ms.u_prev)),dt_seconds=1.0,sample_time_seconds=0.0),options=JuBat.CzmOptions(iter_method="gp_basic",viscous_enabled=true,viscous_tau=1.0),workspace=JuBat.CZMWorkspace(m,p),
-                prestress=nothing,boundary=nothing))
+                prestress=nothing,boundary=bc,bc_dofs,bc_vals))
         @test r.converged
         @test all(s.D_visc ≈ o.D_visc+0.5*(o.D-o.D_visc) for (s,o) in zip(ms.gp_damage_states,old))
     end
@@ -253,10 +258,11 @@ end
     p,m,bc,_=history73_fixture(order=3)
     seed=JuBat.MechState(m)
     z=zeros(size(m.bulk_element,1))
+    bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(bc)
     initial=JuBat.solve_czm_step(m, p, seed;
         czm=(;load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
             F_ext=zeros(length(seed.u_prev)),dt_seconds=0.0,sample_time_seconds=0.0),options=JuBat.CzmOptions(iter_method="gp_basic"),workspace=JuBat.CZMWorkspace(m,p),
-            prestress=nothing,boundary=bc))
+            prestress=nothing,boundary=bc,bc_dofs,bc_vals))
     @test initial.converged
     for increment in (-0.1,NaN,Inf)
         ms=deepcopy(seed);before=history73_keys(ms)
@@ -349,6 +355,11 @@ function arc_gp_fixture()
     case = JuBat.setup_thermal2D_mesh(case, md)
     case.mesh["czm"] = JuBat.create_czm_mesh(md.czm_submesh,
         case.mesh["thermal2D"])
+    case.mesh["mechanical boundary nodes"] = (
+        bonded=JuBat.mechanical_boundary_nodes(md.czm_submesh.mesh_bonded,
+            md.czm_submesh.mesh_bonded.element,md.czm_submesh,case.param),
+        czm=JuBat.mechanical_boundary_nodes(case.mesh["czm"],
+            case.mesh["czm"].bulk_element,md.czm_submesh,case.param))
     return case, JuBat.MechState(case.mesh["czm"])
 end
 
@@ -356,7 +367,8 @@ end
     case, ms = arc_gp_fixture()
     cm = case.mesh["czm"]
     czm_workspace = JuBat.CZMWorkspace(case.mesh["czm"], case.param)
-    bc_dofs, bc_vals = JuBat.extract_bc_dofs(cm, case.param)
+    boundary = JuBat.resolve_mechanical_bc(case.mesh["mechanical boundary nodes"].czm,cm.node,case.opt.czm)
+    bc_dofs, bc_vals = JuBat.mechanical_boundary_dofs(boundary)
     selected = findfirst(elem -> all(node ->
         !(2node - 1 in bc_dofs) && !(2node in bc_dofs), elem.nodes_top),
         cm.cohesive_elements)
@@ -408,29 +420,35 @@ end
     case.opt.czm.tol = 1e-10
     ne = size(cm.bulk_element, 1)
     zero_elem = zeros(ne)
+    boundary = JuBat.resolve_mechanical_bc(case.mesh["mechanical boundary nodes"].czm,cm.node,case.opt.czm)
+    bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
     result = JuBat.solve_czm_step(cm, case.param, ms;
         czm=(;load=JuBat.MechanicalLoad(cm;dT=zero_elem,Δsoc_n=zero_elem,Δsoc_p=zero_elem,
             F_ext=zeros(2 * size(cm.node, 1)),dt_seconds=0.0,sample_time_seconds=0.0),options=case.opt.czm,workspace=czm_workspace,
-            prestress=nothing,boundary=nothing))
+            prestress=nothing,boundary=boundary,bc_dofs,bc_vals))
     @test result.converged
     @test ms.gp_damage_states !== nothing
     @test size(ms.gp_damage_states, 1) == length(cm.cohesive_elements)
 
     invalid_ms = JuBat.MechState(cm)
     invalid_ms.damage_states[1].D = 0.5
+    boundary = JuBat.resolve_mechanical_bc(case.mesh["mechanical boundary nodes"].czm,cm.node,case.opt.czm)
+    bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
     @test_throws ArgumentError JuBat.solve_czm_step(cm, case.param, invalid_ms;
         czm=(;load=JuBat.MechanicalLoad(cm;dT=zero_elem,Δsoc_n=zero_elem,Δsoc_p=zero_elem,
             F_ext=zeros(2 * size(cm.node, 1)),dt_seconds=0.0,sample_time_seconds=0.0),options=case.opt.czm,workspace=czm_workspace,
-            prestress=nothing,boundary=nothing))
+            prestress=nothing,boundary=boundary,bc_dofs,bc_vals))
 
     lagged_ms = JuBat.MechState(cm)
     lagged_ms.gp_damage_states = JuBat.gp_history_for_step(lagged_ms, cm)
     lagged_ms.gp_damage_states[1, 1].D = 0.5
     lagged_ms.gp_damage_states[1, 1].D_visc = 0.25
+    boundary = JuBat.resolve_mechanical_bc(case.mesh["mechanical boundary nodes"].czm,cm.node,case.opt.czm)
+    bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
     @test_throws ArgumentError JuBat.solve_czm_step(cm, case.param, lagged_ms;
         czm=(;load=JuBat.MechanicalLoad(cm;dT=zero_elem,Δsoc_n=zero_elem,Δsoc_p=zero_elem,
             F_ext=zeros(2 * size(cm.node, 1)),dt_seconds=0.0,sample_time_seconds=0.0),options=case.opt.czm,workspace=czm_workspace,
-            prestress=nothing,boundary=nothing))
+            prestress=nothing,boundary=boundary,bc_dofs,bc_vals))
 end
 
 @testset "Failed arc step saves complete mechanical input for replay" begin
@@ -449,14 +467,15 @@ end
         case.opt.czm.max_iter = 0
         case.opt.czm.tol = 1e-30
         F_ext = zeros(2 * size(cm.node, 1))
-        bc_dofs, _ = JuBat.extract_bc_dofs(cm, case.param)
+        boundary = JuBat.resolve_mechanical_bc(case.mesh["mechanical boundary nodes"].czm,cm.node,case.opt.czm)
+        bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
         free_dof = first(setdiff(1:length(F_ext), bc_dofs))
         F_ext[free_dof] = 1.0
         zero_elem = zeros(size(cm.bulk_element, 1))
         result = JuBat.solve_czm_step(cm, case.param, ms;
             czm=(;load=JuBat.MechanicalLoad(cm;dT=zero_elem,Δsoc_n=zero_elem,Δsoc_p=zero_elem,
             F_ext=F_ext,dt_seconds=0.0,sample_time_seconds=0.0),options=case.opt.czm,workspace=czm_workspace,
-                prestress=nothing,boundary=nothing))
+                prestress=nothing,boundary=boundary,bc_dofs,bc_vals))
         @test !result.converged
         @test isfile(snapshot_path)
         @test all(iszero, ms.u_prev)
@@ -478,13 +497,14 @@ end
         case.opt.czm.geo_nonlinear = false
         case.opt.czm.wall_time_limit_seconds = 1e-9
         F_ext = zeros(2 * size(cm.node, 1))
-        bc_dofs, _ = JuBat.extract_bc_dofs(cm, case.param)
+        boundary = JuBat.resolve_mechanical_bc(case.mesh["mechanical boundary nodes"].czm,cm.node,case.opt.czm)
+        bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
         F_ext[first(setdiff(1:length(F_ext), bc_dofs))] = 1.0
         zero_elem = zeros(size(cm.bulk_element, 1))
         result = JuBat.solve_czm_step(cm, case.param, ms;
             czm=(;load=JuBat.MechanicalLoad(cm;dT=zero_elem,Δsoc_n=zero_elem,Δsoc_p=zero_elem,
             F_ext=F_ext,dt_seconds=0.0,sample_time_seconds=0.0),options=case.opt.czm,workspace=czm_workspace,
-                prestress=nothing,boundary=nothing))
+                prestress=nothing,boundary=boundary,bc_dofs,bc_vals))
         @test !result.converged
         @test result.iterations == 0
         @test all(iszero, ms.u_prev)

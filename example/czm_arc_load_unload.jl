@@ -42,7 +42,7 @@ function main_lu()
     pins = Dict{Int64,Symbol}(n=>:fixed_xy for n in axes(mesh.node,1) if !(n in free_nodes))
     bc = JuBat.MechanicalBoundary(pins,mesh.node,Dict{Int64,Vector{Symbol}}(),
         Set{Int64}(),Set{Int64}(),Set{Int64}(),Set{Int64}(),0,0,0,0)
-    bc_dofs,_ = JuBat.mechanical_boundary_dofs(bc)
+    bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(bc)
     free_dofs = setdiff(collect(1:2size(mesh.node,1)),collect(bc_dofs))
     W,normal,tangent,_ = JuBat.cohesive_local_frame(mesh,element)
     @assert normal ≈ [0.0,1.0]
@@ -146,7 +146,7 @@ function main_lu()
                 load=JuBat.MechanicalLoad(mesh;dT=zeros_e,Δsoc_n=zeros_e,Δsoc_p=zeros_e,
                     F_ext=force,dt_seconds=0.0,sample_time_seconds=0.0)
                 result=JuBat.solve_czm_step(mesh,param,state;
-                    czm=(;workspace,options,load,prestress=nothing,boundary=bc))
+                    czm=(;workspace,options,load,prestress=nothing,boundary=bc,bc_dofs,bc_vals))
                 @test result.converged
                 if !result.converged
                     rollback = bytes_lu(state)==before

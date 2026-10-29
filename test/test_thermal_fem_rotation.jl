@@ -205,6 +205,11 @@ function consumer66()
     md = JuBat.jellyroll_collector_seed_mesh(c.param;nθ=12,czm_enabled=true,gsorder=2)
     c = JuBat.setup_thermal2D_mesh(c,md)
     c.mesh["czm"] = JuBat.create_czm_mesh(md.czm_submesh,c.mesh["thermal2D"])
+    c.mesh["mechanical boundary nodes"] = (
+        bonded=JuBat.mechanical_boundary_nodes(md.czm_submesh.mesh_bonded,
+            md.czm_submesh.mesh_bonded.element,md.czm_submesh,c.param),
+        czm=JuBat.mechanical_boundary_nodes(c.mesh["czm"],
+            c.mesh["czm"].bulk_element,md.czm_submesh,c.param))
 
     m = c.mesh["thermal2D"]; ne = size(m.element,1)
     v = Dict{String,Union{Array{Float64},Float64}}("T_nodes"=>fill(c.param.cell.T0+0.001,m.nlen),

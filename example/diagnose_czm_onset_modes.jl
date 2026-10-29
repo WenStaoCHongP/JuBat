@@ -1,3 +1,4 @@
+# Frozen source/BC diagnostic; its saved-input identity gate and old boundary semantics do not apply to the MB candidate.
 # Read-only reassembly of saved onset states; no nonlinear solve or state commit.
 using LinearAlgebra, SparseArrays, Serialization, SHA, TOML, Printf
 const ONSET_ROOT=normpath(joinpath(@__DIR__,".."))

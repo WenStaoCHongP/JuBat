@@ -408,7 +408,7 @@ function compute_czm_strain_inputs(case, variables, T_nodes)
 end
 
 """
-    update_czm_damage!(case, mech, variables, T_nodes_carry; dt_seconds, sample_time_seconds, czm_workspace)
+    update_czm_damage!(case, mech, y; dt_seconds, sample_time_seconds, czm_workspace)
 
 更新 CZM 网格的损伤状态。
 
@@ -417,8 +417,7 @@ end
 
 # 参数
 - `case`: Case 对象（需已设置 czm_mesh 和 mech）
-- `variables`: 当前时间步的变量字典
-- `T_nodes_carry`: 已接受左端温度场
+- `y`: 本步候选右端的电化学与热状态
 - `dt_seconds`: 自上次机械推进累计的实际秒数
 - `sample_time_seconds`: 载荷采样的全局物理秒数
 
@@ -427,13 +426,24 @@ end
 
 输入或求解结果包含非有限值、或非线性求解未收敛时抛出异常。
 """
-function update_czm_damage!(case, mech::MechState, variables, T_nodes_carry; czm_workspace::CZMWorkspace, dt_seconds::Real, sample_time_seconds::Real)
+function update_czm_damage!(case, mech::MechState, y; czm_workspace::CZMWorkspace, dt_seconds::Real, sample_time_seconds::Real)
     czm_mesh = case.mesh["czm"]
     param = case.param
     czm_opt = case.opt.czm
 
-    # 计算应变输入
-    strain_in = compute_czm_strain_inputs(case, variables, T_nodes_carry)
+    T_nodes = get_thermal_dofs(y, case)
+    ne = size(case.mesh["thermal2D"].element, 1)
+    soc_n = zeros(Float64, ne)
+    soc_p = zeros(Float64, ne)
+    for e in 1:ne
+        y_e = extract_element_state(y, e, case)
+        soc_n[e] = particle_volume_average(
+            y_e[case.index["negative particle lithium concentration"]], case.mesh["negative particle"])
+        soc_p[e] = particle_volume_average(
+            y_e[case.index["positive particle lithium concentration"]], case.mesh["positive particle"])
+    end
+    variables = Dict("thermal2D element soc_n" => soc_n, "thermal2D element soc_p" => soc_p)
+    strain_in = compute_czm_strain_inputs(case, variables, T_nodes)
     dT_elem = strain_in.dT_czm
     Δsoc_n_elem = strain_in.Δsoc_n_czm
     Δsoc_p_elem = strain_in.Δsoc_p_czm
@@ -442,7 +452,7 @@ function update_czm_damage!(case, mech::MechState, variables, T_nodes_carry; czm
     ndof = 2 * size(czm_mesh.node, 1)
     F_ext = zeros(Float64, ndof)
 
-    all(isfinite, T_nodes_carry) || throw(ArgumentError("CZM temperature input contains non-finite values"))
+    all(isfinite, T_nodes) || throw(ArgumentError("CZM temperature input contains non-finite values"))
     all(isfinite, variables["thermal2D element soc_n"]) || throw(ArgumentError("CZM negative-electrode SOC input contains non-finite values"))
     all(isfinite, variables["thermal2D element soc_p"]) || throw(ArgumentError("CZM positive-electrode SOC input contains non-finite values"))
     load = MechanicalLoad(czm_mesh; dT=dT_elem, Δsoc_n=Δsoc_n_elem,
@@ -468,10 +478,14 @@ function update_czm_damage!(case, mech::MechState, variables, T_nodes_carry; czm
             "update_czm_damage!: j2_plasticity=true 但 PCC/NCC 的 sigma_y ≤ 0（未设置）。缺参即拦截，不默认、不置零（AGENTS 9.4/9.7）。")
     end
 
+    node_sets = case.mesh["mechanical boundary nodes"].czm
+    boundary = resolve_mechanical_bc(node_sets, czm_mesh.node, czm_opt)
+    bc_dofs, bc_vals = mechanical_boundary_dofs(boundary)
+
     # 求解器收敛后在 mech 上原位提交损伤/位移（失败不触碰）
     result = solve_czm_step(
         czm_mesh, param, mech;
-        czm=(;workspace=czm_workspace,options=czm_opt,load,prestress,boundary=nothing)
+        czm=(;workspace=czm_workspace,options=czm_opt,load,prestress,boundary,bc_dofs,bc_vals)
     )
 
     all(isfinite, result.displacement) || error("CZM solve returned non-finite displacement")

@@ -58,7 +58,7 @@ function run_gp_off_cycle()
         "comparison_run"=>"output/diagnose_arc_frozen_2011/20261026_frozen_proposal_005112_ffc6eba8",
         "comparison_scope"=>"Current gp_basic full cycle versus same-source arc frozen 2011s failure; original arc full cycle predates proposal patch",
         "entry_sha256"=>entry_sha,"BLAS_threads"=>BLAS.get_num_threads(),
-        "boundary"=>Dict("outer_bc"=>string(case.opt.czm.outer_bc),"fix_inner"=>case.opt.czm.fix_inner,"endpoint_variant"=>string(case.opt.czm.endpoint_variant)),
+        "boundary"=>Dict("outer_bc"=>string(case.opt.czm.outer_bc),"fix_inner"=>case.opt.czm.fix_inner,"start_bc"=>string(case.opt.czm.start_bc),"end_bc"=>string(case.opt.czm.end_bc)),
         "solver_costs"=>"not exposed by gp_basic; columns omitted","initial_state"=>"fresh undamaged solve_cycling construction")
     open(io->TOML.print(io,metadata),joinpath(out,"run_metadata.toml"),"w")
     runtime=Dict{String,Any}("accepted"=>deepcopy(fresh))

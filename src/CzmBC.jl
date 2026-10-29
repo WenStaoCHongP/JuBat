@@ -107,61 +107,7 @@ function apply_bc_czm(K::SparseMatrixCSC{Float64,Int64}, F::Vector{Float64}; bc_
     return K_new, F_new
 end
 
-function identify_bc_nodes_czm(czm_mesh::CohesiveMesh, param; opt=nothing, fix_inner::Bool=true)
-    nnode = size(czm_mesh.node, 1)
-    bc_nodes = Dict{Int64, Symbol}()
-
-    is_inner, is_outer = identify_boundary_nodes(czm_mesh, param, opt)
-    inner_count = 0
-    outer_count = 0
-    for i in 1:nnode
-        if fix_inner && is_inner[i]
-            bc_nodes[i] = :fixed_xy
-            inner_count += 1
-        end
-        if is_outer[i]
-            bc_nodes[i] = :fixed_xy
-            outer_count += 1
-        end
-    end
-
-    # 分层端点拓扑（任务59 P2）：从真实 bulk_element 读取 S/E 与 a/b，
-    # 不硬编码层节点号、不用坐标重合代替拓扑身份。
-    # Q4 节点序为 [靠内起点, 靠外起点, 靠外终点, 靠内终点]；CZM 节点复制后
-    # 必须从 bulk_element 读取，才能约束实际承载层上的节点。
-    submesh = czm_mesh.czm_submesh
-    submesh === nothing && error(
-        "identify_bc_nodes_czm requires a layered CzmSubmesh to identify spiral endpoints")
-    start_nodes, end_nodes, a, b = mechanical_endpoint_topology(submesh, czm_mesh.bulk_element)
-
-    if fix_inner
-        # 任务59 P2：固定模式 F = O ∪ I ∪ S ∪ E——a、b 补回，不再排除两处开口端
-        for node in union(start_nodes, end_nodes)
-            bc_nodes[node] = :fixed_xy
-        end
-    else
-        # 任务59 P2：自由模式 F = O ∪ (E\{b})——不再叠加起点集合 S；
-        # a 具外圈属性补全固定；b 具自由内圈属性保持自由；其他终点保留原规则
-        bc_nodes[a] = :fixed_xy
-        for node in end_nodes
-            node == b && continue
-            bc_nodes[node] = :fixed_xy
-        end
-    end
-
-    # 统计（P2-R2）：圈属性计数含新增端点——按补全后的 O/I 去重，
-    # a 补入外圈计数、b（仅固定模式实际固定时）补入内圈计数；总数为最终固定集合大小
-    if !is_outer[a]
-        outer_count += 1
-    end
-    if fix_inner && !is_inner[b]
-        inner_count += 1
-    end
-    return bc_nodes, inner_count, outer_count, length(bc_nodes)
-end
-
-# Internal mechanical boundary description. Directional enforcement lives in
-# MechanicalBCSolve.jl; the public Cartesian boundary helpers retain their API.
+# Shared mechanical boundary description; Cartesian arrays retain their penalty API.
 struct MechanicalBoundary
     nodes::Dict{Int64,Symbol}
     coordinates::Matrix{Float64}
@@ -176,65 +122,21 @@ struct MechanicalBoundary
     outer_count::Int64
 end
 
-function mechanical_endpoint_topology(submesh::CzmSubmesh, elements::Matrix{Int64})
-    n_bulk, n_vertices = size(elements)
-    n_vertices == 4 || throw(DimensionMismatch("mechanical endpoint topology requires Q4 elements"))
-    length(submesh.material_type) == n_bulk || throw(DimensionMismatch(
-        "mechanical material count does not match bulk element count $n_bulk"))
-    length(submesh.thermal_elem_map) == n_bulk || throw(DimensionMismatch(
-        "mechanical thermal map does not match bulk element count $n_bulk"))
-    isempty(submesh.thermal_elem_map) && throw(ArgumentError("mechanical thermal map must not be empty"))
-    n_segments = maximum(submesh.thermal_elem_map)
-    n_segments > 0 || throw(ArgumentError("mechanical angular segment count must be positive"))
-    n_bulk % n_segments == 0 || throw(DimensionMismatch(
-        "mechanical bulk element count $n_bulk is not divisible by angular segment count $n_segments"))
-    n_layers = n_bulk ÷ n_segments
+"""
+    resolve_mechanical_bc(node_sets, coordinates, czm_opt)
 
-    start_nodes = Set{Int64}()
-    end_nodes = Set{Int64}()
-    layer_materials = Vector{Symbol}(undef, n_layers)
-    for layer in 1:n_layers
-        first_elem = (layer - 1) * n_segments + 1
-        last_elem = layer * n_segments
-        material = submesh.material_type[first_elem]
-        all(==(material), @view(submesh.material_type[first_elem:last_elem])) ||
-            throw(ArgumentError("mechanical layer $layer has inconsistent material topology"))
-        layer_materials[layer] = material
-        union!(start_nodes, (elements[first_elem, 1], elements[first_elem, 2]))
-        union!(end_nodes, (elements[last_elem, 4], elements[last_elem, 3]))
-    end
-    sp_layers = findall(==(:SP), layer_materials)
-    length(sp_layers) >= 2 || throw(ArgumentError("mechanical endpoints require two SP layers"))
-    pe_layer = findfirst(==(:PE), layer_materials)
-    pe_layer === nothing && throw(ArgumentError("mechanical endpoints require a PE layer"))
-    a = elements[(sp_layers[2] - 1) * n_segments + 1, 2]
-    b = elements[pe_layer * n_segments, 4]
-    return start_nodes, end_nodes, a, b
-end
-
-function _resolve_mechanical_bc(mesh, elements, submesh, param, czm_opt;
-    endpoint_variant::Symbol, opt, bonded::Bool)
+Merge the mesh's circle and endpoint contributions for bonded and CZM solves.
+Endpoint exclusions do not remove independent circle support.
+"""
+function resolve_mechanical_bc(node_sets, coordinates, czm_opt::CzmOptions)
     czm_opt.outer_bc in (:fixed_xy, :radial_slide) || throw(ArgumentError(
         "unknown mechanical outer boundary $(czm_opt.outer_bc)"))
-    endpoint_variant in (:keep, :omit_a, :omit_b, :omit_ab) || throw(ArgumentError(
-        "unknown mechanical endpoint variant $endpoint_variant"))
     czm_opt.outer_bc === :radial_slide && czm_opt.geo_nonlinear && throw(ArgumentError(
         "radial_slide supports reference small-displacement geometry; geo_nonlinear must be false"))
 
-    starts, ends, a, b = mechanical_endpoint_topology(submesh, elements)
-    is_inner, is_outer = identify_boundary_nodes(mesh, param, opt)
-    geometric_inner = Set{Int64}(findall(is_inner))
-    geometric_outer = Set{Int64}(findall(is_outer))
-    omit_a = endpoint_variant in (:omit_a, :omit_ab)
-    omit_b = endpoint_variant in (:omit_b, :omit_ab)
     nodes = Dict{Int64,Symbol}()
     provenance = Dict{Int64,Vector{Symbol}}()
-
-    # Filtering precedes merging: geometric support survives an endpoint variant.
     function contribute!(node, mode, source)
-        if source in (:start, :end, :dual_a, :dual_b)
-            (omit_a && node == a || omit_b && node == b) && return nothing
-        end
         push!(get!(provenance, node, Symbol[]), source)
         if mode === :fixed_xy || !haskey(nodes, node)
             nodes[node] = mode
@@ -243,68 +145,30 @@ function _resolve_mechanical_bc(mesh, elements, submesh, param, czm_opt;
     end
 
     outer_mode = czm_opt.outer_bc === :fixed_xy ? :fixed_xy : :radial
-    for node in geometric_outer
-        contribute!(node, outer_mode, :geometric_outer)
+    for node in node_sets.outer
+        contribute!(node, outer_mode, :outer)
     end
     if czm_opt.fix_inner
-        for node in geometric_inner
-            contribute!(node, :fixed_xy, :geometric_inner)
+        for node in node_sets.inner
+            contribute!(node, :fixed_xy, :inner)
         end
     end
-    contribute!(a, outer_mode, :dual_a)
-    czm_opt.fix_inner && contribute!(b, :fixed_xy, :dual_b)
-
-    add_start = czm_opt.fix_start === nothing ? (!bonded && czm_opt.fix_inner) : czm_opt.fix_start
-    add_end = czm_opt.fix_end === nothing ? !bonded : czm_opt.fix_end
-    if add_start
-        for node in starts
-            contribute!(node, :fixed_xy, :start)
-        end
+    start_nodes = (none=(), fixed=node_sets.start_nodes,
+        fixed_except_a=setdiff(node_sets.start_nodes, (node_sets.a,)))[czm_opt.start_bc]
+    end_nodes = (none=(), fixed=node_sets.end_nodes,
+        fixed_except_b=setdiff(node_sets.end_nodes, (node_sets.b,)))[czm_opt.end_bc]
+    for node in start_nodes
+        contribute!(node, :fixed_xy, :start)
     end
-    if add_end
-        for node in ends
-            # Only the legacy CZM end selector omits b when the inner ring is free.
-            czm_opt.fix_end === nothing && !czm_opt.fix_inner && node == b && continue
-            contribute!(node, :fixed_xy, :end)
-        end
+    for node in end_nodes
+        contribute!(node, :fixed_xy, :end)
     end
 
-    inner_count = czm_opt.fix_inner ? length(geometric_inner) +
-        Int(!omit_b && !(b in geometric_inner)) : 0
-    outer_count = length(geometric_outer) + Int(!omit_a && !(a in geometric_outer))
-    return MechanicalBoundary(nodes, mesh.node, provenance, starts, ends,
-        geometric_inner, geometric_outer, a, b, inner_count, outer_count)
-end
-
-"""
-    resolve_mechanical_bc(czm_mesh, param, czm_opt; endpoint_variant=nothing, opt=nothing)
-
-Resolve circle and layered-endpoint contributions on the actual CZM bulk
-topology. `nothing` selects the existing per-field CZM rule at each call.
-`endpoint_variant` defaults to the `czm_opt.endpoint_variant` field; an
-explicit keyword argument overrides it (the frozen diagnostic collector
-relies on this override).
-"""
-function resolve_mechanical_bc(czm_mesh::CohesiveMesh, param, czm_opt::CzmOptions;
-    endpoint_variant::Union{Nothing,Symbol}=nothing, opt=nothing)
-    submesh = czm_mesh.czm_submesh
-    submesh === nothing && throw(ArgumentError(
-        "resolve_mechanical_bc requires a layered CzmSubmesh"))
-    return _resolve_mechanical_bc(czm_mesh, czm_mesh.bulk_element, submesh, param, czm_opt;
-        endpoint_variant=something(endpoint_variant, czm_opt.endpoint_variant), opt=opt, bonded=false)
-end
-
-"""
-    resolve_mechanical_bc(submesh, mesh_bonded, param, czm_opt; endpoint_variant=nothing, opt=nothing)
-
-Resolve the corresponding bonded topology. Legacy `nothing` selectors add no
-start/end constraints; explicit selectors use this mesh's own Q4 node identities.
-The endpoint variant defaults to the `czm_opt.endpoint_variant` field.
-"""
-function resolve_mechanical_bc(submesh::CzmSubmesh, mesh_bonded::Mesh, param, czm_opt::CzmOptions;
-    endpoint_variant::Union{Nothing,Symbol}=nothing, opt=nothing)
-    return _resolve_mechanical_bc(mesh_bonded, mesh_bonded.element, submesh, param, czm_opt;
-        endpoint_variant=something(endpoint_variant, czm_opt.endpoint_variant), opt=opt, bonded=true)
+    inner_count = czm_opt.fix_inner ? length(node_sets.inner) : 0
+    return MechanicalBoundary(nodes, coordinates, provenance,
+        node_sets.start_nodes, node_sets.end_nodes,
+        node_sets.inner, node_sets.outer,
+        node_sets.a, node_sets.b, inner_count, length(node_sets.outer))
 end
 
 # Internal directional constraint carrier; old Cartesian DOF arrays keep their
@@ -452,20 +316,19 @@ function check_czm_external_load(d::MechanicalBCDOFs, F)
     return nothing
 end
 
-function validate_mechanical_boundary_mode(boundary,geo_nl)
-    boundary !== nothing && geo_nl && any(==(:radial),values(boundary.nodes)) &&
+function validate_mechanical_boundary_mode(boundary::MechanicalBoundary,geo_nl)
+    geo_nl && any(==(:radial),values(boundary.nodes)) &&
         throw(ArgumentError("radial_slide requires geo_nonlinear=false"))
     return nothing
 end
 
-function mechanical_boundary_signature(bc::MechanicalBoundary)
-    d,_ = mechanical_boundary_dofs(bc)
-    return repr((size(bc.coordinates),d.projector.colptr,d.projector.rowval,
+function mechanical_boundary_signature(d::MechanicalBCDOFs)
+    return repr((size(d.boundary.coordinates),d.projector.colptr,d.projector.rowval,
                  d.projector.nzval,d.gauge))
 end
 
-function mechanical_boundary_diagnostics(u, raw_R, bc::MechanicalBoundary)
-    d,_ = mechanical_boundary_dofs(bc)
+function mechanical_boundary_diagnostics(u, raw_R, d::MechanicalBCDOFs)
+    bc = d.boundary
     constrained = u-d.projector*u
     gauge_coordinate = d.gauge === nothing ? 0.0 : dot(d.gauge,u)
     free_R = d.projector*raw_R

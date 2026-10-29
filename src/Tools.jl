@@ -44,30 +44,6 @@ function IntQ4(f::Function,x_e::AbstractVector{<:Real},y_e::AbstractVector{<:Rea
     return nothing
 end
 
-function identify_boundary_nodes(mesh, param, opt=nothing)
-    if mesh isa Mesh
-        nnode = mesh.nlen
-    elseif mesh isa CohesiveMesh
-        nnode = size(mesh.node, 1)
-    else
-        error("identify_boundary_nodes: unsupported mesh type $(typeof(mesh))")
-    end
-    Rin, Rout = param.cell.Rin, param.cell.Rout
-    t_repeat = param.PCC.thickness + 2 * (param.PE.thickness + param.SP.thickness + param.NE.thickness) + param.NCC.thickness
-    a = Rin
-    b = t_repeat / (2 * pi)
-
-    theta0_mesh = max(0.0, (Rin - a) / b)
-    theta1_mesh = min((Rout - a - t_repeat) / b, (Rout - a) / b)
-    theta_in_range = (theta0_mesh, min(theta0_mesh + 2.0 * pi, theta1_mesh))
-    theta_out_range = (max(theta1_mesh - 2.0 * pi, theta0_mesh), theta1_mesh)
-    tol = 1e-4
-
-    is_inner = [edge_boundary(mesh, i, param; which=:inner, theta_range=theta_in_range, tol=tol) for i in 1:nnode]
-    is_outer = [edge_boundary(mesh, i, param; which=:outer, theta_range=theta_out_range, tol=tol) for i in 1:nnode]
-    return is_inner, is_outer
-end
-
 """
     compute_separation(czm_mesh, elem, u)
 

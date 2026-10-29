@@ -34,13 +34,14 @@ function output77_fixture(; viscous=true, factors=(1.05,1.05), method="gp_basic"
             eigenstrain=geo ? eig : nothing,committed_plastic_states=committed,
             trial_plastic_states=trial,prestress=nothing))
     force=copy(force)
-    force[JuBat.mechanical_boundary_dofs(boundary)[1]] .= 0.0
+    bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
+    force[bc_dofs] .= 0.0
     options=JuBat.CzmOptions(iter_method=method,model=model,geo_nonlinear=geo,j2_plasticity=plasticity,
         viscous_enabled=viscous,viscous_tau=5.0,tol=1e-8)
     result=JuBat.solve_czm_step(mesh, case.param, ms;
         czm=(;load=JuBat.MechanicalLoad(mesh;dT=z,Δsoc_n=z,Δsoc_p=z,
             F_ext=force,dt_seconds=1.0,sample_time_seconds=0.0),options=options,workspace=JuBat.CZMWorkspace(mesh,case.param),
-            prestress=nothing,boundary=boundary))
+            prestress=nothing,boundary=boundary,bc_dofs,bc_vals))
     case.mesh["czm"]=mesh
     (;case,mesh,ms,result,selected,options,boundary)
 end
@@ -150,12 +151,13 @@ end
             options=(;model="mix",geo_nonlinear=false,j2_plasticity=false),
             eigenstrain=nothing,committed_plastic_states=nothing,
             trial_plastic_states=nothing,prestress=nothing))
-    force=copy(force);force[JuBat.mechanical_boundary_dofs(f.boundary)[1]].=0.0
+    bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(f.boundary)
+    force=copy(force);force[bc_dofs].=0.0
     z=zeros(size(f.mesh.bulk_element,1))
     r=JuBat.solve_czm_step(f.mesh, f.case.param, f.ms;
         czm=(;load=JuBat.MechanicalLoad(f.mesh;dT=z,Δsoc_n=z,Δsoc_p=z,
             F_ext=force,dt_seconds=1.0,sample_time_seconds=1.0),options=f.options,workspace=JuBat.CZMWorkspace(f.mesh,f.case.param),
-            prestress=nothing,boundary=f.boundary))
+            prestress=nothing,boundary=f.boundary,bc_dofs,bc_vals))
     current_f=(;f...,result=r)
     current=output77_snapshot(current_f;time_s=2.0)
     @test current.gp_separation_n[f.selected,2] < current.gp_damage_states[f.selected,2].δ_max_n
@@ -261,6 +263,11 @@ end
     md=JuBat.jellyroll_collector_seed_mesh(c.param;nθ=8,gsorder=2,czm_enabled=true)
     c=JuBat.setup_thermal2D_mesh(c,md)
     c.mesh["czm"]=JuBat.create_czm_mesh(md.czm_submesh,c.mesh["thermal2D"])
+    c.mesh["mechanical boundary nodes"] = (
+        bonded=JuBat.mechanical_boundary_nodes(md.czm_submesh.mesh_bonded,
+            md.czm_submesh.mesh_bonded.element,md.czm_submesh,c.param),
+        czm=JuBat.mechanical_boundary_nodes(c.mesh["czm"],
+            c.mesh["czm"].bulk_element,md.czm_submesh,c.param))
     shots=JuBat.CZMSnapshot[];rt=Dict{String,Any}()
     result=JuBat.Solve(c;czm_snapshots=shots,variables=rt,return_final_state=true)
     @test !isempty(shots)

@@ -60,14 +60,13 @@ function arc_check_candidate_identity(root,out,reviewed_manifest)
     return identity,head
 end
 
-function arc_committed_target_residual(mesh,param,ms,F_ext,opt,dT,Δsn,Δsp)
+function arc_committed_target_residual(mesh,param,ms,F_ext,opt,dT,Δsn,Δsp,bc_dofs,bc_vals)
     _,f_int,_,_=JuBat.assemble_coupled_system(mesh,ms.u_prev,param;
         czm=(;workspace=JuBat.CZMWorkspace(mesh,param),gp_damage_states=ms.gp_damage_states,
             gp_trial_states=nothing,gp_capture=nothing,gp_history_loading=nothing,visc_beta=0.0,
             options=(;model=opt.model,geo_nonlinear=false,j2_plasticity=false),
             eigenstrain=nothing,committed_plastic_states=nothing,trial_plastic_states=nothing,prestress=nothing))
     force=F_ext+JuBat.assemble_thermal_chemical_load(mesh,param,dT,Δsn,Δsp)
-    bc_dofs,bc_vals=JuBat.extract_bc_dofs(mesh,param;fix_inner=opt.fix_inner)
     residual=force-f_int
     JuBat.set_czm_residual!(residual,ms.u_prev,bc_dofs,bc_vals)
     return norm(residual)

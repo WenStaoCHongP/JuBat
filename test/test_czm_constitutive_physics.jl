@@ -229,8 +229,14 @@ end
         md=JuBat.jellyroll_collector_seed_mesh(case.param;nθ=8,czm_enabled=true,gsorder=2)
         case=JuBat.setup_thermal2D_mesh(case,md)
         case.mesh["czm"]=JuBat.create_czm_mesh(md.czm_submesh,case.mesh["thermal2D"])
+        case.mesh["mechanical boundary nodes"] = (
+            bonded=JuBat.mechanical_boundary_nodes(md.czm_submesh.mesh_bonded,
+                md.czm_submesh.mesh_bonded.element,md.czm_submesh,case.param),
+            czm=JuBat.mechanical_boundary_nodes(case.mesh["czm"],
+                case.mesh["czm"].bulk_element,md.czm_submesh,case.param))
         cm=case.mesh["czm"];ms=JuBat.MechState(cm);ws=JuBat.CZMWorkspace(cm,case.param)
-        bc_dofs,bc_vals=JuBat.extract_bc_dofs(cm,case.param)
+        boundary = JuBat.resolve_mechanical_bc(case.mesh["mechanical boundary nodes"].czm,cm.node,case.opt.czm)
+        bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
         selected=findfirst(elem->all(node->!(2node-1 in bc_dofs)&&!(2node in bc_dofs),elem.nodes_top),cm.cohesive_elements)
         @test selected !== nothing
         elem=cm.cohesive_elements[selected]

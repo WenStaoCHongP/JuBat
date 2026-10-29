@@ -1,3 +1,4 @@
+# Frozen source/BC diagnostic; its saved-input identity gate and old boundary semantics do not apply to the MB candidate.
 # Historical saved-input probe; candidate-event tracing is retired. Frozen source gates remain in force.
 # One fixed-target existence probe from the real accepted point5 GP history.
 using LinearAlgebra, Serialization, SHA, TOML, Printf

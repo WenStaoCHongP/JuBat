@@ -1,5 +1,5 @@
 #=
-选定基准边界（fixed_xy_S0_E1_omit_a）的多循环真实耦合工况入口。
+选定基准边界（内圈自由、外圈全固定、起点不额外固定、终点全固定）的多循环真实耦合工况入口。
 保留生产 CycleResult/SOH/停止合同、相位结果、末态 GP 历史和区域损伤输出。
 逐次分流消费、力学事件及末次结果牵引/分离诊断已退役。
 用法：julia -t8 --startup-file=no --project=. example/check_selected_boundary_multicycle.jl [--case=BRIDGE_1 ...]
@@ -83,10 +83,9 @@ function run_case(spec, outdir)
     case = build_collection_case(outdir)
     runtime = Dict{String,Any}()
     czm = case.opt.czm
-    czm.fix_inner, czm.fix_start, czm.fix_end = false, false, true
-    czm.endpoint_variant = :omit_a
+    czm.fix_inner, czm.start_bc, czm.end_bc = false, :none, :fixed
     czm.area_loss_enabled = spec.area_loss
-    boundary = JuBat.resolve_mechanical_bc(case.mesh["czm"], case.param, czm; opt=case.opt)
+    boundary = JuBat.resolve_mechanical_bc(case.mesh["mechanical boundary nodes"].czm, case.mesh["czm"].node, czm)
     length(boundary.nodes) == 92 || error("boundary node count $(length(boundary.nodes)) != 92 (nθ=80 baseline)")
     haskey(boundary.nodes, boundary.a) && error("baseline requires a free")
     write_csv(joinpath(outdir, "constraint_nodes.csv"), ("node","mode","sources"),
@@ -215,8 +214,8 @@ function run_case(spec, outdir)
             "case"=>spec.id, "created_at"=>string(now()), "cycles_requested"=>spec.cycles,
             "area_loss_enabled"=>spec.area_loss, "temperature_policy"=>"inherit",
 
-            "boundary"=>Dict("outer_bc"=>"fixed_xy","fix_inner"=>false,"fix_start"=>false,
-                "fix_end"=>true,"endpoint_variant"=>"omit_a"),
+            "boundary"=>Dict("outer_bc"=>"fixed_xy","fix_inner"=>false,"start_bc"=>"none",
+                "end_bc"=>"fixed"),
             "constrained_nodes"=>length(boundary.nodes), "outer_count"=>boundary.outer_count,
             "a_node"=>boundary.a, "a_fixed"=>haskey(boundary.nodes,boundary.a),
             "b_node"=>boundary.b, "b_fixed"=>haskey(boundary.nodes,boundary.b),

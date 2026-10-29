@@ -29,7 +29,14 @@ function activity_case(; current=(_->0.5), boundary=:ordinary, mechanics=false)
     c=JuBat.SetCase(p,o)
     md=JuBat.jellyroll_collector_seed_mesh(c.param;nθ=8,gsorder=2,czm_enabled=mechanics)
     c=JuBat.setup_thermal2D_mesh(c,md)
-    mechanics && (c.mesh["czm"]=JuBat.create_czm_mesh(md.czm_submesh,c.mesh["thermal2D"]))
+    if mechanics
+        c.mesh["czm"]=JuBat.create_czm_mesh(md.czm_submesh,c.mesh["thermal2D"])
+        c.mesh["mechanical boundary nodes"] = (
+            bonded=JuBat.mechanical_boundary_nodes(md.czm_submesh.mesh_bonded,
+                md.czm_submesh.mesh_bonded.element,md.czm_submesh,c.param),
+            czm=JuBat.mechanical_boundary_nodes(c.mesh["czm"],
+                c.mesh["czm"].bulk_element,md.czm_submesh,c.param))
+    end
     c
 end
 
