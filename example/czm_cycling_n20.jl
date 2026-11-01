@@ -222,6 +222,8 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
 
     # 1. 参数：电化学/热/CZM 同调试口径 + 极耳工况设计
     param_dim = JuBat.ChooseCell("Jellyroll")
+    initial_soc = 0.65
+    param_dim.NE.cs0, param_dim.PE.cs0 = JuBat.compute_cs0_from_soc(param_dim, initial_soc)
     param_dim.cell.v_l = 2.5
     param_dim.cell.v_h = 4.2
     # PE-PCC 界面：强度 [Pa]、刚度 [Pa/m]、断裂能 [J/m²]
@@ -298,7 +300,6 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
         t_discharge = phase_times.discharge,
         t_rest1 = phase_times.rest1,
         t_rest2 = phase_times.rest2,
-        SOC_init = 0.65,
         dt_cycle = dt_cycle,
     )
 
@@ -317,7 +318,7 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
             case.mesh["czm"].bulk_element, mesh_data.czm_submesh, case.param),
     )
     mechanical_seed=JuBat.MechState(case.mesh["czm"])
-    return (; case, mesh_data, mechanical_seed, cycle_opt, casedir)
+    return (; case, mesh_data, mechanical_seed, cycle_opt, casedir, initial_soc)
 end
 
 function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,

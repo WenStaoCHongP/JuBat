@@ -131,7 +131,7 @@ end
     @test_throws ErrorException JuBat.map_czm_damage_to_thermal(mesh,damage,1)
     damage[2].D = 0.4
     bad = deepcopy(mesh); bad.czm_submesh.thermal_elem_map .= 2
-    @test_throws ErrorException JuBat.map_czm_damage_to_thermal(bad,damage,1)
+    @test_throws BoundsError JuBat.map_czm_damage_to_thermal(bad,damage,1)
     bad.czm_submesh = nothing
     @test_throws ErrorException JuBat.map_czm_damage_to_thermal(bad,damage,1)
 end

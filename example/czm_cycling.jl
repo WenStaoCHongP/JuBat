@@ -65,6 +65,8 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     println("\n[1/4] 参数设置...")
 
     param_dim = JuBat.ChooseCell("Jellyroll")
+    initial_soc = 0.65
+    param_dim.NE.cs0, param_dim.PE.cs0 = JuBat.compute_cs0_from_soc(param_dim, initial_soc)
     param_dim.cell.v_l = 2.5
     param_dim.cell.v_h = 4.2
     param_dim.cell.h = 30.0  # 表面对流换热系数 [W/(m²·K)]
@@ -152,7 +154,6 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
         t_discharge = phase_times.discharge,
         t_rest1 = phase_times.rest1,
         t_rest2 = phase_times.rest2,
-        SOC_init = 0.65,
         dt_cycle = dt_cycle,
     )
 
@@ -160,7 +161,7 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     @printf("  电流: %.2f A（充放同幅）\n", i)
     @printf("  表面对流换热系数: h = %g W/(m²·K)\n", param_dim.cell.h)
     @printf("  循环: %d 次（放电 %g s → 静置 %g s → 充电 %g s → 静置 %g s）\n", n_cycles, phase_times.discharge, phase_times.rest1, phase_times.charge, phase_times.rest2)
-    @printf("  初始SOC: 0.65（solve_cycling 内部施加）\n")
+    @printf("  初始SOC: %g（SetCase 前转换为两极初始浓度）\n", initial_soc)
     @printf("  等效界面参数: σ_max=%.2f/%.2f MPa, K=%.1e/%.1e, G_c=%.1f/%.1f J/m²\n",
         param_dim.PCC.σ_max * 1e-6, param_dim.NCC.σ_max * 1e-6,
         param_dim.PCC.K_n, param_dim.NCC.K_n,

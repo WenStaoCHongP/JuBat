@@ -38,8 +38,10 @@ if !("--dt-scope-only" in ARGS)
 end
 
 @testset "Two real microcycles inherit every phase and cycle seam" begin
-    c=fixture_c("export");wave=t->0.5+2t;c.opt.Current=wave
-    opts=JuBat.CycleOption(n_cycles=2,t_discharge=0.03,t_rest1=0.03,t_charge=0.03,t_rest2=0.03,SOC_init=0.65,dt_cycle=[0.01,0.01])
+    p=JuBat.ChooseCell("Jellyroll")
+    p.NE.cs0,p.PE.cs0=JuBat.compute_cs0_from_soc(p,0.65)
+    c=fixture_c("export";param=p);wave=t->0.5+2t;c.opt.Current=wave
+    opts=JuBat.CycleOption(n_cycles=2,t_discharge=0.03,t_rest1=0.03,t_charge=0.03,t_rest2=0.03,dt_cycle=[0.01,0.01])
     rt=Dict{String,Any}();r=JuBat.solve_cycling(c,opts;verbose=false,save_detailed=true,variables=rt)
     @test r.n_cycles==2 && c.opt.Current===wave
     previous=nothing;changed=false

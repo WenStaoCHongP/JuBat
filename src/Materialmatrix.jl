@@ -2,6 +2,20 @@
 Materialmatrix.jl - constitutive and gap-conductance models.
 """
 
+"""Bilinear cohesive parameters from one frozen interface and its selected model."""
+struct BilinearCohesiveLaw
+    ip::CurrentCollector
+    model::String
+end
+
+"""Step coefficient from real mechanical dt/τ at the solver boundary:
+visc_beta=1 with viscosity off and 0 for frozen evaluation; no time is advanced here.
+history_loading selects only the tangent side at a history corner."""
+struct CohesiveStepData
+    visc_beta::Float64
+    history_loading::Bool
+end
+
 # ========================================================================
 # Thermal material matrices
 # ========================================================================
@@ -102,20 +116,6 @@ function bilinear_envelope_damage(envelope)
     else
         c * (e - a) / (e * (c - a))
     end
-end
-
-"""Bilinear cohesive parameters from one frozen interface and its selected model."""
-struct BilinearCohesiveLaw
-    ip::CurrentCollector
-    model::String
-end
-
-"""Step coefficient from real mechanical dt/τ at the solver boundary:
-visc_beta=1 with viscosity off and 0 for frozen evaluation; no time is advanced here.
-history_loading selects only the tangent side at a history corner."""
-struct CohesiveStepData
-    visc_beta::Float64
-    history_loading::Bool
 end
 
 """

@@ -11,6 +11,7 @@ function voltage_example_case()
     # Exact physical configuration of cycling_electrochem_thermal.main; use
     # its production setup functions, not a substitute model or solver.
     p = JuBat.ChooseCell("Jellyroll")
+    p.NE.cs0, p.PE.cs0 = JuBat.compute_cs0_from_soc(p, 0.65)
     p.cell.v_l = 2.5; p.cell.v_h = 4.2
     o = JuBat.Option()
     o.model = "SPMe"; o.Nn = 10; o.Ns = 5; o.Np = 10
@@ -221,7 +222,6 @@ if mode == "replay"
     compare_voltage_state(deserialize(joinpath(OUT_VOLTAGE, "failure_state.bin")))
 elseif mode == "regression"
     c = voltage_example_case()
-    JuBat.apply_initial_soc!(c, c.param_dim, 0.65)
     data = deserialize(VOLTAGE_FIXTURE)
     voltage_regressions(merge(data, (case=c,)))
 elseif mode == "prepare-fixture"

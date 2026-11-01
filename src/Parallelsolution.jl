@@ -220,10 +220,6 @@ function newton_iteration(I_e, V, ne, w, I_total, coeffs; tol_V=1e-8, tol_I=1e-1
 	n_active = length(active_idx)
 	all_active = (n_active == ne)
 
-	# Empty activity is a terminal diagnosis owned by solve_branch_currents,
-	# not a solved voltage/current system.
-	n_active > 0 || throw(ArgumentError("branch-current Newton requires a nonempty active set"))
-
 	for iter in 1:max_iters
 		last_iter = iter
         

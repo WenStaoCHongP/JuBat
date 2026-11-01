@@ -77,7 +77,7 @@ export effective_area_factor, map_czm_damage_to_thermal
 export CycleOption, PhaseType, PHASE_CHARGE, PHASE_REST, PHASE_DISCHARGE
 export PhaseResult, CycleResult, CyclingResult
 export solve_phase, solve_cycling, plot_cycling_results
-export compute_cs0_from_soc, apply_initial_soc!
+export compute_cs0_from_soc
 # Mechanical snapshots used by the cycling examples' CSV writers
 export CZMSnapshot
 end

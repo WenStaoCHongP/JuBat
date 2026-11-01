@@ -27,12 +27,12 @@ function run_mesh_refinement_off()
     case=setup.case;co=setup.cycle_opt
     @assert case.opt.czm.iter_method=="gp_basic" && !case.opt.czm.viscous_enabled && case.opt.czm.viscous_tau==0.0
     @assert case.opt.czm.max_iter==100 && case.opt.czm.tol==1e-3 && case.opt.czm.load_steps==10
-    @assert !case.opt.czm.geo_nonlinear && !case.opt.czm.j2_plasticity && !case.opt.czm.area_loss_enabled && !case.opt.czm.continuous_feedback
-    @assert co.dt_cycle==[5.0,5.0] && case.opt.dtType=="auto" && co.SOC_init==0.65 && case.opt.Current(0.0)==5.0
+    @assert !case.opt.czm.geo_nonlinear && !case.opt.czm.j2_plasticity && !case.opt.czm.area_loss_enabled
+    cs0_NE,cs0_PE=JuBat.compute_cs0_from_soc(case.param_dim,0.65)
+    @assert co.dt_cycle==[5.0,5.0] && case.opt.dtType=="auto" && (case.param.NE.cs0,case.param.PE.cs0)==(cs0_NE/case.param_dim.NE.cs_max,cs0_PE/case.param_dim.PE.cs_max) && case.opt.Current(0.0)==5.0
     @assert (co.t_discharge,co.t_rest1)==(1800.0,600.0)
     @assert case.opt.czm.outer_bc==:fixed_xy && !case.opt.czm.fix_inner && case.opt.czm.start_bc==:none && case.opt.czm.end_bc==:fixed
     case.opt.czm.snapshot_path=""
-    JuBat.apply_initial_soc!(case,case.param_dim,co.SOC_init)
     fresh=(y=copy(JuBat.ModelInitialisation_MultiSPMe(case)),mech=deepcopy(setup.mechanical_seed),t_global=0.0)
     cm=case.mesh["czm"];sub=cm.czm_submesh;tm=case.mesh["thermal2D"]
     raw=setup.mesh_data.thermal2D
@@ -100,7 +100,7 @@ function run_mesh_refinement_off()
     metadata=Dict("head"=>head,"branch"=>readchomp(`git -C $root branch --show-current`),
         "julia_version"=>string(VERSION),"threads"=>Threads.nthreads(),"started_at"=>string(now()),
         "OPENBLAS_NUM_THREADS"=>ENV["OPENBLAS_NUM_THREADS"],"GKSwstype"=>ENV["GKSwstype"],
-        "external_JUBAT_removed"=>external,"case_id"=>2,"n_theta"=>ntheta,"SOC_init"=>co.SOC_init,"discharge_A"=>5.0,
+        "external_JUBAT_removed"=>external,"case_id"=>2,"n_theta"=>ntheta,"SOC_init"=>setup.initial_soc,"discharge_A"=>5.0,
         "initial_state_sha256"=>initial_sha,"initial_state_contract"=>"All thermal nodes T0; all particle nodes cs0 and electrolyte ce0 in every parent thermal element; zero displacement and zero damage; no previous mechanics history",
         "initial_T_K"=>case.param.cell.T0*Tref,"initial_csn_normalized"=>case.param.NE.cs0,"initial_csp_normalized"=>case.param.PE.cs0,"initial_ce_normalized"=>case.param.EL.ce0,
         "interface_parameters"=>Dict(name=>Dict("sigma_max_Pa"=>ip.σ_max,"tau_max_Pa"=>ip.τ_max,"K_n_Pa_per_m"=>ip.K_n,"K_t_Pa_per_m"=>ip.K_t,"G_c_J_per_m2"=>ip.G_c,"G_c_t_J_per_m2"=>ip.G_c_t) for (name,ip) in (("PCC",case.param_dim.PCC),("NCC",case.param_dim.NCC))),

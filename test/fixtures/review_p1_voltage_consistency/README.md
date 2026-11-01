@@ -16,6 +16,6 @@ $env:GKSwstype='100'
 julia -t1 --startup-file=no --project=. test/test_review_p1_voltage_consistency.jl regression
 ```
 
-regression明确重建相同真实材料／网格并apply_initial_soc!(0.65)，再消费保存的原始y／分流事件。uniform正例使用保存初态；异质正例只对branch1负极颗粒内部加1e-6×(1−(r/r_s)²)，表面浓度、电解液、T及真实几何权重不变，且浓度有限并在(0,1)。这个受控夹具改变该支路库存，不是循环推进；full／none用完全相同输入比较应力偏移、电流守恒及方向，不能把它当质量守恒算法。
+regression明确重建相同真实材料／网格，在ChooseCell后、SetCase前用compute_cs0_from_soc(p,0.65)配置两极cs0，再消费保存的原始y／分流事件。uniform正例使用保存初态；异质正例只对branch1负极颗粒内部加1e-6×(1−(r/r_s)²)，表面浓度、电解液、T及真实几何权重不变，且浓度有限并在(0,1)。这个受控夹具改变该支路库存，不是循环推进；full／none用完全相同输入比较应力偏移、电流守恒及方向，不能把它当质量守恒算法。
 
 脚本的capture/replay/prepare-fixture属于修前诊断／一次提取入口；不是当前候选的正常验收命令。正常回归不读原含Case闭包bin，不依赖它跨会话加载。原失败bin及夹具准备错误日志保留在任务输出，不冒充物理红灯或局部回归通过。

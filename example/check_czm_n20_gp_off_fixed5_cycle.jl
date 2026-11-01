@@ -26,13 +26,13 @@ function run_gp_off_fixed5_cycle()
     case=setup.case;co=setup.cycle_opt
     @assert case.opt.czm.iter_method=="gp_basic" && !case.opt.czm.viscous_enabled
     @assert case.opt.czm.max_iter==100 && case.opt.czm.tol==1e-3 && case.opt.czm.load_steps==10
-    @assert !case.opt.czm.geo_nonlinear && !case.opt.czm.j2_plasticity && !case.opt.czm.area_loss_enabled && !case.opt.czm.continuous_feedback
-    @assert co.dt_cycle==[5.0,5.0] && co.SOC_init==0.65 && case.opt.Current(0.0)==5.0
+    @assert !case.opt.czm.geo_nonlinear && !case.opt.czm.j2_plasticity && !case.opt.czm.area_loss_enabled
+    cs0_NE,cs0_PE=JuBat.compute_cs0_from_soc(case.param_dim,0.65)
+    @assert co.dt_cycle==[5.0,5.0] && (case.param.NE.cs0,case.param.PE.cs0)==(cs0_NE/case.param_dim.NE.cs_max,cs0_PE/case.param_dim.PE.cs_max) && case.opt.Current(0.0)==5.0
     @assert (co.t_discharge,co.t_rest1,co.t_charge,co.t_rest2)==(1800.0,600.0,1800.0,600.0)
     # GP step-input diagnostics were retired; preserve normal phase/state outputs.
     case.opt.czm.snapshot_path=""
     @assert case.opt.czm.viscous_tau==0.0
-    JuBat.apply_initial_soc!(case,case.param_dim,co.SOC_init)
     fresh=(y=copy(JuBat.ModelInitialisation_MultiSPMe(case)),mech=deepcopy(setup.mechanical_seed),t_global=0.0)
     @assert !fresh.mech.mechanics_initialized && fresh.mech.gp_damage_states===nothing
     @assert all(s->s.D==0.0 && s.D_visc==0.0,fresh.mech.damage_states)
@@ -46,7 +46,7 @@ function run_gp_off_fixed5_cycle()
     metadata=Dict("head"=>head,"branch"=>readchomp(`git -C $root branch --show-current`),
         "julia_version"=>string(VERSION),"threads"=>Threads.nthreads(),"started_at"=>string(now()),
         "OPENBLAS_NUM_THREADS"=>ENV["OPENBLAS_NUM_THREADS"],"GKSwstype"=>ENV["GKSwstype"],
-        "external_JUBAT_removed"=>external,"case_id"=>2,"n_theta"=>20,"SOC_init"=>co.SOC_init,
+        "external_JUBAT_removed"=>external,"case_id"=>2,"n_theta"=>20,"SOC_init"=>setup.initial_soc,
         "discharge_A"=>5.0,"common_initial_state_sha256"=>initial_sha,
         "interface_parameters"=>Dict(name=>Dict("sigma_max_Pa"=>ip.σ_max,"tau_max_Pa"=>ip.τ_max,
             "K_n_Pa_per_m"=>ip.K_n,"K_t_Pa_per_m"=>ip.K_t,

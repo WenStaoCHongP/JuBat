@@ -28,9 +28,18 @@ include(joinpath(@__DIR__, "../../src/JuBat.jl"))
 
 const OUTPUT_DIR = joinpath(@__DIR__, "..", "..", "output", "cycling_electrochem_thermal")
 
-function main(; cycle_opt::JuBat.CycleOption=JuBat.CycleOption(
+function verification_parameters()
+    param_dim = JuBat.ChooseCell("Jellyroll")
+    param_dim.NE.cs0, param_dim.PE.cs0 = JuBat.compute_cs0_from_soc(param_dim, 0.65)
+    param_dim.cell.v_l = 2.5  # 放电截止电压
+    param_dim.cell.v_h = 4.2  # 充电截止电压
+    return param_dim
+end
+
+function main(; param_dim::JuBat.Params=verification_parameters(),
+        cycle_opt::JuBat.CycleOption=JuBat.CycleOption(
         n_cycles=10, t_discharge=1800.0, t_rest1=1000.0,
-        t_charge=1800.0, t_rest2=1000.0, SOC_init=0.65,
+        t_charge=1800.0, t_rest2=1000.0,
         dt_cycle=[1.0, 10.0]), plot_results::Bool=true)
     println("="^70)
     println("电化学-热耦合循环仿真验证")
@@ -40,11 +49,6 @@ function main(; cycle_opt::JuBat.CycleOption=JuBat.CycleOption(
     # 1. 参数设置
     # ========================================================================
     println("\n[1/5] 参数设置...")
-    
-    # 电池参数
-    param_dim = JuBat.ChooseCell("Jellyroll")
-    param_dim.cell.v_l = 2.5  # 放电截止电压
-    param_dim.cell.v_h = 4.2  # 充电截止电压
     
     # 仿真选项
     opt = JuBat.Option()
@@ -105,7 +109,7 @@ function main(; cycle_opt::JuBat.CycleOption=JuBat.CycleOption(
     
     println("OK: 循环参数设置完成")
     @printf("  循环次数: %d\n", cycle_opt.n_cycles)
-    @printf("  初始SOC: %.1f%%\n", cycle_opt.SOC_init * 100)
+    @printf("  初始浓度: NE %.6g / PE %.6g mol/m³\n", case.param_dim.NE.cs0, case.param_dim.PE.cs0)
     @printf("  放电: %.0fs, 截止 %.2fV\n",
             cycle_opt.t_discharge, case.param.cell.v_l)
     @printf("  静置1: %.0fs (锂扩散过程)\n", cycle_opt.t_rest1)

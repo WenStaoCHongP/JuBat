@@ -4,17 +4,17 @@ function ModelInitialisation(case::Case)
     if isempty(case.opt.y0)
         if case.opt.model == "SPM"
             Nrn = case.mesh["negative particle"].nlen
-            csn0 = ones(Float64, Nrn, 1) * case.param.NE.cs0
+            csn0 = fill(case.param.NE.cs0, Nrn, 1)
             Nrp = case.mesh["positive particle"].nlen
-            csp0 = ones(Float64, Nrp, 1) * case.param.PE.cs0
+            csp0 = fill(case.param.PE.cs0, Nrp, 1)
             y0 = [csn0;  csp0]
         elseif case.opt.model == "SPMe"
             Nrn = case.mesh["negative particle"].nlen
-            csn0 = ones(Float64, Nrn, 1) *  case.param.NE.cs0
+            csn0 = fill(case.param.NE.cs0, Nrn, 1)
             Nrp = case.mesh["positive particle"].nlen
-            csp0 = ones(Float64, Nrp, 1) *  case.param.PE.cs0
+            csp0 = fill(case.param.PE.cs0, Nrp, 1)
             Ne = case.mesh["electrolyte"].nlen
-            ce0 = ones(Float64, Ne, 1) *  case.param.EL.ce0
+            ce0 = fill(case.param.EL.ce0, Ne, 1)
             y0 = [csn0;  csp0; ce0]
         elseif case.opt.model == "P2D"
             Nrn = case.mesh["negative particle"].nlen
@@ -22,11 +22,11 @@ function ModelInitialisation(case::Case)
             Ne = case.mesh["electrolyte"].nlen
             Nn = case.mesh["negative electrode"].nlen
             Np = case.mesh["positive electrode"].nlen
-            csn0 = ones(Float64, Nrn, 1) * case.param.NE.cs0
-            csp0 = ones(Float64, Nrp, 1) * case.param.PE.cs0
-            ce0 = ones(Float64, Ne, 1) * case.param.EL.ce0
-            phie0 = - ones(Float64, Ne, 1) * case.param.NE.U(case.param.NE.cs0)
-            phis_p =  ones(Float64, Nn, 1) * case.param.PE.U(case.param.PE.cs0) .+ phie0[1] # guessed values are not used
+            csn0 = fill(case.param.NE.cs0, Nrn, 1)
+            csp0 = fill(case.param.PE.cs0, Nrp, 1)
+            ce0 = fill(case.param.EL.ce0, Ne, 1)
+            phie0 = fill(-1.0 * case.param.NE.U(case.param.NE.cs0), Ne, 1)
+            phis_p = fill(1.0 * case.param.PE.U(case.param.PE.cs0), Nn, 1) .+ phie0[1] # guessed values are not used
             phis_n = zeros(Float64, Np, 1)
             y0 = [csn0;  csp0; ce0]
         else
@@ -64,9 +64,9 @@ function ModelInitialisation_MultiSPMe(case::Case; initial_soc_distribution::Uni
     Nel = case.mesh["electrolyte"].nlen
     y0_single_chem = if isempty(case.opt.y0)
         vec([
-            ones(Float64, Nrn, 1) * case.param.NE.cs0;
-            ones(Float64, Nrp, 1) * case.param.PE.cs0;
-            ones(Float64, Nel, 1) * case.param.EL.ce0
+            fill(case.param.NE.cs0, Nrn, 1);
+            fill(case.param.PE.cs0, Nrp, 1);
+            fill(case.param.EL.ce0, Nel, 1)
         ])
     else
         vec(case.opt.y0)
@@ -75,14 +75,14 @@ function ModelInitialisation_MultiSPMe(case::Case; initial_soc_distribution::Uni
     n_chem = length(y0_single_chem)
     
     # 4) 为每个单元创建独立的电化学初始状态
-    y0_chem_all = zeros(Float64, ne * n_chem)
+    y0 = Vector{Float64}(undef, ne * n_chem + nT)
     
     for e in 1:ne
         offset = (e - 1) * n_chem
         
         if initial_soc_distribution === nothing
             # 均匀初始化：简单复制
-            y0_chem_all[(offset + 1):(offset + n_chem)] .= y0_single_chem
+            y0[(offset + 1):(offset + n_chem)] .= y0_single_chem
         else
             # 非均匀初始化：根据SOC调整粒子浓度
             soc_e = initial_soc_distribution[e]
@@ -90,30 +90,20 @@ function ModelInitialisation_MultiSPMe(case::Case; initial_soc_distribution::Uni
             # 负极浓度（SOC↑ → cn_surf↑）
             # 假设线性关系：cs = cs_min + SOC × (cs_max - cs_min)
             cn_surf_e = case.param.NE.cs0 * soc_e
-            csn0_e = ones(Float64, Nrn) * cn_surf_e
+            y0[(offset + 1):(offset + Nrn)] .= cn_surf_e
             
             # 正极浓度（SOC↑ → cp_surf↓，因为锂从正极移出）
             # 简化模型：cp_surf = cs_max × (1 - SOC)
             cp_surf_e = case.param.PE.cs0 * (1.0 - soc_e)
-            csp0_e = ones(Float64, Nrp) * cp_surf_e
+            y0[(offset + Nrn + 1):(offset + Nrn + Nrp)] .= cp_surf_e
             
             # 电解液浓度（假设均匀）
-            ce0_e = ones(Float64, Nel) * case.param.EL.ce0
-            
-            # 组装单元状态
-            yt_e = [csn0_e; csp0_e; ce0_e]
-            y0_chem_all[(offset + 1):(offset + n_chem)] .= yt_e
+            y0[(offset + Nrn + Nrp + 1):(offset + Nrn + Nrp + Nel)] .= case.param.EL.ce0
         end
     end
     
     # 5) 添加热场初始温度
-    T0_nodes = fill(case.param.cell.T0, nT)
-    
-    # 6) 组装全局状态向量
-    y0 = [y0_chem_all; T0_nodes]
-    # 固定布局在 setup_thermal2D_mesh 建立；自定义 opt.y0 仍按原样逐单元复制。
-    n_chem == case.index["SPMe chemical block length"] || throw(DimensionMismatch(
-        "initial chemical block length $n_chem does not match configured multi-SPMe index"))
+    y0[(ne * n_chem + 1):end] .= case.param.cell.T0
 
     return y0
 end

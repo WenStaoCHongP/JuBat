@@ -4,6 +4,34 @@
 # 6. 边界条件
 # ========================================================================
 
+# Shared mechanical boundary description; Cartesian arrays retain their penalty API.
+struct MechanicalBoundary
+    nodes::Dict{Int64,Symbol}
+    coordinates::Matrix{Float64}
+    provenance::Dict{Int64,Vector{Symbol}}
+    start_nodes::Set{Int64}
+    end_nodes::Set{Int64}
+    geometric_inner::Set{Int64}
+    geometric_outer::Set{Int64}
+    a::Int64
+    b::Int64
+    inner_count::Int64
+    outer_count::Int64
+end
+
+# Internal directional constraint carrier; old Cartesian DOF arrays keep their
+# original enforcement and arithmetic. The IDs are the full Cartesian pins;
+# radial relations are represented by the orthogonal free-space projector.
+struct MechanicalBCDOFs <: AbstractVector{Int64}
+    ids::Vector{Int64}
+    boundary::MechanicalBoundary
+    projector::SparseMatrixCSC{Float64,Int64}
+    gauge::Union{Nothing,Vector{Float64}}
+end
+Base.size(d::MechanicalBCDOFs) = size(d.ids)
+Base.getindex(d::MechanicalBCDOFs, i::Int) = d.ids[i]
+Base.IndexStyle(::Type{MechanicalBCDOFs}) = IndexLinear()
+
 function apply_bc_czm(K::SparseMatrixCSC{Float64,Int64}, F::Vector{Float64}; bc_nodes=nothing, bc_dofs=nothing, bc_vals=nothing)
     if bc_dofs isa MechanicalBCDOFs
         bc_nodes === nothing || throw(ArgumentError("provide only one BC specification"))
@@ -107,21 +135,6 @@ function apply_bc_czm(K::SparseMatrixCSC{Float64,Int64}, F::Vector{Float64}; bc_
     return K_new, F_new
 end
 
-# Shared mechanical boundary description; Cartesian arrays retain their penalty API.
-struct MechanicalBoundary
-    nodes::Dict{Int64,Symbol}
-    coordinates::Matrix{Float64}
-    provenance::Dict{Int64,Vector{Symbol}}
-    start_nodes::Set{Int64}
-    end_nodes::Set{Int64}
-    geometric_inner::Set{Int64}
-    geometric_outer::Set{Int64}
-    a::Int64
-    b::Int64
-    inner_count::Int64
-    outer_count::Int64
-end
-
 """
     resolve_mechanical_bc(node_sets, coordinates, czm_opt)
 
@@ -170,19 +183,6 @@ function resolve_mechanical_bc(node_sets, coordinates, czm_opt::CzmOptions)
         node_sets.inner, node_sets.outer,
         node_sets.a, node_sets.b, inner_count, length(node_sets.outer))
 end
-
-# Internal directional constraint carrier; old Cartesian DOF arrays keep their
-# original enforcement and arithmetic. The IDs are the full Cartesian pins;
-# radial relations are represented by the orthogonal free-space projector.
-struct MechanicalBCDOFs <: AbstractVector{Int64}
-    ids::Vector{Int64}
-    boundary::MechanicalBoundary
-    projector::SparseMatrixCSC{Float64,Int64}
-    gauge::Union{Nothing,Vector{Float64}}
-end
-Base.size(d::MechanicalBCDOFs) = size(d.ids)
-Base.getindex(d::MechanicalBCDOFs, i::Int) = d.ids[i]
-Base.IndexStyle(::Type{MechanicalBCDOFs}) = IndexLinear()
 
 function mechanical_boundary_dofs(bc::MechanicalBoundary)
     n = size(bc.coordinates, 1)

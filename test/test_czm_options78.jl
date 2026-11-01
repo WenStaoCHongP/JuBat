@@ -13,8 +13,8 @@ function options78_opt(; enabled=true, area_loss=false)
     return o
 end
 
-function options78_case(; enabled=true, area_loss=false)
-    c=JuBat.SetCase(JuBat.ChooseCell("Jellyroll"),options78_opt(;enabled,area_loss))
+function options78_case(; enabled=true, area_loss=false, param=JuBat.ChooseCell("Jellyroll"))
+    c=JuBat.SetCase(param,options78_opt(;enabled,area_loss))
     md=JuBat.jellyroll_collector_seed_mesh(c.param;nθ=8,gsorder=2,czm_enabled=enabled)
     c=JuBat.setup_thermal2D_mesh(c,md)
     if enabled
@@ -32,87 +32,13 @@ function options78_bytes(value)
     io=IOBuffer();serialize(io,value);take!(io)
 end
 
-options78_error(fn)=try
-    fn()
-catch err
-    err
+@testset "78 CZM area-loss options" begin
+@testset "Continuous feedback is not a supported option field" begin
+    @test !hasfield(JuBat.CzmOptions,:continuous_feedback)
+    @test_throws ErrorException setproperty!(JuBat.CzmOptions(),:continuous_feedback,true)
 end
 
-@testset "78 unsupported continuous feedback fails before physical publication" begin
-@testset "SetCase rejects explicit true independently of CZM/area mode" begin
-    for enabled in (false,true), area_loss in (false,true)
-        p=JuBat.ChooseCell("Jellyroll");o=options78_opt(;enabled,area_loss)
-        o.czm.continuous_feedback=true
-        before=options78_bytes(p)
-        err=options78_error(() -> JuBat.SetCase(p,o))
-        @test err isa ArgumentError
-        @test err isa Exception && occursin("continuous_feedback",sprint(showerror,err)) &&
-            occursin("not implemented",lowercase(sprint(showerror,err)))
-        @test options78_bytes(p) == before
-        @test o.czm.continuous_feedback && o.czm.area_loss_enabled == area_loss
-    end
-end
-
-@testset "Post-construction true is rejected by direct and phase Solve without writes" begin
-    for entry in (:direct,:phase), area_loss in (false,true)
-        c=options78_case(;area_loss)
-        seed=(y=copy(JuBat.ModelInitialisation_MultiSPMe(c)),
-            mech=JuBat.MechState(c.mesh["czm"]),t_global=7.0)
-        history=Dict("sentinel"=>[9.0]);cache=JuBat.CZMWorkspace(c.mesh["czm"],c.param)
-        rt=Dict{String,Any}("accepted"=>seed,"history"=>history,"czm_workspace"=>cache)
-        snapshots=JuBat.CZMSnapshot[]
-        seed_before=options78_bytes(seed);history_before=options78_bytes(history)
-        param_before=options78_bytes((c.param,c.param_dim))
-        time=c.opt.time;dt=c.opt.dt;current=c.opt.Current
-        c.opt.czm.continuous_feedback=true
-        err=options78_error(() -> entry==:direct ?
-            JuBat.Solve(c;initial_state=seed,variables=rt,czm_snapshots=snapshots) :
-            JuBat.solve_phase(c,JuBat.PHASE_CHARGE,0.025,seed;
-                variables=rt,dt_range=[0.01,0.01],czm_snapshots=snapshots))
-        @test err isa ArgumentError
-        @test err isa Exception && occursin("continuous_feedback",sprint(showerror,err))
-        @test rt["accepted"] === seed && options78_bytes(seed) == seed_before
-        @test rt["history"] === history && options78_bytes(history) == history_before
-        @test rt["czm_workspace"] === cache
-        @test isempty(snapshots)
-        @test options78_bytes((c.param,c.param_dim)) == param_before
-        @test c.opt.time === time && c.opt.dt === dt && c.opt.Current === current
-        @test c.opt.czm.continuous_feedback && c.opt.czm.area_loss_enabled == area_loss
-    end
-end
-
-@testset "Cycling rejects true before SOC changes and accepted publication" begin
-    c=options78_case(;area_loss=true)
-    old=(y=[123.0],mech=nothing,t_global=7.0);history=Dict("sentinel"=>[9.0])
-    rt=Dict{String,Any}("accepted"=>old,"history"=>history)
-    before=options78_bytes((c.param,c.param_dim,history))
-    y0=c.opt.y0;y0_before=copy(y0)
-    c.opt.czm.continuous_feedback=true
-    # Zero cycles isolates the real public initialization before any phase.
-    err=options78_error(() -> JuBat.solve_cycling(c,
-        JuBat.CycleOption(n_cycles=0,SOC_init=0.65);verbose=false,variables=rt))
-    @test err isa ArgumentError
-    @test err isa Exception && occursin("continuous_feedback",sprint(showerror,err))
-    @test rt["accepted"] === old && rt["history"] === history
-    @test options78_bytes((c.param,c.param_dim,history)) == before
-    @test c.opt.y0 === y0 && c.opt.y0 == y0_before
-end
-
-@testset "Pure thermal Solve also rejects true before callbacks or field writes" begin
-    c=options78_case(;enabled=false)
-    c.opt.model="thermal";c.opt.czm.continuous_feedback=true
-    mesh=c.mesh["thermal2D"]
-    vars=Dict{String,Any}("thermal2D temperature at nodes"=>fill(c.param.cell.T0,mesh.nlen),
-        "heat_source_fields"=>zeros(size(mesh.element,1)))
-    before=options78_bytes(vars);calls=Ref(0)
-    err=options78_error(() -> JuBat.Solve(c;thermal_variables=vars,
-        thermal_update_fn=(t,v) -> (calls[]+=1),thermal_record=true))
-    @test err isa ArgumentError
-    @test err isa Exception && occursin("continuous_feedback",sprint(showerror,err))
-    @test options78_bytes(vars) == before && calls[] == 0
-end
-
-@testset "False retains independent legal area-loss combinations" begin
+@testset "Independent legal area-loss combinations" begin
     for enabled in (false,true)
         final_states=Vector{Float64}[]
         for area_loss in (false,true)
@@ -120,7 +46,7 @@ end
             result=JuBat.Solve(c;return_final_state=true)
             @test result["final_state"].t_global == 0.025
             @test all(isfinite,result["final_state"].y)
-            @test !c.opt.czm.continuous_feedback && c.opt.czm.area_loss_enabled == area_loss
+            @test c.opt.czm.area_loss_enabled == area_loss
             push!(final_states,result["final_state"].y)
         end
         # This undamaged common initial state has no area loss in either mode.
@@ -128,7 +54,7 @@ end
     end
 end
 
-@testset "False preserves area feedback from real accepted damage" begin
+@testset "Area feedback from real accepted damage" begin
     c=options78_case();mesh=c.mesh["czm"];ms=JuBat.MechState(mesh)
     boundary = JuBat.resolve_mechanical_bc(c.mesh["mechanical boundary nodes"].czm,mesh.node,c.opt.czm)
     bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
@@ -161,7 +87,6 @@ end
         c.opt.czm.area_loss_enabled=enabled
         vars=JuBat.CallModel(c,copy(y),0.0;jacobi="update",mech=ms)[4]
         push!(records,(A_eff=vars["thermal2D effective area"],I_e=vars["thermal2D element current"]))
-        @test !c.opt.czm.continuous_feedback
     end
     off,on=records
     areas=c.mesh["thermal2D element area"]

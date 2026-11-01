@@ -527,3 +527,50 @@ function NormaliseParam(param_dim::Params)
     return param
 end
 
+"""
+compute_cs0_from_soc(param_dim, soc::Float64) -> (cs0_NE, cs0_PE)
+
+根据目标SOC计算正负极的初始锂浓度。
+
+# 参数
+- `param_dim`: 包含电极参数的维度参数结构体
+- `soc::Float64`: 目标SOC (0~1)
+
+# 返回
+- `cs0_NE::Float64`: 负极初始锂浓度 (mol/m³)
+- `cs0_PE::Float64`: 正极初始锂浓度 (mol/m³)
+
+# 计算公式
+负极：θ_n = θ_0_n + SOC × (θ_100_n - θ_0_n)
+      cs_n = θ_n × cs_max_n
+
+正极：θ_p = θ_0_p - SOC × (θ_0_p - θ_100_p)
+      cs_p = θ_p × cs_max_p
+
+# 示例
+```julia
+param_dim = JuBat.ChooseCell("Jellyroll")
+cs0_NE, cs0_PE = compute_cs0_from_soc(param_dim, 0.8)  # 80% SOC
+param_dim.NE.cs0 = cs0_NE
+param_dim.PE.cs0 = cs0_PE
+```
+"""
+function compute_cs0_from_soc(param_dim, soc::Float64)
+    # 验证SOC范围
+    if soc < 0.0 || soc > 1.0
+        error("SOC must be in [0, 1], got $soc")
+    end
+
+    # 负极：SOC↑ → θ_n↑ → cs_n↑
+    # θ_n = θ_0_n + SOC × (θ_100_n - θ_0_n)
+    theta_n = param_dim.NE.theta_0 + soc * (param_dim.NE.theta_100 - param_dim.NE.theta_0)
+    cs0_NE = theta_n * param_dim.NE.cs_max
+
+    # 正极：SOC↑ → θ_p↓ → cs_p↓（锂从正极脱出）
+    # θ_p = θ_0_p - SOC × (θ_0_p - θ_100_p)
+    theta_p = param_dim.PE.theta_0 - soc * (param_dim.PE.theta_0 - param_dim.PE.theta_100)
+    cs0_PE = theta_p * param_dim.PE.cs_max
+
+    return cs0_NE, cs0_PE
+end
+

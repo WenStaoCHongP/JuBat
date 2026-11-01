@@ -15,9 +15,8 @@ load.F_ext 为二维单位高度节点力的无量纲向量：物理 N/m 除 σ_
 此接口不按数值大小猜测或转换单位，纯外力调用须显式提供三组零热化场。
 """
 function solve_czm_step(czm_mesh::CohesiveMesh, param::Params, ms::MechState; czm)
-    load, czm_opt, czm_workspace = czm.load, czm.options, czm.workspace
+    czm_opt, czm_workspace = czm.options, czm.workspace
     prestress, boundary = czm.prestress, czm.boundary
-    bc_dofs, bc_vals = czm.bc_dofs, czm.bc_vals
     length(ms.u_prev)==2size(czm_mesh.node,1) || throw(DimensionMismatch("CZM displacement length"))
     all(isfinite,ms.u_prev) || throw(ArgumentError("non-finite CZM displacement"))
     length(ms.damage_states)==length(czm_mesh.cohesive_elements) || throw(DimensionMismatch("element damage history length"))
@@ -30,10 +29,7 @@ function solve_czm_step(czm_mesh::CohesiveMesh, param::Params, ms::MechState; cz
         "radial_slide requires geo_nonlinear=false"))
     boundary.coordinates == czm_mesh.node || throw(ArgumentError(
         "mechanical boundary coordinates differ from solver mesh"))
-    czm_opt.geo_nonlinear && any(==(:radial),values(boundary.nodes)) &&
-        throw(ArgumentError("radial_slide requires geo_nonlinear=false"))
-    inputs = (;workspace=czm_workspace,options=czm_opt,load,prestress,boundary,bc_dofs,bc_vals)
-    result = _solve_czm_step_impl(czm_mesh,param,ms;czm=inputs)
+    result = _solve_czm_step_impl(czm_mesh,param,ms;czm)
     result.converged && (ms.mechanics_initialized=true)
     return result
 end

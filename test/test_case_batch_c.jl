@@ -78,9 +78,11 @@ end
 end
 
 @testset "C cycling uses a copied seed and inherited temperature" begin
-    c=fixture_c("gp");rt=Dict{String,Any}();seed=JuBat.MechState(c.mesh["czm"]);before=mech_numbers(seed)
+    p=JuBat.ChooseCell("Jellyroll")
+    p.NE.cs0,p.PE.cs0=JuBat.compute_cs0_from_soc(p,0.65)
+    c=fixture_c("gp";param=p);rt=Dict{String,Any}();seed=JuBat.MechState(c.mesh["czm"]);before=mech_numbers(seed)
     opts=JuBat.CycleOption(n_cycles=1,t_charge=0.03,t_rest1=0.03,t_discharge=0.03,t_rest2=0.03,
-        SOC_init=0.65,dt_cycle=[0.01,0.01])
+        dt_cycle=[0.01,0.01])
     old_current=c.opt.Current;old_time=copy(c.opt.time);old_dt=copy(c.opt.dt)
     r=JuBat.solve_cycling(c,opts,seed;verbose=false,save_detailed=true,variables=rt)
     @test r.n_cycles==1

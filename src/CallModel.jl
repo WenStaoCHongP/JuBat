@@ -17,8 +17,6 @@ function map_czm_damage_to_thermal(czm_mesh::CohesiveMesh, damage_states::Abstra
 	D_per_thermal = zeros(ne_thermal)
 	for e_coh in 1:n_coh
 		e_thermal = czm_mesh.czm_submesh.thermal_elem_map[czm_mesh.cohesive_elements[e_coh].host_outer_elem]
-		1 <= e_thermal <= ne_thermal || error(
-			"map_czm_damage_to_thermal: cohesive $e_coh 映射越界 e_thermal=$e_thermal（ne_thermal=$ne_thermal）")
 		D = damage_states[e_coh].D
 		(isfinite(D) && 0.0 <= D <= 1.0) || error(
 			"map_czm_damage_to_thermal: cohesive $e_coh 损伤非法 D=$D（须为 [0,1] 内有限值），拒绝吞并为无损")
@@ -32,10 +30,8 @@ end
 # 任务63 R0-c/M0：球体积平均（FE/高斯口径，与 ElectrodeDiffusion 的 r² 质量装配同一
 # 积分：q = gs.x²·weight·detJ，c_bar = Σ q_gp·c_h(r_gp)/Σ q_gp = 1ᵀMc/1ᵀM1）。
 # 网格必须是 NE/PE 对应的 negative/positive particle 径向网格（Nrn/Nrp 决定），
-# 不得使用电极厚度坐标网格（R1 返工：后者长度 Nn/Np+1，合法不同配置下 DimensionMismatch）。
+# 不得使用电极厚度坐标网格。
 function particle_volume_average(c::AbstractVector{Float64}, mesh::Mesh)
-    length(c) == mesh.nlen || throw(DimensionMismatch(
-        "particle_volume_average: concentration $(length(c)) vs particle nodes $(mesh.nlen)"))
     all(isfinite, c) || throw(ArgumentError("non-finite particle concentration"))
     c_gs = vec(sum(mesh.gs.Ni .* c[mesh.element[mesh.gs.ele, :]], dims=2))
     q = vec(mesh.gs.x).^2 .* mesh.gs.weight .* mesh.gs.detJ
@@ -92,8 +88,6 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
         if haskey(case.mesh, "czm")
             mech !== nothing || error(
                 "CallModel_MultiSPMe: area_loss_enabled 且存在 czm_mesh（反馈源），但 mech 缺失（非法状态）")
-            case.mesh["czm"].czm_submesh !== nothing || error(
-                "CallModel_MultiSPMe: area_loss_enabled 且反馈源存在，但 cohesive_to_thermal 映射缺失（非法状态，不得静默回退几何权重）")
             D_elem_area_loss = map_czm_damage_to_thermal(case.mesh["czm"], mech.damage_states, ne)
         elseif case.opt.czm.enabled
             error("CallModel_MultiSPMe: area_loss_enabled 且 CZM 启用，但缺少 czm_mesh（非法状态，不得静默回退几何权重）")

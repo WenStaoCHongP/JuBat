@@ -111,9 +111,8 @@ function main()
             "K_n_Pa_per_m"=>ip.K_n,"K_t_Pa_per_m"=>ip.K_t,
             "G_c_J_per_m2"=>ip.G_c,"G_c_t_J_per_m2"=>ip.G_c_t)
             for (name,ip) in (("PCC",case.param_dim.PCC),("NCC",case.param_dim.NCC))),
-        "dt_cycle_seconds"=>[1.0,10.0],"SOC_init"=>0.65,"current_discharge_A"=>5.0)
+        "dt_cycle_seconds"=>[1.0,10.0],"SOC_init"=>setup.initial_soc,"current_discharge_A"=>5.0)
     open(io->TOML.print(io,metadata),joinpath(outdir,"run_metadata.toml"),"w")
-    JuBat.apply_initial_soc!(case,case.param_dim,0.65)
     savebin(joinpath(outdir,"configuration.bin"),(param_dim=case.param_dim,param=case.param,opt=case.opt,
         cycle_opt=setup.cycle_opt,mesh=case.mesh,tab_case=tc))
     open(joinpath(outdir,"configuration.txt"),"w") do io

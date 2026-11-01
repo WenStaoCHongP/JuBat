@@ -110,7 +110,7 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, param::Params,
                 set_czm_residual!(R_trial, u_trial, czm.bc_dofs, czm.bc_vals)
 
                 R_trial_norm = norm(R_trial)
-                if !isnan(R_trial_norm) && R_trial_norm < R_norm
+                if R_trial_norm < R_norm
                     # 同一子步内输入不变；下一轮在任何新装配前消费响应。
                     # GP/塑性 trial 缓冲也保留在此接受点，不提交为历史。
                     u = u_trial

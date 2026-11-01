@@ -92,6 +92,7 @@ end
 function build_collection_case(outdir)
     # SetCase 前直接赋物理参数并计算分离量/尺度；归一化后的 param 冻结。
     pd = JuBat.ChooseCell("Jellyroll")
+    pd.NE.cs0, pd.PE.cs0 = JuBat.compute_cs0_from_soc(pd, 0.65)
     pd.cell.v_l, pd.cell.v_h = 2.5, 4.2
     # PE-PCC 界面：强度 [Pa]、刚度 [Pa/m]、断裂能 [J/m²]
     pd.PCC.σ_max = 7.38e6
@@ -146,14 +147,12 @@ function build_collection_case(outdir)
             case.mesh["czm"].bulk_element, mesh_data.czm_submesh, case.param),
     )
 
-    JuBat.apply_initial_soc!(case, case.param_dim, 0.65)
     return case
 end
 
 function diagnostic_cycle_options()
     return JuBat.CycleOption(n_cycles=1,t_charge=1800.0,
-        t_discharge=1800.0,t_rest1=600.0,t_rest2=600.0,
-        SOC_init=0.65)
+        t_discharge=1800.0,t_rest1=600.0,t_rest2=600.0)
 end
 
 function validate_packet(packet, sources)

@@ -9,8 +9,6 @@ using Parameters
     t_rest1::Float64 = 600.0                # 充电后静置
     t_discharge::Float64 = 3600.0           # 放电时长
     t_rest2::Float64 = 600.0                # 放电后静置
-    # 初始状态
-    SOC_init::Float64 = 0.05                # 初始SOC
     # 时间步长
     dt_cycle::Vector{Float64} = [1.0, 10.0] # [dt_min, dt_max]
 end
@@ -45,14 +43,8 @@ end
     geo_nonlinear::Bool = false          # 完全 Green-Lagrange TL 残差 + 标准初应力 K_G（Batch 2）
     winding_prestress::Bool = false      # 卷绕预应力初始应力场 σ₀(r)，缺参即 error（Batch 2'）
     j2_plasticity::Bool = false          # PCC/NCC 平面应力一致 J2 返回映射，缺 sigma_y 即 error（Batch 3）
-    continuous_feedback::Bool = false    # 未实现的连续电热反馈/界面热阻；true在case/求解入口显式拒绝
+    # continuous_feedback::Bool = false # 未实现的连续电热反馈/界面热阻，暂不提供此选项
     friction_mu::Float64 = 0.10          # SP Coulomb 摩擦系数（Batch 8 预留，当前无消费者）
-end
-
-function check_continuous_feedback(czm::CzmOptions)
-    czm.continuous_feedback && throw(ArgumentError(
-        "continuous_feedback=true is not implemented; damage-dependent interface thermal resistance remains disabled"))
-    return nothing
 end
 
 @with_kw mutable struct Option

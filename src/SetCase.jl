@@ -5,7 +5,6 @@ function SetCase(param_dim::Params, opt::Option, y0::Array=[])
         Output: case 
     """
 
-    check_continuous_feedback(opt.czm)
     param = NormaliseParam(param_dim)
 
     # |--negative--|--separator--|--positive--|

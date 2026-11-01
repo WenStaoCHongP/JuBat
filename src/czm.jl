@@ -3,6 +3,121 @@
 # include 顺序中更早可用）。
 
 # ========================================================================
+# CZM Assembly Cache & Workspace
+# ========================================================================
+
+"""
+    CohesiveElementGeom
+
+预计算的单个 cohesive 单元几何信息。构建后不变。
+"""
+struct CohesiveElementGeom
+    length::Float64                    # 单元长度
+    n_vec::Vector{Float64}             # 法向量 [2]
+    t_vec::Vector{Float64}             # 切向量 [2]
+    R::Matrix{Float64}                 # 旋转矩阵 [2×2]
+    dofs::Vector{Int64}                # 全局 DOF 编号 [8]: [2n1-1,2n1,2n2-1,2n2,2n3-1,2n3,2n4-1,2n4]
+    nodes_bottom::Vector{Int64}        # 底面节点 [n1, n2]
+    nodes_top::Vector{Int64}           # 顶面节点 [n4, n3]
+    gauss_wts::Vector{Float64}         # Gauss 权重
+    gauss_pts::Vector{Float64}         # Gauss 点坐标
+end
+
+"""
+    CZMAssemblyWorkspace
+
+CZM 每轮 Newton 迭代复用的工作区。避免单元级临时分配。
+所有中间矩阵/向量运算使用 mul! 复用预分配数组。
+"""
+mutable struct CZMAssemblyWorkspace
+    # 单元级工作区
+    u_e::Vector{Float64}              # 单元位移 [8]
+    K_e::Matrix{Float64}              # 单元刚度矩阵 [8×8]
+    f_int_e::Vector{Float64}          # 单元内力 [8]
+    B_global::Matrix{Float64}         # 全局 B 矩阵 [2×8]
+    B_local::Matrix{Float64}          # 局部 B 矩阵 [2×8]（mul! 输出）
+    δ_local::Vector{Float64}          # 局部分离 [2]（mul! 输出）
+    BL_dT::Matrix{Float64}            # B_local' * dT_dδ [8×2]（mul! 输出）
+    BL_dT_B::Matrix{Float64}          # BL_dT * B_local [8×8]（mul! 输出）
+    T_vec::Vector{Float64}            # [T_n, T_t] 牵引力向量
+    BLtT::Vector{Float64}             # B_local' * T_vec [8]（mul! 输出）
+    # 全局级工作区
+    f_int_coh::Vector{Float64}        # 全局 cohesive 内力
+    separations::Vector{Tuple{Float64, Float64}}  # 单元分离
+    tractions::Vector{Tuple{Float64, Float64}}     # 单元牵引
+    # cohesive 刚度矩阵；实际 DOF 稀疏模式由首次装配建立
+    K_coh::SparseMatrixCSC{Float64, Int64}
+    # basic 非几何路径的 BC 后矩阵快照与原生 factorize 结果
+    K_bc_factor_matrix::Union{Nothing, SparseMatrixCSC{Float64, Int64}}
+    K_bc_factorization::Any
+
+    function CZMAssemblyWorkspace(ndof::Int, n_coh::Int)
+        K_coh_sp = spzeros(Float64, max(ndof, 1), max(ndof, 1))
+
+        new(zeros(8), zeros(8, 8), zeros(8), zeros(2, 8),
+            zeros(2, 8), zeros(2), zeros(8, 2), zeros(8, 8),
+            zeros(2), zeros(8),
+            zeros(max(ndof, 1)),
+            Vector{Tuple{Float64, Float64}}(undef, max(n_coh, 1)),
+            Vector{Tuple{Float64, Float64}}(undef, max(n_coh, 1)),
+            K_coh_sp,
+            nothing,
+            nothing)
+    end
+end
+
+struct BulkElementGP
+    w::Float64
+    detJ::Float64
+    dNdx::Vector{Float64}
+    dNdy::Vector{Float64}
+end
+
+"""
+每线程装配小矩阵复用缓冲（T1-d，任务 47 增补）：run_gp 体内逐 GP 的
+B/G/Sh/BtS/DB/BtDB/GtSh/GtShG 与每元素 f_e/K_e 全部落在此结构，消除
+每步 ~15 万次小分配及多线程下的 GC 争用。`Threads.@threads` 循环体内无
+yield 点，task 不跨元素迁移，按 threadid 取用安全。
+"""
+struct BulkGPScratch
+    f_e::Vector{Float64}
+    K_e::Matrix{Float64}
+    B::Matrix{Float64}
+    G::Matrix{Float64}
+    Sh::Matrix{Float64}
+    Svec::Vector{Float64}
+    BtS::Vector{Float64}
+    DB::Matrix{Float64}
+    BtDB::Matrix{Float64}
+    GtSh::Matrix{Float64}
+    GtShG::Matrix{Float64}
+end
+
+function BulkGPScratch()
+    BulkGPScratch(zeros(Float64, 8), zeros(Float64, 8, 8),
+        zeros(Float64, 3, 8), zeros(Float64, 4, 8), zeros(Float64, 4, 4),
+        Vector{Float64}(undef, 3), Vector{Float64}(undef, 8),
+        Matrix{Float64}(undef, 3, 8), Matrix{Float64}(undef, 8, 8),
+        Matrix{Float64}(undef, 8, 4), Matrix{Float64}(undef, 8, 8))
+end
+
+"""
+bulk 装配两阶段缓存（T1-c，任务 47）：ke/fe 逐单元缓冲、与现行三元组 sparse()
+同 pattern 的预分配 CSC、以及每元素 8×8 块到 CSC 存储位的定位表 pmap。
+pattern 由与旧路径完全相同的三元组顺序构建；散射阶段按元素序累加，
+与 Base sparse! 的零初始化+顺序累加逐位一致。
+"""
+struct BulkAssemblyCache
+    ke::Array{Float64, 3}
+    fe::Matrix{Float64}
+    colptr::Vector{Int64}
+    rowval::Vector{Int64}
+    nzval::Vector{Float64}
+    pmap::Array{Int64, 3}
+    scratch::Vector{BulkGPScratch}
+end
+
+# ========================================================================
 # 2. 系统组装
 # ========================================================================
 
@@ -191,7 +306,6 @@ function assemble_czm_system(czm_mesh::CohesiveMesh, u, param::Params; czm)
 
         geom = geom_cache[i]
         L = geom.length
-        L >= 1e-15 || error("degenerate cohesive element $i: tangential length is $L")
         R = geom.R
         dofs = geom.dofs
         wts = geom.gauss_wts
@@ -402,13 +516,6 @@ end
 原路径一次性填充，供 `gl_element_residual_tangent` 逐 GP 复用，省去每次装配
 对 LagrangeBasis/Jacobian/inv 的重复计算。
 """
-struct BulkElementGP
-    w::Float64
-    detJ::Float64
-    dNdx::Vector{Float64}
-    dNdy::Vector{Float64}
-end
-
 function bulk_gauss_geometry(czm_mesh::CohesiveMesh; czm_workspace::CZMWorkspace, gsorder::Int=2)
     check_czm_workspace(czm_mesh, czm_workspace)
     cache = czm_workspace.bulk_gp_geom
@@ -432,52 +539,7 @@ function bulk_gauss_geometry(czm_mesh::CohesiveMesh; czm_workspace::CZMWorkspace
     return cache::Vector{Vector{BulkElementGP}}
 end
 
-"""
-每线程装配小矩阵复用缓冲（T1-d，任务 47 增补）：run_gp 体内逐 GP 的
-B/G/Sh/BtS/DB/BtDB/GtSh/GtShG 与每元素 f_e/K_e 全部落在此结构，消除
-每步 ~15 万次小分配及多线程下的 GC 争用。`Threads.@threads` 循环体内无
-yield 点，task 不跨元素迁移，按 threadid 取用安全。
-"""
-struct BulkGPScratch
-    f_e::Vector{Float64}
-    K_e::Matrix{Float64}
-    B::Matrix{Float64}
-    G::Matrix{Float64}
-    Sh::Matrix{Float64}
-    Svec::Vector{Float64}
-    BtS::Vector{Float64}
-    DB::Matrix{Float64}
-    BtDB::Matrix{Float64}
-    GtSh::Matrix{Float64}
-    GtShG::Matrix{Float64}
-end
-
-function BulkGPScratch()
-    BulkGPScratch(zeros(Float64, 8), zeros(Float64, 8, 8),
-        zeros(Float64, 3, 8), zeros(Float64, 4, 8), zeros(Float64, 4, 4),
-        Vector{Float64}(undef, 3), Vector{Float64}(undef, 8),
-        Matrix{Float64}(undef, 3, 8), Matrix{Float64}(undef, 8, 8),
-        Matrix{Float64}(undef, 8, 4), Matrix{Float64}(undef, 8, 8))
-end
-
-"""
-bulk 装配两阶段缓存（T1-c，任务 47）：ke/fe 逐单元缓冲、与现行三元组 sparse()
-同 pattern 的预分配 CSC、以及每元素 8×8 块到 CSC 存储位的定位表 pmap。
-pattern 由与旧路径完全相同的三元组顺序构建；散射阶段按元素序累加，
-与 Base sparse! 的零初始化+顺序累加逐位一致。
-"""
-struct BulkAssemblyCache
-    ke::Array{Float64, 3}
-    fe::Matrix{Float64}
-    colptr::Vector{Int64}
-    rowval::Vector{Int64}
-    nzval::Vector{Float64}
-    pmap::Array{Int64, 3}
-    scratch::Vector{BulkGPScratch}
-end
-
 function bulk_assembly_cache(czm_mesh::CohesiveMesh; czm_workspace::CZMWorkspace)
-    check_czm_workspace(czm_mesh, czm_workspace)
     cache = czm_workspace.bulk_asm
     if cache === nothing
         element = czm_mesh.bulk_element
@@ -1012,12 +1074,8 @@ function assemble_coupled_system_full(
 )
     ndof = 2 * size(czm_mesh.node, 1)
 
-    linear = (; workspace=czm.workspace, gp_damage_states=czm.gp_damage_states,
-        gp_trial_states=nothing, gp_capture=nothing, gp_history_loading=nothing,
-        visc_beta=czm.visc_beta,
-        options=(; model=czm.options.model, geo_nonlinear=false, j2_plasticity=false),
-        eigenstrain=nothing, committed_plastic_states=nothing,
-        trial_plastic_states=nothing, prestress=nothing)
+    linear = linear_bulk_czm_context(czm;
+        gp_trial_states=nothing, gp_capture=nothing, gp_history_loading=nothing)
     K_total, f_int_total, separations, tractions =
         assemble_coupled_system(czm_mesh, u, param; czm=linear)
 
@@ -1032,6 +1090,15 @@ function assemble_coupled_system_full(
     R = F_external + F_thermo_chem - f_int_total
 
     return K_total, R, F_thermo_chem, separations, tractions
+end
+
+# Linear bulk keeps thermal-chemical loading external; callers choose GP writeback/capture.
+function linear_bulk_czm_context(czm; gp_trial_states, gp_capture, gp_history_loading)
+    return (; workspace=czm.workspace, gp_damage_states=czm.gp_damage_states,
+        gp_trial_states, gp_capture, gp_history_loading, visc_beta=czm.visc_beta,
+        options=(; model=czm.options.model, geo_nonlinear=false, j2_plasticity=false),
+        eigenstrain=nothing, committed_plastic_states=nothing,
+        trial_plastic_states=nothing, prestress=nothing)
 end
 
 # ========================================================================

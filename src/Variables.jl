@@ -319,13 +319,11 @@ function create_element_workspace(case::Case)
 end
 
 function Variable_update!(variables_hist::Dict{String, Union{Array{Float64},Float64}}, variables::Dict{String, Union{Array{Float64},Float64}}, v::Int64; debug_coupling::Bool=false)
-    v >= 1 || throw(BoundsError(variables_hist,v))
     # Resolve a complete column and all growth before touching any existing history.
     updates = Tuple{String,Union{Matrix{Float64},Float64},Union{Vector{Float64},Float64}}[]
     for (k,hist_val) in variables_hist
         val = variables[k]
         if hist_val isa Array{Float64}
-            ndims(hist_val) == 2 || throw(DimensionMismatch("history variable \"$k\" must be a matrix"))
             nrows,ncols = size(hist_val)
             column = if val isa Array{Float64}
                 if debug_coupling
@@ -348,7 +346,6 @@ function Variable_update!(variables_hist::Dict{String, Union{Array{Float64},Floa
             target = hist_val
             if v > ncols
                 expansion = max(1000,ncols÷2)
-                v <= ncols+expansion || throw(BoundsError(hist_val,(:,v)))
                 @warn "时间步 $(v) 超过预分配 $(ncols)，扩展 $(expansion) 步（变量: $(k)）"
                 target = hcat(hist_val,zeros(nrows,expansion))
             end

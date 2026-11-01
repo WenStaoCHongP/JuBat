@@ -14,18 +14,19 @@ mode = only(ARGS)
 mode in ("failure", "success") || error("expected failure or success")
 short_cycle = JuBat.CycleOption(n_cycles=1,
     t_discharge=0.01, t_rest1=0.01, t_charge=0.01, t_rest2=0.01,
-    SOC_init=mode == "failure" ? 1.1 : 0.65, dt_cycle=[0.01, 0.01])
+    dt_cycle=[0.01, 0.01])
 
 if mode == "failure"
-    # Leave the real solve_cycling error uncaught to verify process exit status.
-    # The pre-repair catch instead returns nothing and reaches this marker.
-    actual = main(; cycle_opt=short_cycle, plot_results=false)
+    # Invalid SOC now fails during parameter setup, before main or solve_cycling.
+    p = JuBat.ChooseCell("Jellyroll")
+    p.NE.cs0, p.PE.cs0 = JuBat.compute_cs0_from_soc(p, 1.1)
+    actual = main(; param_dim=p, cycle_opt=short_cycle, plot_results=false)
     println("T05E_RETURN_TYPE=", typeof(actual))
 else
     @testset "cycling example real short four-phase path" begin
         @test !isdefined(Main, :result) # include must not launch default main
         images_before = example_image_hashes()
-        actual = main(; cycle_opt=short_cycle, plot_results=false)
+        actual = main(; param_dim=verification_parameters(), cycle_opt=short_cycle, plot_results=false)
         @test actual isa JuBat.CyclingResult
         @test actual.n_cycles == 1
         @test actual.cycle_idx == [1]

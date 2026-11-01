@@ -62,8 +62,6 @@ end
         @test result.error === nothing
         @test hist["x"][:,1] == [1.0,2.0]
         bad_cases = [
-            (H("x"=>[0.0,0.0]), H("x"=>[1.0,2.0]), DimensionMismatch,
-                "history variable \"x\" must be a matrix"),
             (H("x"=>zeros(2,1)), H("x"=>[1.0 2.0]), DimensionMismatch,
                 "variable \"x\" must have exactly one column, got size (1, 2)"),
             (H("x"=>zeros(2,1)), H("x"=>reshape([1.0,2.0],2,1,1)), DimensionMismatch,

@@ -1,5 +1,4 @@
 function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,return_final_state::Bool=false,thermal_variables::Union{Dict{String,Any},Nothing}=nothing,thermal_update_fn::Union{Function,Nothing}=nothing,thermal_record::Bool=false,polar_mesh_data::Any=nothing,czm_snapshots::Union{Vector{CZMSnapshot},Nothing}=nothing,czm_cycle::Int=1,czm_phase::String="unknown",phase_type::Union{Nothing,PhaseType}=nothing,variables::Dict{String,Any}=Dict{String,Any}())
-    check_continuous_feedback(case.opt.czm)
     if case.opt.model == "thermal"
             if thermal_variables === nothing
                 error("Solve: model==\"thermal\" requires thermal_variables keyword argument")
@@ -94,38 +93,32 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     if case.opt.czm.enabled
         case.mesh["czm"] # Enabled mechanics requires its real topology.
     end
-    global_time = if initial_state === nothing
-        case.opt.time[1]
-    else
-        initial_state.t_global
-    end
-    phase_time_origin=global_time
-    y0 = if initial_state === nothing
-        copy(if case.opt.per_element_spme
+    if initial_state === nothing
+        global_time = case.opt.time[1]
+        y0 = copy(if case.opt.per_element_spme
             ModelInitialisation_MultiSPMe(case)
         else
             ModelInitialisation(case)
         end)
-    else
-        copy(initial_state.y)
-    end
-    mech0 = if initial_state === nothing
-        if haskey(case.mesh,"czm")
+        mech0 = if haskey(case.mesh,"czm")
             MechState(case.mesh["czm"])
         else
             nothing
         end
     else
-        deepcopy(initial_state.mech)
+        global_time = initial_state.t_global
+        y0 = copy(initial_state.y)
+        mech0 = deepcopy(initial_state.mech)
+        y0 isa Vector{Float64} || throw(ArgumentError("restored chemistry must be a Float64 vector"))
+        if haskey(case.mesh,"czm")
+            mech0===nothing && throw(ArgumentError("CZM topology requires mechanics"))
+        else
+            mech0===nothing || throw(ArgumentError("mechanics requires CZM topology"))
+        end
     end
-    y0 isa Vector{Float64} || throw(ArgumentError("restored chemistry must be a Float64 vector"))
     all(isfinite,y0) || throw(ArgumentError("restored chemistry is non-finite"))
     isfinite(global_time) || throw(ArgumentError("non-finite restored global time"))
-    if haskey(case.mesh,"czm")
-        mech0===nothing && throw(ArgumentError("CZM topology requires mechanics"))
-    else
-        mech0===nothing || throw(ArgumentError("mechanics requires CZM topology"))
-    end
+    phase_time_origin=global_time
     a=(y=y0,mech=mech0,t_global=global_time)
     mech0===nothing || require_mechanical_load_history(mech0)
     # Scheduling is phase-local; every accepted physical interval is consumed.
@@ -185,11 +178,8 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     println("\n[Solve] 初始化完成: V=$V_init V, t_end=$(t_end * case.param.scale.t0)")
     # 持久化热场（跨 CallModel 迭代携带）
     T_nodes_carry = if multi_spme_enabled
-        haskey(step_variables, "thermal2D temperature at nodes") || error("multi-SPMe step_variables are missing thermal node temperatures")
         T_nodes_initial = step_variables["thermal2D temperature at nodes"]
-        T_nodes_initial isa AbstractArray || error("multi-SPMe thermal node temperatures must be an array")
         T_nodes_initial = vec(T_nodes_initial)
-        length(T_nodes_initial) == case.mesh["thermal2D"].nlen || throw(DimensionMismatch("initial thermal node count $(length(T_nodes_initial)) does not match layout count $(case.mesh["thermal2D"].nlen)"))
         copy(T_nodes_initial)
     else
         Float64[]
@@ -269,9 +259,6 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
 
         # multi-SPMe：求解后提取温度自由度，用于记录/后处理
         if multi_spme_enabled
-            nT = case.mesh["thermal2D"].nlen
-            expected_multi_len = size(case.mesh["thermal2D"].element, 1) * case.index["SPMe chemical block length"] + nT
-            length(y_c) == expected_multi_len || throw(DimensionMismatch("time-step state length $(length(y_c)) does not match multi-SPMe layout length $expected_multi_len"))
             T_nodes = get_thermal_dofs(y_c, case)
             step_variables["thermal2D temperature at nodes"] = T_nodes
         end

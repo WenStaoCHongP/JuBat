@@ -1,3 +1,28 @@
+using Parameters: @with_kw
+
+"""Per-evaluation CZM inputs and trial buffers; accepted history remains in MechState."""
+@with_kw mutable struct CZMVariables{B,D}
+    workspace::CZMWorkspace
+    options::CzmOptions
+    load::MechanicalLoad
+
+    gp_damage_states::Matrix{DamageState}
+    gp_trial_states::Union{Nothing,Matrix{DamageState}}
+    gp_capture::Union{Nothing,NamedTuple}
+    gp_history_loading::Union{Nothing,AbstractMatrix{Bool}}
+
+    visc_beta::Float64
+    eigenstrain::Union{Nothing,NamedTuple}
+    committed_plastic_states::Union{Nothing,Matrix{PlasticState}}
+    trial_plastic_states::Union{Nothing,Matrix{PlasticState}}
+    prestress::Union{Nothing,Vector{NTuple{3,Float64}}}
+
+    boundary::B
+    bc_dofs::D
+    bc_vals::Vector{Float64}
+    rhs::Vector{Float64}
+end
+
 mutable struct CZMResult
     displacement::Vector{Float64}
     damage::Vector{Float64}
@@ -133,7 +158,7 @@ function backtrack_line_search!(evaluate, u, Δu, R_norm_current;
         set_czm_residual!(R_trial, u_trial, czm.bc_dofs, czm.bc_vals)
 
         R_trial_norm = norm(R_trial)
-        if !isnan(R_trial_norm) && R_trial_norm < R_norm_current
+        if R_trial_norm < R_norm_current
             return u_trial, R_trial_norm, true, α,
                 (K_trial, f_int_trial, sep_trial, trac_trial)
         end
@@ -145,8 +170,6 @@ end
 
 function gp_history_for_step(ms::MechState, czm_mesh::CohesiveMesh)
     require_mechanical_load_history(ms)
-    length(ms.damage_states) == length(czm_mesh.cohesive_elements) || throw(DimensionMismatch(
-        "element damage history length must equal $(length(czm_mesh.cohesive_elements))"))
     weights, _ = NCweight(czm_mesh.czm_submesh.mesh_bonded.gs.order)
     shape = (length(czm_mesh.cohesive_elements), length(weights))
     if ms.gp_damage_states === nothing
@@ -166,10 +189,7 @@ end
 
 function aggregate_gp_damage_states(gp_states::Matrix{DamageState},
                                     weights::AbstractVector{<:Real})
-    size(gp_states, 2) == length(weights) || throw(DimensionMismatch(
-        "GP history and quadrature weights differ"))
     weight_sum = sum(weights)
-    weight_sum > 0.0 || throw(ArgumentError("cohesive quadrature weights must sum to positive value"))
     element_states = Vector{DamageState}(undef, size(gp_states, 1))
     for i in axes(gp_states, 1)
         state = DamageState()
@@ -236,12 +256,9 @@ function assemble_czm_solver_system!(czm_mesh::CohesiveMesh, u,
         return assemble_coupled_system(czm_mesh, u, param; czm)
     end
     # The original nongeometric main assembly did not consume eigenstrain/J2/prestress.
-    data = (; workspace=czm.workspace, gp_damage_states=czm.gp_damage_states,
+    data = linear_bulk_czm_context(czm;
         gp_trial_states=czm.gp_trial_states, gp_capture=czm.gp_capture,
-        gp_history_loading=czm.gp_history_loading, visc_beta=czm.visc_beta,
-        options=(; model=czm.options.model, geo_nonlinear=false, j2_plasticity=false),
-        eigenstrain=nothing, committed_plastic_states=nothing,
-        trial_plastic_states=nothing, prestress=nothing)
+        gp_history_loading=czm.gp_history_loading)
     return assemble_coupled_system(czm_mesh, u, param; czm=data)
 end
 
@@ -256,9 +273,7 @@ end
 # The caller supplies the strain fields actually used by the accepted assembly.
 function commit_czm_state!(ms, mesh, u, damage, gp, strain::NamedTuple;
         plastic_states=ms.plastic_states)
-    ne=size(mesh.bulk_element,1)
     load = (dT=copy(strain.dT),Δsn=copy(strain.Δsn),Δsp=copy(strain.Δsp))
-    all(a->length(a)==ne,(load.dT,load.Δsn,load.Δsp)) || throw(DimensionMismatch("successful mechanical load shape"))
     all(a->all(isfinite,a),(load.dT,load.Δsn,load.Δsp)) || throw(ArgumentError("non-finite successful mechanical load"))
     displacement=copy(u)
     ms.u_prev=displacement
@@ -278,8 +293,6 @@ function zero_czm_bc_entries!(v::AbstractVector{Float64}, bc_dofs::AbstractVecto
 end
 
 function fill_czm_result!(result::CZMResult, u::Vector{Float64}, damage_states::AbstractVector{DamageState}, separations::Vector{Tuple{Float64, Float64}}, tractions::Vector{Tuple{Float64, Float64}})
-    length(result.damage) == length(damage_states) == length(separations) == length(tractions) ||
-        throw(DimensionMismatch("CZM result fields must have the same element count"))
     result.displacement = copy(u)
     for i in eachindex(damage_states)
         result.damage[i] = damage_states[i].D

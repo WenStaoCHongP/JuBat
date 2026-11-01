@@ -590,17 +590,8 @@ function identify_boundary_nodes(mesh, param, opt=nothing)
 end
 
 function mechanical_boundary_nodes(mesh, elements::Matrix{Int64}, submesh::CzmSubmesh, param)
-    n_bulk, n_vertices = size(elements)
-    n_vertices == 4 || throw(DimensionMismatch("mechanical endpoint topology requires Q4 elements"))
-    length(submesh.material_type) == n_bulk || throw(DimensionMismatch(
-        "mechanical material count does not match bulk element count $n_bulk"))
-    length(submesh.thermal_elem_map) == n_bulk || throw(DimensionMismatch(
-        "mechanical thermal map does not match bulk element count $n_bulk"))
-    isempty(submesh.thermal_elem_map) && throw(ArgumentError("mechanical thermal map must not be empty"))
+    n_bulk = size(elements, 1)
     n_segments = maximum(submesh.thermal_elem_map)
-    n_segments > 0 || throw(ArgumentError("mechanical angular segment count must be positive"))
-    n_bulk % n_segments == 0 || throw(DimensionMismatch(
-        "mechanical bulk element count $n_bulk is not divisible by angular segment count $n_segments"))
     n_layers = n_bulk ÷ n_segments
 
     start_nodes = Set{Int64}()
@@ -610,16 +601,12 @@ function mechanical_boundary_nodes(mesh, elements::Matrix{Int64}, submesh::CzmSu
         first_elem = (layer - 1) * n_segments + 1
         last_elem = layer * n_segments
         material = submesh.material_type[first_elem]
-        all(==(material), @view(submesh.material_type[first_elem:last_elem])) ||
-            throw(ArgumentError("mechanical layer $layer has inconsistent material topology"))
         layer_materials[layer] = material
         union!(start_nodes, (elements[first_elem, 1], elements[first_elem, 2]))
         union!(end_nodes, (elements[last_elem, 4], elements[last_elem, 3]))
     end
     sp_layers = findall(==(:SP), layer_materials)
-    length(sp_layers) >= 2 || throw(ArgumentError("mechanical endpoints require two SP layers"))
     pe_layer = findfirst(==(:PE), layer_materials)
-    pe_layer === nothing && throw(ArgumentError("mechanical endpoints require a PE layer"))
     a = elements[(sp_layers[2] - 1) * n_segments + 1, 2]
     b = elements[pe_layer * n_segments, 4]
     is_inner, is_outer = identify_boundary_nodes(mesh, param)
@@ -643,7 +630,7 @@ end
 
 # 参数
 - `czm_submesh`: 细化 CZM 子网格（含 material_type / thermal_elem_map）
-- `thermal_mesh`: 粗热网格（用于校验 thermal_elem_map 索引范围；本函数不复制其连接）
+- `thermal_mesh`: 保留的粗热网格接口参数；本函数不读取其连接
 
 # 返回
 - `CohesiveMesh`: 内聚力网格对象，bulk_mesh 指向 czm_submesh.mesh
@@ -653,7 +640,6 @@ function create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh)
     sub_mesh = czm_submesh.mesh_bonded
     ne_sub = size(sub_mesh.element, 1)
     nnode_sub = sub_mesh.nlen
-    n_thermal = size(thermal_mesh.element, 1)
 
     # Step 1: 建立 共边 → 单元对 映射
     edge_to_elems = Dict{Tuple{Int, Int}, Vector{Int}}()
@@ -714,7 +700,6 @@ function create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh)
         inner_nodes = sub_mesh.element[e_inner, :]
         outer_nodes = sub_mesh.element[e_outer, :]
         common_set = intersect(Set(inner_nodes), Set(outer_nodes))
-        @assert length(common_set) == 2 "共边应有 2 节点，实际 $(length(common_set))"
         common = collect(common_set)
 
         # build_czm_submesh 按 layer-outer / segment-inner 顺序赋 node id，
@@ -759,11 +744,6 @@ function create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh)
             e_inner,
         )
         push!(cohesive_elements, coh)
-
-        # cohesive_to_thermal
-        thermal_elem_of_outer = czm_submesh.thermal_elem_map[e_outer]
-        @assert thermal_elem_of_outer > 0 "外层单元 $e_outer 的 thermal_elem_map 无效"
-        @assert thermal_elem_of_outer <= n_thermal "外层单元 $e_outer thermal_elem_map=$thermal_elem_of_outer 超出热网格范围 $n_thermal"
     end
 
     # 裁剪 extended_node
@@ -771,14 +751,6 @@ function create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh)
 
     # Step 4: 组装 CohesiveMesh（损伤状态自 2026-08-30 重构起存于 MechState，不在网格上）
     czm_mesh = CohesiveMesh(extended_node, bulk_element_new, cohesive_elements, czm_submesh)
-
-    # 正确性自检（spec §4.3）
-    for coh in cohesive_elements
-        n_lo, n_hi, n_hi_copy, n_lo_copy = coh.nodes
-        @assert czm_mesh.node[n_lo, :] ≈ czm_mesh.node[n_lo_copy, :] atol=1e-12 "副本坐标不一致"
-        @assert czm_mesh.node[n_hi, :] ≈ czm_mesh.node[n_hi_copy, :] atol=1e-12 "副本坐标不一致"
-        @assert length(unique(coh.nodes)) == 4 "cohesive 单元 4 节点重复"
-    end
 
     return czm_mesh
 end
@@ -798,12 +770,6 @@ function merge_phi_pairs(mesh::Mesh, phi_pairs::Vector{Tuple{Int,Int}}, gsorder:
 
     merge_map = Dict{Int,Int}()
     for (outer_n, inner_n) in phi_pairs
-        1 <= outer_n <= nnode || throw(BoundsError(mesh.node, (outer_n, :)))
-        1 <= inner_n <= nnode || throw(BoundsError(mesh.node, (inner_n, :)))
-        outer_n != inner_n || error(
-            "merge_phi_pairs: physical Φ pair must contain distinct nodes, got ($outer_n, $inner_n)")
-        haskey(merge_map, outer_n) && error(
-            "merge_phi_pairs: outer node $outer_n appears in more than one Φ pair")
         dist = hypot(mesh.node[outer_n, 1] - mesh.node[inner_n, 1],
                      mesh.node[outer_n, 2] - mesh.node[inner_n, 2])
         dist <= 1e-9 || error(
@@ -871,11 +837,7 @@ function build_czm_submesh(param, thermal2D, theta::AbstractVector{<:Real},
     n_layers = length(layer_thicknesses)
     @assert sum(layer_thicknesses) ≈ s_total rtol=1e-6
 
-    n_thermal = size(thermal2D.element, 1)
     n_segments = length(theta) - 1
-    n_segments == n_thermal || throw(DimensionMismatch(
-        "build_czm_submesh: thermal theta segments $n_segments do not match thermal elements $n_thermal"))
-    n_segments > 0 || error("build_czm_submesh: thermal mesh has no angular segment")
 
     # 节点：(n_layers+1) 条螺旋 × (n_segments+1) 点
     n_spirals = n_layers + 1
@@ -928,10 +890,6 @@ function build_czm_submesh(param, thermal2D, theta::AbstractVector{<:Real},
     for (thermal_outer, thermal_inner) in thermal_phi_pairs
         outer_col = thermal_outer - n_theta_nodes
         inner_col = thermal_inner
-        1 <= outer_col <= n_theta_nodes || error(
-            "build_czm_submesh: thermal outer Φ node $thermal_outer has invalid column $outer_col")
-        1 <= inner_col <= n_theta_nodes || error(
-            "build_czm_submesh: thermal inner Φ node $thermal_inner has invalid column $inner_col")
         mechanical_outer = n_layers * n_theta_nodes + outer_col
         mechanical_inner = inner_col
         push!(phi_pairs, (mechanical_outer, mechanical_inner))

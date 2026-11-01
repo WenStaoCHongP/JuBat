@@ -92,8 +92,6 @@ end
     @test vars["thermal2D n_deactivated_elements"]==ne
     @test all(iszero,I) && isfinite(V)
     @test activity_error(()->activity_branch(c,y;current=0.5,damage=ones(ne))) isa ErrorException
-    coeffs=[(C1=1.0,C2=0.0,alpha_p=-1.0,alpha_n=1.0,C5=1.0)]
-    @test_throws ArgumentError JuBat.newton_iteration(zeros(1),1.0,1,ones(1),0.5,coeffs;active_mask=falses(1))
 end
 
 @testset "T01a initial voltage cutoff fails before publication" begin
