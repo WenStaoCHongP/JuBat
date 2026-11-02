@@ -1,0 +1,9 @@
+{
+  "approval_date": "2026-11-02",
+  "human_request": "重冻基线，顺便删除nθ=8 极耳测试",
+  "approved_scope": "Reuse saved candidate 60s text run and replace current baseline pointer; delete only temporary n8 mixed test program after backup",
+  "source_commit": "3006e0821e74b1d1340388ff0e980fa10bf3218e",
+  "saved_run_reused": true,
+  "physical_reruns": 0,
+  "independent_rerun": false
+}

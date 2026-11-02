@@ -1,0 +1,50 @@
+{
+  "status": "PASS",
+  "source_commit": "3006e0821e74b1d1340388ff0e980fa10bf3218e",
+  "source_run": "D:\\OneDrive\\Desktop\\Jubat For Cursor\\JuBat\\output\\validate_workspace_20261102\\baseline60s.log",
+  "new_baseline": "D:\\OneDrive\\Desktop\\Jubat For Cursor\\JuBat\\Simplify\\baseline\\testexample_20261102_3006e08",
+  "physical_reruns": 0,
+  "snapshot_inputs": 49,
+  "source_byte_matches_commit": 35,
+  "source_line_endings_only_different": 14,
+  "transcription_passed": 21,
+  "transcription_total": 21,
+  "independent_rerun": false,
+  "protected_files": 179,
+  "protected_unchanged": true,
+  "artifact_manifest_sha256": "892e9ce014edd286e41a4194bddf2817cade064a9ff3159aea59267970908f0a",
+  "deletion_prepared": {
+    "paths": [
+      {
+        "workspace_path": "D:\\OneDrive\\Desktop\\Jubat For Cursor\\JuBat\\output\\validate_workspace_20261102\\preimage\\focused_full_tab.jl",
+        "resolved_path": "D:\\Graduate student\\实验数据\\JuBat_20261020_aa69a5b\\output\\validate_workspace_20261102\\preimage\\focused_full_tab.jl",
+        "sha256": "3bfa8f479f46fb1139476c0196908aeeb00b2dafc4fc1347f4720875fad163c1",
+        "bytes": 3398
+      }
+    ],
+    "backup_archive": "D:\\OneDrive\\Desktop\\Jubat For Cursor\\JuBat\\output\\freeze_baseline_20261102_3006e08\\removed_n8_program_backup.zip",
+    "backup_archive_sha256": "83b6e4bc6b944f1b7e8a94c81f3135102dddfa29cf5aaefbc7fa1c6f8ad36ac5",
+    "backup_entry": "removed_n8_program/focused_full_tab.jl",
+    "backup_verified": true,
+    "delete_only_manifest": true
+  },
+  "committed": false,
+  "artifact_manifest_excludes": [
+    "artifact_manifest.csv",
+    "freeze_receipt.json"
+  ],
+  "deletion_completed": true,
+  "deletion_receipt": "D:\\OneDrive\\Desktop\\Jubat For Cursor\\JuBat\\output\\freeze_baseline_20261102_3006e08\\deletion_receipt.json",
+  "protected_unchanged_after_cleanup": true,
+  "source_cleanup": {
+    "date": "2026-11-02",
+    "git_recoverable_files_removed": 293,
+    "retired_temporary_backup_zip_removed": 1,
+    "current_local_source_snapshot_files": 0,
+    "source_recovery": "Canonical Git commit/path/blob identities in source_manifest; original run SHA retained; removed EOL/formatting raw variants not promised stored",
+    "historical_freeze_fields_unchanged": true,
+    "current_artifact_manifest_sha256": "5b8a988488c58aefc94adf2ae356d2c813baecc6a18b2830a6275d0dfc69efec",
+    "manifest": "D:\\OneDrive\\Desktop\\Jubat For Cursor\\JuBat\\output\\freeze_baseline_20261102_3006e08\\source_cleanup_manifest.json",
+    "receipt": "D:\\OneDrive\\Desktop\\Jubat For Cursor\\JuBat\\output\\freeze_baseline_20261102_3006e08\\source_cleanup_receipt.json"
+  }
+}
