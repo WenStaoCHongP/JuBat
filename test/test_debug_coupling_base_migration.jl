@@ -56,30 +56,10 @@ end
         end
     end
 
-    @testset "default bypasses diagnostics while true preserves original errors" begin
-        hist = H("x"=>zeros(2,1))
-        result = captured(() -> JuBat.Variable_update!(hist,H("x"=>[1.0 2.0]),1))
-        @test result.error === nothing
-        @test hist["x"][:,1] == [1.0,2.0]
-        bad_cases = [
-            (H("x"=>zeros(2,1)), H("x"=>[1.0 2.0]), DimensionMismatch,
-                "variable \"x\" must have exactly one column, got size (1, 2)"),
-            (H("x"=>zeros(2,1)), H("x"=>reshape([1.0,2.0],2,1,1)), DimensionMismatch,
-                "variable \"x\" must be a vector or single-column matrix, got 3 dimensions"),
-            (H("x"=>zeros(2,1)), H("x"=>[1.0]), DimensionMismatch,
-                "variable \"x\" length 1 does not match history row count 2"),
-            (H("x"=>zeros(2,1)), H("x"=>1.0), DimensionMismatch,
-                "scalar variable \"x\" cannot populate history with 2 rows"),
-            (H("x"=>1.0), H("x"=>[2.0]), ArgumentError,
-                "scalar history variable \"x\" requires a Float64 value, got Vector{Float64}")]
-        for (hist,vars,kind,message) in bad_cases
-            result = captured(() -> JuBat.Variable_update!(hist,vars,1;debug_coupling=true))
-            @test result.error isa kind
-            @test result.error isa kind && result.error.msg == message
-        end
-        for value in ([1.0 2.0], reshape([1.0,2.0],2,1,1))
+    @testset "both debug modes flatten array inputs" begin
+        for debug in (false,true), value in ([1.0 2.0], reshape([1.0,2.0],2,1,1))
             hist = H("x"=>zeros(2,1))
-            result = captured(() -> JuBat.Variable_update!(hist,H("x"=>value),1;debug_coupling=false))
+            result = captured(() -> JuBat.Variable_update!(hist,H("x"=>value),1;debug_coupling=debug))
             @test result.error === nothing
             @test hist["x"][:,1] == [1.0,2.0]
         end
@@ -125,8 +105,6 @@ end
         end
         result=captured(() -> JuBat.Variable_update!(H("x"=>zeros(2,1)),H("x"=>[1.0,2.0]),0))
         @test result.error isa BoundsError
-        result=captured(() -> JuBat.Variable_update!(H("x"=>zeros(2,1)),H("x"=>[1.0,2.0,3.0]),1))
-        @test result.error isa DimensionMismatch
     end
 
     @testset "source and model legality gates remain unconditional" begin

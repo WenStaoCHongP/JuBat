@@ -177,27 +177,21 @@ function apply_cool_method(K, F, mesh, case, t::Float64)
         # 拓展锚点：几何→电阻在 R* 两行、电流均分在 n_ears、节点分组在 groups；
         # 异构几何/温度耦合不均分未来只改对应入口
         tstar = param.tab.thickness
-        if tstar != 0.0
-            tstar > 0.0 || error(
-                "apply_cool_method: tab.thickness < 0（非法几何，缺参即拦截）")
-            (param.tab.sig_pos > 0.0 && param.tab.sig_neg > 0.0) || error(
-                "apply_cool_method: tab.thickness > 0 需要 sig_pos/sig_neg > 0（缺参即拦截）")
-            I_star = case.opt.Current(t * case.param.scale.t0) / case.param.scale.I_typ
-            R_pos = param.tab.length / (param.tab.sig_pos * param.tab.width * tstar)
-            R_neg = param.tab.length / (param.tab.sig_neg * param.tab.width * tstar)
-            pos_groups, neg_groups = jellyroll_tab_node_groups(mesh, param)
-            for (groups, R_tab) in ((pos_groups, R_pos), (neg_groups, R_neg))
-                n_ears = length(groups)
-                n_ears > 0 || continue
-                p_ear = (I_star / n_ears)^2 * R_tab * param.tab.power_scale
-                for group in groups
-                    isempty(group) && continue
-                    weights = nodal_arc_weights(mesh, group)
-                    wsum = sum(weights)
-                    wsum > 0.0 || continue
-                    for (i, n) in enumerate(group)
-                        F[n] += p_ear * weights[i] / wsum
-                    end
+        I_star = case.opt.Current(t * case.param.scale.t0) / case.param.scale.I_typ
+        R_pos = param.tab.length / (param.tab.sig_pos * param.tab.width * tstar)
+        R_neg = param.tab.length / (param.tab.sig_neg * param.tab.width * tstar)
+        pos_groups, neg_groups = jellyroll_tab_node_groups(mesh, param)
+        for (groups, R_tab) in ((pos_groups, R_pos), (neg_groups, R_neg))
+            n_ears = length(groups)
+            n_ears > 0 || continue
+            p_ear = (I_star / n_ears)^2 * R_tab * param.tab.power_scale
+            for group in groups
+                isempty(group) && continue
+                weights = nodal_arc_weights(mesh, group)
+                wsum = sum(weights)
+                wsum > 0.0 || continue
+                for (i, n) in enumerate(group)
+                    F[n] += p_ear * weights[i] / wsum
                 end
             end
         end

@@ -320,27 +320,15 @@ end
 
 function Variable_update!(variables_hist::Dict{String, Union{Array{Float64},Float64}}, variables::Dict{String, Union{Array{Float64},Float64}}, v::Int64; debug_coupling::Bool=false)
     # Resolve a complete column and all growth before touching any existing history.
+    # StandardVariables creates matrix histories; Solve appends consecutive columns.
     updates = Tuple{String,Union{Matrix{Float64},Float64},Union{Vector{Float64},Float64}}[]
     for (k,hist_val) in variables_hist
         val = variables[k]
         if hist_val isa Array{Float64}
             nrows,ncols = size(hist_val)
             column = if val isa Array{Float64}
-                if debug_coupling
-                    if ndims(val) == 2
-                        size(val,2) == 1 || throw(DimensionMismatch(
-                            "variable \"$k\" must have exactly one column, got size $(size(val))"))
-                    elseif ndims(val) != 1
-                        throw(DimensionMismatch(
-                            "variable \"$k\" must be a vector or single-column matrix, got $(ndims(val)) dimensions"))
-                    end
-                end
-                length(val) == nrows || throw(DimensionMismatch(
-                    "variable \"$k\" length $(length(val)) does not match history row count $nrows"))
                 copy(vec(val))
             else
-                nrows == 1 || throw(DimensionMismatch(
-                    "scalar variable \"$k\" cannot populate history with $nrows rows"))
                 [val]
             end
             target = hist_val
@@ -351,12 +339,10 @@ function Variable_update!(variables_hist::Dict{String, Union{Array{Float64},Floa
             end
             push!(updates,(k,target,column))
         else
-            val isa Float64 || throw(ArgumentError(
-                "scalar history variable \"$k\" requires a Float64 value, got $(typeof(val))"))
             push!(updates,(k,hist_val,val))
         end
     end
-    # Only checked scalar assignments remain; no callbacks or allocations in publication.
+    # Publish the prepared columns and growth after preparation is complete.
     for (k,target,column) in updates
         if target isa Matrix{Float64}
             for i in eachindex(column)

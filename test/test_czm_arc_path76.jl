@@ -112,11 +112,35 @@ end
             @test partial.delta_u≈[0.5,sqrt(0.75)-1.0]
             @test sum(abs2,[0.0,1.0]+partial.delta_u)≈1.0
         end
-        # The split curve cannot be restarted off the circle or through the
-        # zero b(0) root identity. The bordered solver owns those cases.
+        # A zero b(0) root identity is still rejected on or off the circle.
         for point in ([0.0,2.0],[0.0,1.0])
             @test JuBat.cylindrical_arc_correction(point,[0.0,0.0],
                 [1.0,0.0],1.0,[0.0,1.0])===nothing
+        end
+        # The actual current point need not be exactly on the circle.
+        # Damped corrections must reduce its defect continuously, rather
+        # than jumping to a different point at fraction zero.
+        for point in ([0.3,0.4],[0.6,0.8+2e-14])
+            residual_direction=[0.1,-0.2]
+            load_direction=[0.0,1.0]
+            defect=sum(abs2,point)-1.0
+            for fraction in (eps(Float64),0.5,1.0)
+                correction=JuBat.cylindrical_arc_correction(point,residual_direction,
+                    load_direction,1.0,point;residual_fraction=fraction)
+                @test correction!==nothing
+                if correction!==nothing
+                    candidate=point+correction.delta_u
+                    @test isapprox(sum(abs2,candidate)-1.0,(1-fraction)*defect;
+                        atol=32eps(Float64),rtol=32eps(Float64))
+                    @test dot(candidate,point)>0.0
+                    if fraction==eps(Float64)
+                        @test norm(correction.delta_u) <= 64eps(Float64)*
+                            (norm(point)+norm(residual_direction)+norm(load_direction))
+                    elseif fraction==1.0
+                        @test sum(abs2,candidate)≈1.0
+                    end
+                end
+            end
         end
         @test JuBat.cylindrical_arc_predictor([1.0,0.0],0.2,0.1,
             [0.0,1.0])===nothing

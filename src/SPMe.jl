@@ -25,11 +25,12 @@ function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Noth
         else
             mesh_np = case.mesh["negative particle"]
             mesh_pp = case.mesh["positive particle"]
-            K_np = electrode_diffusion_stiffness(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn)
-            K_pp = electrode_diffusion_stiffness(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp)
+            K_np = electrode_diffusion_stiffness(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn, variables["temperature"])
+            K_pp = electrode_diffusion_stiffness(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp, variables["temperature"])
         end
     # 单 SPMe 缓存已归一化，直接复用；不与分布式单元缓存混用。
-    elseif jacobi == "constant" && param.NE.M_d != []
+    # full 的 K 依赖当前温度与浓度，不能复用旧矩阵。
+    elseif jacobi == "constant" && case.opt.mechanicalmodel != "full" && param.NE.M_d != []
         M_np = param.NE.M_d
         K_np = param.NE.K_d
         M_pp = param.PE.M_d
@@ -37,8 +38,13 @@ function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Noth
     else
         mesh_np = case.mesh["negative particle"]
         mesh_pp = case.mesh["positive particle"]
-        M_np, K_np = ElectrodeDiffusion(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn)
-        M_pp, K_pp = ElectrodeDiffusion(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp)
+        if case.opt.mechanicalmodel == "full"
+            M_np, K_np = ElectrodeDiffusion(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn, variables["temperature"])
+            M_pp, K_pp = ElectrodeDiffusion(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp, variables["temperature"])
+        else
+            M_np, K_np = ElectrodeDiffusion(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn)
+            M_pp, K_pp = ElectrodeDiffusion(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp)
+        end
         M_np = M_np .* param.scale.ts_n / case.param_dim.scale.t0
         M_pp = M_pp .* param.scale.ts_p / case.param_dim.scale.t0
     end
@@ -175,7 +181,7 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
     dphi_e = 2.0 * T * (1 - param.EL.tplus) * (csp_av - csn_av) / param.EL.ce0 - I_app * R_EL - dphi_S
 
     u_n = param.NE.U(cn_surf) .+ (T .- case.param.cell.T0) .* param.NE.dUdT(cn_surf)
-    u_p = param.PE.U(cp_surf) .+ (T .- case.param.cell.T0) .* param.PE.dUdT(cp_surf)   
+    u_p = param.PE.U(cp_surf) .+ (T .- case.param.cell.T0) .* param.PE.dUdT(cp_surf)
     V_cell = u_p - u_n + eta_p - eta_n + dphi_e
     variables["negative particle surface lithium concentration"] = cn_surf
     variables["positive particle surface lithium concentration"] = cp_surf

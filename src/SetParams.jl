@@ -163,9 +163,9 @@ end
     h::Float64 = 0
     theta_pos::Vector{Float64} = Float64[]
     theta_neg::Vector{Float64} = Float64[]
-    sig_pos::Float64 = 0     # 正极耳（Al）电导率 [S/m]；0=不产热（参照 PCC.sig=3.55e7）
-    sig_neg::Float64 = 0     # 负极耳电导率 [S/m]；0=不产热（镀镍铜参照 NCC.sig=5.96e7，纯镍耳≈1.43e7）
-    thickness::Float64 = 0   # 极耳带厚 [m]；0=不产热（Li 2021 实测 165e-6）
+    sig_pos::Float64 = 0     # 正极耳（Al）电导率 [S/m]；0=未配置；tab 产热入口须提供正值（参照 PCC.sig=3.55e7）
+    sig_neg::Float64 = 0     # 负极耳电导率 [S/m]；0=未配置；tab 产热入口须提供正值（镀镍铜参照 NCC.sig=5.96e7，纯镍耳≈1.43e7）
+    thickness::Float64 = 0   # 极耳带厚 [m]；0=未配置；tab 产热入口须提供正值（Li 2021 实测 165e-6）
     power_scale::Float64 = 0 # 点功率转二维载荷：L/H，物理功率还原为 P_ref*(H/L)*sum(F)
 end
 # param_dim.Tab.width = 0.75 * param_dim.Tab.length  

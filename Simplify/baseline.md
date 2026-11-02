@@ -2,7 +2,8 @@
 
 ## 当前基线
 
-- 当前60s文字门：[2026-10-25弧长修复候选基线](baseline/testexample_czm_arcfix_20261025/README.md)。源码为 `e204f97` 加已评审的弧长路径尺度及β=1本构恒等模式修复；复用已完成的实际运行，50份源码/依赖/入口与当前字节一致。
+- 2026-11-02 适用性补充：当前父提交 `64e882bc4097cfdb7910eef3c91b589baa936c7c` 已包含 `bfce2d9` 的统一力学边界和候选右端状态载荷，不能把 2026-10-25 冻结的边界/采样时层直接当成本批改动的同条件参照。本批候选及精确 `git show` 隔离父版各自对旧冻结均为 15/21，相同六项分离/应力指标不同；候选对父版为 21/21。旧冻结保留且未通过状态不改写，未重冻。命令、身份及限定结论见 [本次验证](../docs/validation/workspace_20261102.md)，原始比较为 `output/validate_workspace_20261102/{comparison_60s,head_vs_frozen,candidate_vs_head}.json`。这是本批同条件回归证据，不是完整物理验收。
+- 保留的60s文字冻结：[2026-10-25弧长修复候选基线](baseline/testexample_czm_arcfix_20261025/README.md)。源码为 `e204f97` 加已评审的弧长路径尺度及β=1本构恒等模式修复；冻结时复用已完成的实际运行，50份源码/依赖/入口与当时工作区字节一致；不是与当前 HEAD 字节一致的声明。
 - 保留的独立半循环门：[75 Case2放电–静置基线](baseline/czm_cycling_n20_halfcycle75/README.md)。原件及102份目录文件保持字节不变；本轮没有运行或重冻半循环，不把旧配置证据扩展为当前所有源码及完整循环验收。
 
 60s固定口径：Julia1.11.2，`-t1 --startup-file=no --project=.`，`OPENBLAS_NUM_THREADS=1`、`GKSwstype=100`；nθ20、60s、420热单元、441节点、20记录时刻；原mix/basic、geo/J2 ON、材料/容差/预算均沿保存入口。纯文字21字段精确比较，耗时不作指标；不生图、不运行couple_example。

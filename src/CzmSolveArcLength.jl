@@ -277,20 +277,20 @@ end
     end
 
     # The split path exists only on the component containing s=0, eta=0.
+    # Remove the current circle defect with the residual fraction:
+    # g(s)=(1-s)g(0), retaining the actual target radius and current state.
     function cylindrical_arc_split_path(p::Vector{Float64}, q_R::Vector{Float64},
             q_F::Vector{Float64}, radius_sq::Float64)
         a = dot(q_F, q_F)
         b0 = 2dot(p, q_F)
-        c0 = dot(p, p) - radius_sq
-        isfinite(a) && a > 0.0 && isfinite(b0) && isfinite(c0) || return nothing
-        abs(c0) <= 64eps(Float64) * radius_sq || return nothing
-        abs(b0) > 64eps(Float64) * sqrt(a * radius_sq) || return nothing
-        b0^2 - 4a*c0 >= 0.0 || return nothing
-        eta0 = -2c0 / (b0 + copysign(sqrt(b0^2 - 4a*c0), b0))
-        isfinite(eta0) && abs(eta0) * sqrt(a) <= 64eps(Float64) * sqrt(radius_sq) || return nothing
+        circle_defect = dot(p, p) - radius_sq
+        isfinite(a) && a > 0.0 && isfinite(b0) && isfinite(circle_defect) &&
+            isfinite(radius_sq) && radius_sq > 0.0 || return nothing
+        abs(b0) > 64eps(Float64) * norm(p) * sqrt(a) || return nothing
         b1 = 2dot(q_R, q_F)
-        c1, c2 = 2dot(p, q_R), dot(q_R, q_R)
-        d0, d1, d2 = b0^2 - 4a*c0, 2b0*b1 - 4a*c1, b1^2 - 4a*c2
+        c0 = 0.0 # The homotopy starts at eta=0; its real defect enters c1.
+        c1, c2 = circle_defect + 2dot(p, q_R), dot(q_R, q_R)
+        d0, d1, d2 = b0^2, 2b0*b1 - 4a*c1, b1^2 - 4a*c2
         roots = arc_real_roots(d2, d1, d0)
         roots === nothing && return nothing
         max_fraction = 1.0
@@ -492,6 +492,26 @@ end
             tractions=tractions, gp_separations=capture)
     end
 
+    # Resolve the remaining Newton opening correction on each material's
+    # damage-initiation scale; a small force residual alone does not bound it.
+    function arc_gp_correction_error(czm_mesh::CohesiveMesh,
+            delta_u::Vector{Float64}, param::Params; czm_workspace::CZMWorkspace)
+        gaps = cohesive_gp_separations(czm_mesh, delta_u, param;
+            czm_workspace=czm_workspace)
+        error = 0.0
+        for i in axes(gaps.separation_n,1)
+            ip = collector_params(param,czm_mesh.cohesive_elements[i].interface_type)
+            isfinite(ip.δ_0) && ip.δ_0 > 0.0 &&
+                isfinite(ip.δ_0_t) && ip.δ_0_t > 0.0 || throw(ArgumentError(
+                    "arc opening precision requires finite positive initiation gaps"))
+            for g in axes(gaps.separation_n,2)
+                error = max(error,abs(gaps.separation_n[i,g])/ip.δ_0,
+                    abs(gaps.separation_t[i,g])/ip.δ_0_t)
+            end
+        end
+        return error
+    end
+
     function prepare_czm_arc_target_variables(czm_mesh::CohesiveMesh, param::Params,
             ms::MechState, load::MechanicalLoad, options::CzmOptions;
             czm_workspace::CZMWorkspace, visc_beta, boundary, bc_dofs, bc_vals, initial_u=nothing,
@@ -541,7 +561,24 @@ end
             trial = arc_equilibrium_trial(czm_mesh, u, param; czm)
             costs[:assemblies] += 1
             last_residual = trial.residual_norm
-            if last_residual < tol
+            K_bc, R_bc = apply_bc_czm(trial.K_total, trial.R;
+                bc_dofs=bc_dofs, bc_vals=bc_vals)
+            Δu = if all(iszero,R_bc)
+                # The exact homogeneous Newton equation has the zero correction.
+                zeros(length(u))
+            else
+                try
+                    costs[:linear_solves] += 1
+                    czm_linear_solve(K_bc, R_bc, bc_dofs; czm_workspace=czm_workspace)
+                catch err
+                    err isa Union{SingularException,ZeroPivotException} || rethrow()
+                    break
+                end
+            end
+            all(isfinite, Δu) || break
+            opening_error = arc_gp_correction_error(czm_mesh,Δu,param;
+                czm_workspace=czm_workspace)
+            if last_residual < tol && opening_error < tol
                 czm.gp_damage_states = trial.gp_damage_states
                 czm.visc_beta = 0.0
                 committed = arc_equilibrium_trial(czm_mesh, u, param; czm)
@@ -558,16 +595,6 @@ end
             end
             iter == max_iter && break
 
-            K_bc, R_bc = apply_bc_czm(trial.K_total, trial.R;
-                bc_dofs=bc_dofs, bc_vals=bc_vals)
-            Δu = try
-                costs[:linear_solves] += 1
-                czm_linear_solve(K_bc, R_bc, bc_dofs; czm_workspace=czm_workspace)
-            catch err
-                err isa Union{SingularException,ZeroPivotException} || rethrow()
-                break
-            end
-            all(isfinite, Δu) || break
             corrections += 1
             costs[:corrections] += 1
 
@@ -959,6 +986,32 @@ end
                 direction_u = delta_u_pred
                 direction_ok = cylindrical_arc_forward(delta_u, direction_u)
                 direction_ok || (endpoint_action = :continue)
+                K_bc, R_bc = apply_bc_czm(K_total, R; bc_dofs=bc_dofs, bc_vals=bc_vals)
+                precision_correction = nothing
+                # Overshoot supplies only a displacement guess; the fixed-load
+                # target solver checks its precision before any state publication.
+                if endpoint_action == :accept
+                    # The augmented correction remains meaningful at a fold,
+                    # where a separate K\R precision solve need not exist.
+                    if all(iszero,R_bc) && iszero(arc_constraint)
+                        precision_correction = (delta_u=zeros(ndof),delta_lambda=0.0)
+                    else
+                        costs[:linear_solves] += 1
+                        precision_correction = cylindrical_arc_bordered_correction(K_bc,R_bc,
+                            F_load_bc,delta_u,arc_target_sq;bc_dofs=bc_dofs)
+                    end
+                    if precision_correction === nothing
+                        stop_reason = :invalid_arc_precision_correction
+                        break
+                    end
+                    opening_error = arc_gp_correction_error(czm_mesh,precision_correction.delta_u,param;
+                        czm_workspace=czm_workspace)
+                    if !(opening_error < tol && abs(precision_correction.delta_lambda) < tol)
+                        endpoint_action = :continue
+                        # Reject history advancement without changing the current
+                        # corrector; split keeps its circle-preserving path.
+                    end
+                end
                 if endpoint_action != :continue
                     last_residual = trial.residual_norm
                     if endpoint_action == :accept
@@ -981,8 +1034,6 @@ end
                         break
                     end
                 end
-
-                K_bc, R_bc = apply_bc_czm(K_total, R; bc_dofs=bc_dofs, bc_vals=bc_vals)
 
                 # A bordered correction may leave the circle. This attempt
                 # therefore never returns to split after entering that mode.
@@ -1023,9 +1074,14 @@ end
                             (u=candidate, lambda=load_progress+corr.delta_lambda)
                         end
                     else
-                        costs[:linear_solves] += 1
-                        correction = cylindrical_arc_bordered_correction(K_bc, R_bc,
-                            F_load_bc, delta_u, arc_target_sq; bc_dofs=bc_dofs)
+                        if precision_correction === nothing
+                            costs[:linear_solves] += 1
+                            correction = cylindrical_arc_bordered_correction(K_bc, R_bc,
+                                F_load_bc, delta_u, arc_target_sq; bc_dofs=bc_dofs)
+                        else
+                            correction = precision_correction
+                            precision_correction = nothing
+                        end
                         correction === nothing && break
                         max_fraction = 1.0
                         path = fraction -> begin
