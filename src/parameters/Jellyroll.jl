@@ -35,7 +35,16 @@ PE.Eac_D = 0
 PE.Eac_k = 17800
 PE.alpha = 0.5
 PE.U = x-> -0.8090*x .+ 4.4875 - 0.0428*tanh.(18.5138*(x .- 0.5542)) - 17.7326*tanh.(15.7890*(x .- 0.3117)) + 17.5842*tanh.(15.9308*(x .- 0.3120))
-PE.dUdT = x-> 0 * x
+# O'Regan2022 LG M50 fit, DOI 10.1016/j.electacta.2022.140700; reference 298.15 K.
+# x = cs/cs_max; dUdT and its stoichiometric derivative d2UdxdT are in V/K before normalisation.
+PE.dUdT = x-> 1e-3 .* (0.04006 .* exp.(-((x .- 0.2828).^2) ./ 0.0009855) .-
+    0.06656 .* exp.(-((x .- 0.8032).^2) ./ 0.02179))
+PE.dUdx = x-> -0.8090 - 0.0428 * 18.5138 / cosh(18.5138 * (x - 0.5542))^2 -
+    17.7326 * 15.7890 / cosh(15.7890 * (x - 0.3117))^2 +
+    17.5842 * 15.9308 / cosh(15.9308 * (x - 0.3120))^2
+PE.d2UdxdT = x-> 1e-3 .* ((-2 * 0.04006 / 0.0009855) .* (x .- 0.2828) .*
+    exp.(-((x .- 0.2828).^2) ./ 0.0009855) .+
+    (2 * 0.06656 / 0.02179) .* (x .- 0.8032) .* exp.(-((x .- 0.8032).^2) ./ 0.02179))
 
 # Negative Electrode
 NE = Electrode()
@@ -65,7 +74,15 @@ NE.Eac_D = 0.
 NE.Eac_k = 35000.
 NE.alpha = 0.5
 NE.U = x-> 1.97938*exp.(-39.3631*x) .+ 0.2482 - 0.0909*tanh.(29.8538*(x .- 0.1234)) - 0.04478*tanh.(14.9159*(x .- 0.2769)) - 0.0205*tanh.(30.4444*(x .- 0.6103))
-NE.dUdT = x-> 0 * x
+# Same O'Regan2022 reference/units; retain the corrected graphite fit a1=0 (no tanh term).
+NE.dUdT = x-> 1e-3 .* (-0.1112 .* x .+ 0.02914 .+
+    0.3561 .* exp.(-((x .- 0.08309).^2) ./ 0.004616))
+NE.dUdx = x-> -1.97938 * 39.3631 * exp(-39.3631 * x) -
+    0.0909 * 29.8538 / cosh(29.8538 * (x - 0.1234))^2 -
+    0.04478 * 14.9159 / cosh(14.9159 * (x - 0.2769))^2 -
+    0.0205 * 30.4444 / cosh(30.4444 * (x - 0.6103))^2
+NE.d2UdxdT = x-> 1e-3 .* (-0.1112 .- (2 * 0.3561 / 0.004616) .* (x .- 0.08309) .*
+    exp.(-((x .- 0.08309).^2) ./ 0.004616))
 
 # Electrolyte
 EL = Electrolyte()
@@ -169,8 +186,11 @@ cell.T_amb = cell.T0
 binder = Binder()
 # binder.rho = 
 
-# === CZM interface parameters on current collectors ===
+# === Interface parameters on current collectors ===
+# 电子接触参数借用 Vogel2022，DOI 10.1149/1945-7111/ac8504，Table 2；干态压延样品，非本型号标定。
+# 以下原值的 ± 为 95% 置信区间；这里只取均值，不据此定义四面组合或粗化 R_ref。
 # --- PCC：PE-PCC 界面参数（Mode I + Mode II）---
+PCC.rho_contact = 4.8e-5 # [Ω·m²] C 90% NMC532，原值 0.48 ± 0.03 Ω·cm²
 # TODO 用户提供实测值（以下为占位，参考旧单一值 σ_max=82e6, G_c=25.3, K=2.4e17）
 PCC.σ_max = 82e6       # [Pa] TODO 用户提供实测值
 PCC.K_n   = 2.4e17     # [Pa/m] TODO 用户提供实测值
@@ -191,6 +211,7 @@ PCC.beta = 1.0
 PCC.threshold = 70e-9
 
 # --- NCC：NE-NCC 界面参数（Mode I + Mode II）---
+NCC.rho_contact = 3.1e-5 # [Ω·m²] C Graphite，原值 0.31 ± 0.01 Ω·cm²
 NCC.σ_max = 92e6       # [Pa] TODO 用户提供实测值
 NCC.K_n   = 1.2e17     # [Pa/m] TODO 用户提供实测值
 NCC.δ_0   = NCC.σ_max / NCC.K_n

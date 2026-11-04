@@ -23,6 +23,7 @@ end
 end
 @with_kw mutable struct CzmOptions
     enabled::Bool = false                # 是否启用CZM损伤模型
+    contact_resistance_enabled::Bool = false # 不可逆损伤控制的电子接触电阻反馈
     model::String = "model1"             # "model1" or "mix"
     update_interval::Int64 = 1           # CZM损伤更新间隔（时间步数），1=每步更新
     soh_threshold::Float64 = 0.8         # SOH终止阈值，SOH≤此值时终止循环
@@ -39,7 +40,6 @@ end
     snapshot_path::String = ""            # 求解失败时保存机械步输入；空字符串=关闭
     viscous_enabled::Bool = false        # 粘性正则化开关
     viscous_tau::Float64 = 0.0           # 物理松弛时间 [s]，推荐 10~100 s
-    area_loss_enabled::Bool = false      # 启用渐进式有效面积损失（无阈值 factor=1−D；D=1 支路面积失活，任务59 P1）
     geo_nonlinear::Bool = false          # 完全 Green-Lagrange TL 残差 + 标准初应力 K_G（Batch 2）
     winding_prestress::Bool = false      # 卷绕预应力初始应力场 σ₀(r)，缺参即 error（Batch 2'）
     j2_plasticity::Bool = false          # PCC/NCC 平面应力一致 J2 返回映射，缺 sigma_y 即 error（Batch 3）
@@ -75,6 +75,7 @@ end
     cite::Vector{String} = String[]
     # Thermal module
     thermal_enabled::Bool = false      # whether thermal module is active
+    mix::Bool = false                  # particle mixing heat (Gibbs form); distinct from czm.model
     thermal_dim::String = "1D"        # "1D" or "2D" for distributed models
     thermalmeshType::String = "L2"    # 1D: L2/L3; 2D: Q4 (default)
     cool_method::String = "tab"      # "none", "tab" or "surface"

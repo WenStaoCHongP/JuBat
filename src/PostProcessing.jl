@@ -1,8 +1,13 @@
 function PostProcessing(case::Case, variables::Dict{String, Union{Array{Float64},Float64}}, v::Int64)
     result = Dict()
-    multi_spme = case.opt.model == "SPMe" && case.opt.thermalmodel == "distributed2D"
+    multi_spme = case.opt.model == "SPMe" && case.opt.per_element_spme && case.opt.thermalmodel == "distributed2D"
     result["time [s]"]= variables["time"][1:v] * case.param.scale.t0
     result["cell voltage [V]"]= variables["cell voltage"][1:v] * case.param.scale.phi
+    result["cell voltage valid"] = if multi_spme
+        vec(variables["thermal2D terminal voltage valid"][1, 1:v]) .== 1.0
+    else
+        trues(v)
+    end
     result["cell current [A]"]= variables["cell current"][1:v] * case.param_dim.cell.I1C
     result["temperature [K]"] = variables["temperature"][1:v] * case.param_dim.scale.T_ref
     if !multi_spme || case.opt.mechanicalmodel == "full"
@@ -88,7 +93,11 @@ function PostProcessing(case::Case, variables::Dict{String, Union{Array{Float64}
         result["thermal2D Q_ohm_e_PE [W/m3]"] = variables["thermal2D q_ohm_e_pe"][:, 1:v] * case.param.scale.q
         result["thermal2D Q_PCC [W/m3]"] = variables["thermal2D q_pcc"][:, 1:v] * case.param.scale.q
         result["thermal2D Q_NCC [W/m3]"] = variables["thermal2D q_ncc"][:, 1:v] * case.param.scale.q
+        result["thermal2D Q_collector [W/m3]"] = variables["thermal2D q_collector"][:, 1:v] * case.param.scale.q
+        result["thermal2D Q_contact [W/m3]"] = variables["thermal2D q_contact"][:, 1:v] * case.param.scale.q
         result["thermal2D Q_EL [W/m3]"] = variables["thermal2D q_el"][:, 1:v] * case.param.scale.q
+        result["thermal2D Q_mix_NE [W/m3]"] = variables["thermal2D q_mix_ne"][:, 1:v] * case.param.scale.q
+        result["thermal2D Q_mix_PE [W/m3]"] = variables["thermal2D q_mix_pe"][:, 1:v] * case.param.scale.q
 
         # ── 温度还原 ──
         result["thermal2D temperature at nodes [K]"] = variables["thermal2D temperature at nodes"][:, 1:v] * case.param_dim.scale.T_ref
@@ -110,34 +119,54 @@ function PostProcessing(case::Case, variables::Dict{String, Union{Array{Float64}
         result["total heat source [W]"] = vec(variables["total heat source"][1, 1:v]) * (case.param.scale.P_ref*case.param_dim.cell.width/case.param.scale.L)
 
         # ── 单元级变量（无量纲直传）──
-        for key in ["thermal2D element current", "thermal2D eta_n_e", "thermal2D eta_p_e",
+        for key in ["thermal2D branch current ratio", "thermal2D eta_n_e", "thermal2D eta_p_e",
                     "thermal2D element soc_n", "thermal2D element soc_p",
                     "thermal2D element soc_n_vol", "thermal2D element soc_p_vol",
                     "thermal2D element soc_n_nodeavg", "thermal2D element soc_p_nodeavg",
-                    "thermal2D element voltages", "thermal2D element OCV",
                     "thermal2D dUdT_n_e", "thermal2D dUdT_p_e"]
             result[key] = variables[key][:, 1:v]
         end
+        result["thermal2D element OCV"] = variables["thermal2D element OCV"][:, 1:v] * case.param.scale.phi
 
         if case.opt.per_element_spme
-            result["thermal2D branch area factor"] = variables["thermal2D branch area factor"][:, 1:v]
-            result["thermal2D total effective area factor"] = vec(variables["thermal2D total effective area factor"][1, 1:v])
-            result["thermal2D element branch current [A]"] = variables["thermal2D element branch current [A]"][:, 1:v]
+            result["thermal2D branch material fraction"] = variables["thermal2D branch material fraction"][:, 1:v]
+            for (key, unit, scale) in (
+                    ("element branch current", "A", case.param.scale.I_typ),
+                    ("electrochemical voltage", "V", case.param.scale.phi),
+                    ("collector voltage drop", "V", case.param.scale.phi),
+                    ("positive collector power", "W", case.param.scale.P_ref),
+                    ("negative collector power", "W", case.param.scale.P_ref),
+                    ("collector power", "W", case.param.scale.P_ref),
+                    ("contact voltage drop", "V", case.param.scale.phi),
+                    ("contact power", "W", case.param.scale.P_ref),
+                    ("transferred charge", "C", case.param.scale.I_typ * case.param.scale.t0),
+                    ("collector dissipated energy", "J", case.param.scale.P_ref * case.param.scale.t0),
+                    ("contact dissipated energy", "J", case.param.scale.P_ref * case.param.scale.t0),
+                    ("branch terminal voltage", "V", case.param.scale.phi))
+                result["thermal2D " * key * " [" * unit * "]"] = variables["thermal2D " * key][:, 1:v] * scale
+            end
+            for key in ("contact voltage drop valid", "branch terminal voltage valid", "electronic connected mask")
+                result["thermal2D " * key] = variables["thermal2D " * key][:, 1:v]
+            end
+            for key in ("electrical contact enabled", "terminal voltage valid")
+                result["thermal2D " * key] = vec(variables["thermal2D " * key][1, 1:v])
+            end
+            result["thermal2D diagnostic zero-current voltage [V]"] =
+                vec(variables["thermal2D diagnostic zero-current voltage"][1, 1:v]) * case.param.scale.phi
+            if case.opt.czm.contact_resistance_enabled
+                for key in ("positive contact damage used", "negative contact damage used")
+                    result["thermal2D " * key] = variables["thermal2D " * key][:, 1:v]
+                end
+                result["thermal2D contact conductance [S]"] = variables["thermal2D contact conductance"][:, 1:v] / case.param.scale.R_cell
+            end
         end
 
-        # ── 截止与激活信息（含任务59 Q4 面积失活状态接线）──
+        # ── 电子连接活动集与分流求解信息 ──
         result["thermal2D active_mask"] = variables["thermal2D active_mask"][:, 1:v]
-        result["thermal2D deactivated_mask"] = variables["thermal2D deactivated_mask"][:, 1:v]
-        result["thermal2D inactive_reason"] = variables["thermal2D inactive_reason"][:, 1:v]
         result["thermal2D n_active_elements"] = vec(variables["thermal2D n_active_elements"][1, 1:v])
-        result["thermal2D n_deactivated_elements"] = vec(variables["thermal2D n_deactivated_elements"][1, 1:v])
         result["thermal2D Vsolve status"] = vec(variables["thermal2D Vsolve status"][1, 1:v])
         result["thermal2D Vsolve iters"] = vec(variables["thermal2D Vsolve iters"][1, 1:v])
         result["thermal2D Vsolve converged"] = vec(variables["thermal2D Vsolve converged"][1, 1:v])
-        result["thermal2D n_cutoff_elements"] = variables["thermal2D n_cutoff_elements"][1, 1:v]
-        result["thermal2D nearest_cutoff_element"] = variables["thermal2D nearest_cutoff_element"][1, 1:v]
-        result["thermal2D nearest_cutoff_ocv"] = variables["thermal2D nearest_cutoff_ocv"][1, 1:v]
-        result["thermal2D margin_to_cutoff"] = variables["thermal2D margin_to_cutoff"][1, 1:v]
     end
     if case.opt.czm.enabled == true
         result["collapse_approx"] = "phi_perfect_bond"

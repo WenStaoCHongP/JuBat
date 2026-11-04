@@ -1,30 +1,59 @@
 """
-	map_czm_damage_to_thermal(czm_mesh::CohesiveMesh, damage_states, ne_thermal::Int) -> Vector{Float64}
+    map_czm_damage_to_thermal(czm_mesh, damage_states, ne_thermal, param)
 
-按 spec v2 §5.2 把 cohesive 单元损伤 max 归约到粗热单元粒度。
-对每个粗热单元 e_thermal，扫描所有 cohesive_to_thermal[e_coh] == e_thermal 的 cohesive 单元，
-取 damage_states[e_coh].D 的最大值；无 cohesive 覆盖则取 0。
-（2026-08-30 重构：damage_states 来自 MechState，显式传入。）
-（任务59 R1 返工：源 D 须为 [0,1] 内有限值、映射索引须在界内、长度须匹配——
-非法输入显式失败，不得吞并为无损或静默跳过。）
+沿 host_outer_elem → thermal_elem_map 一次归约两极无量纲无损接触电阻和损伤。
+每极基准取两面电阻算术平均；每面D沿用既有GP加权平均，再取同极两面最大。
 """
-function map_czm_damage_to_thermal(czm_mesh::CohesiveMesh, damage_states::AbstractVector{DamageState}, ne_thermal::Int)
-	czm_mesh.czm_submesh !== nothing || error(
-		"map_czm_damage_to_thermal: cohesive_to_thermal 映射缺失（结构非法，不得静默回退）")
-	n_coh = length(czm_mesh.cohesive_elements)
-	length(damage_states) == n_coh || error(
-		"map_czm_damage_to_thermal: damage_states 长度 $(length(damage_states)) != n_cohesive $n_coh")
-	D_per_thermal = zeros(ne_thermal)
-	for e_coh in 1:n_coh
-		e_thermal = czm_mesh.czm_submesh.thermal_elem_map[czm_mesh.cohesive_elements[e_coh].host_outer_elem]
-		D = damage_states[e_coh].D
-		(isfinite(D) && 0.0 <= D <= 1.0) || error(
-			"map_czm_damage_to_thermal: cohesive $e_coh 损伤非法 D=$D（须为 [0,1] 内有限值），拒绝吞并为无损")
-		if D > D_per_thermal[e_thermal]
-			D_per_thermal[e_thermal] = D
-		end
-	end
-	return D_per_thermal
+function map_czm_damage_to_thermal(czm_mesh::CohesiveMesh, damage_states::AbstractVector{DamageState},
+        ne_thermal::Int, param::Params)
+    czm_mesh.czm_submesh !== nothing || error("map_czm_damage_to_thermal: czm_submesh mapping is missing")
+    n_coh = length(czm_mesh.cohesive_elements)
+    length(damage_states) == n_coh || error(
+        "map_czm_damage_to_thermal: damage count $(length(damage_states)) != cohesive count $n_coh")
+    ρp = param.PCC.rho_contact::Float64
+    ρn = param.NCC.rho_contact::Float64
+    # L²/A_cell：界面面积与 rho_contact 共用 A_cell 归一化。
+    area_ratio = param.scale.L * param.scale.sig * param.scale.R_cell
+    Rp0, Rn0 = zeros(ne_thermal), zeros(ne_thermal)
+    # 归约哨兵只用于识别缺覆盖，不作为损伤状态返回。
+    Dp, Dn = fill(-Inf, ne_thermal), fill(-Inf, ne_thermal)
+    for i in 1:n_coh
+        elem = czm_mesh.cohesive_elements[i]
+        e = czm_mesh.czm_submesh.thermal_elem_map[elem.host_outer_elem]
+        D = damage_states[i].D
+        isfinite(D) && 0.0 <= D <= 1.0 || error(
+            "map_czm_damage_to_thermal: cohesive $i has invalid irreversible damage $D")
+        area = elem.length * param.cell.width * area_ratio
+        isfinite(area) && area > 0 || error("invalid computed cohesive interface area at cohesive $i")
+        if elem.interface_type == :PE_PCC
+            Rp0[e] += 0.5 * ρp / area
+            Dp[e] = max(Dp[e], D)
+        elseif elem.interface_type == :NE_NCC
+            Rn0[e] += 0.5 * ρn / area
+            Dn[e] = max(Dn[e], D)
+        else
+            error("unsupported electrical interface type $(elem.interface_type)")
+        end
+    end
+    all(isfinite, Dp) && all(isfinite, Dn) || error(
+        "map_czm_damage_to_thermal: thermal element lacks positive or negative cohesive coverage")
+    return (; Rp0, Rn0, Dp, Dn)
+end
+
+"""Actual fixed metal paths and optional accepted contact state, with resistances scaled by R_cell."""
+function electrical_resistance_data(case::Case, mech::Union{Nothing,MechState})
+    inverse_area = case.mesh["thermal2D collector inverse area"]
+    p, n = case.param.PCC, case.param.NCC
+    Rcc_p = (p.thickness / p.sig) .* inverse_area.PCC
+    Rcc_n = (n.thickness / n.sig) .* inverse_area.NCC
+    contact = if case.opt.czm.contact_resistance_enabled
+        mech !== nothing || error("electrical contact requires accepted mechanical state")
+        map_czm_damage_to_thermal(case.mesh["czm"], mech.damage_states,
+            size(case.mesh["thermal2D"].element, 1), case.param)
+    else
+        nothing
+    end
+    return (; Rcc_p, Rcc_n, contact)
 end
 
 # 任务63 R0-c/M0：球体积平均（FE/高斯口径，与 ElectrodeDiffusion 的 r² 质量装配同一
@@ -80,36 +109,13 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     variables["thermal2D temperature at nodes"] = T_nodes
     variables["thermal2D element area"] = areas
 
-    # 渐进式面积损失的 D 映射（唯一损伤消费入口；fractured 不再生成独立停流列表，任务59 P1）
-    # R1 返工：反馈源已存在（挂了 czm_mesh）时结构必须完整合法——缺 mech/缺映射均显式失败，
-    # 不再按 czm.enabled 分叉；完全没有反馈源（未挂 czm_mesh 且 CZM 关）才是合法几何权重路径。
-    D_elem_area_loss = nothing
-    if case.opt.czm.area_loss_enabled
-        if haskey(case.mesh, "czm")
-            mech !== nothing || error(
-                "CallModel_MultiSPMe: area_loss_enabled 且存在 czm_mesh（反馈源），但 mech 缺失（非法状态）")
-            D_elem_area_loss = map_czm_damage_to_thermal(case.mesh["czm"], mech.damage_states, ne)
-        elseif case.opt.czm.enabled
-            error("CallModel_MultiSPMe: area_loss_enabled 且 CZM 启用，但缺少 czm_mesh（非法状态，不得静默回退几何权重）")
-        end
-        # 其余：无反馈源（未挂 czm_mesh、CZM 关）→ 合法普通路径，按几何权重
-    end
-
     t_branch_ns = time_ns()
-    variables, I_e, Vc = solve_branch_currents(case, variables, t, I_total, areas, Te_prev, nothing; D_elem=D_elem_area_loss, yt_chem=yt_chem)
+    electrical = electrical_resistance_data(case, mech)
+    variables, I_e, Vc = solve_branch_currents(case, variables, t, I_total, areas, Te_prev, nothing;
+        yt_chem=yt_chem, electrical=electrical)
     t_branch_s = (time_ns() - t_branch_ns) * 1e-9
 
-    # Voltage-exhausted positive area cannot carry the requested current.
-    # Keep status4's legitimate zero-current diffusion/thermal mode intact.
-    if variables["thermal2D Vsolve status"] == 5.0
-        n_active = variables["thermal2D n_active_elements"]
-        error("MultiSPMe voltage cutoff exhausted the active set: status=5, " *
-            "n_active=$n_active, " *
-            "I_total=$I_total (normalized), t=$t (normalized), " *
-            "time_s=$(t * case.param.scale.t0); refusing SPMe/thermal assembly")
-    end
-
-    # active_elements：实际分流活动支路索引（面积活跃 ∩ 电压截止；任务59 Q6 裁决）
+    # active_elements：电子连接且实际参与分流的支路索引。
     variables["active_elements"] = Float64.(findall(==(1.0), variables["thermal2D active_mask"]))
     
     # 4) 并行求解每个单元的SPMe（使用线程本地精简工作区）
@@ -145,7 +151,7 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     t_czm_model_s = 0.0
     if case.opt.czm.enabled == true && haskey(case.mesh, "czm")
         t_czm_ns = time_ns()
-        variables = compute_heat_sources(case, variables, variables_elems, I_e, Te_prev, areas)
+        variables = compute_heat_sources(case, variables, variables_elems, I_e, Te_prev, areas; electrical=electrical)
         t_czm_model_s = (time_ns() - t_czm_ns) * 1e-9
         # 记录 CZM 摘要统计
         length(mech.damage_states)==length(case.mesh["czm"].cohesive_elements) || throw(DimensionMismatch("CZM summary damage count"))
@@ -163,7 +169,7 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
         variables["czm δ_mean_n"] = [mean(δ_max_n_vals)]
         variables["czm n_fractured"] = [Float64(stats.n_fractured)]
     else
-        variables = compute_heat_sources(case, variables, variables_elems, I_e, Te_prev, areas)
+        variables = compute_heat_sources(case, variables, variables_elems, I_e, Te_prev, areas; electrical=electrical)
     end
 
     # 保存辅助变量（用于调试）；M0：体积平均改用 NE/PE 对应 particle 径向网格
@@ -201,7 +207,7 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
         variables["thermal2D element soc_n_nodeavg"][e] = mean(vec(csn_data))
         variables["thermal2D element soc_p_nodeavg"][e] = mean(vec(csp_data))
     end
-    variables["thermal2D element current"] = I_e
+    variables["thermal2D branch current ratio"] = I_e
     
     # 7) 装配热学矩阵
     MT, KT, FT = ThermalDistributed2D(case, variables)
@@ -221,13 +227,21 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     variables["temperature"] = thermal2D_volume_average_temperature(case.mesh["thermal2D"], T_nodes)  # 体积平均温度
     variables["thermal2D temperature at nodes"] = T_nodes
 
-    # 可选：添加单元电压分布（用于诊断）
-    variables["thermal2D element voltages"] = [variables_elems[e]["cell voltage"] for e in 1:ne]
+    # 基础SPMe电压保留BV/体内项；独立金属与接触压降只在端口扣除。
+    V0 = [variables_elems[e]["cell voltage"] for e in 1:ne]
+    all(isfinite, V0) || error("non-finite local electrochemical voltage")
+    variables["thermal2D electrochemical voltage"] = V0
+    Vterminal = fill(NaN, ne)
     active_idx = findall(==(1.0), variables["thermal2D active_mask"])
     if !isempty(active_idx)
-        residual = maximum(abs(variables["thermal2D element voltages"][e] - Vc) for e in active_idx)
+        for e in active_idx
+            Vterminal[e] = V0[e] - variables["thermal2D collector voltage drop"][e] -
+                variables["thermal2D contact voltage drop"][e]
+        end
+        residual = maximum(abs(Vterminal[e] - Vc) for e in active_idx)
         residual <= 1e-8 || error("MultiSPMe local voltage mismatch: residual=$residual")
     end
+    variables["thermal2D branch terminal voltage"] = Vterminal
     variables["timing branch solver [s]"] = t_branch_s
     variables["timing spme solve [s]"] = t_spme_s
     variables["timing thermal distributed [s]"] = t_thermal_s

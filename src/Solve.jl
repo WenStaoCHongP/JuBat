@@ -76,8 +76,8 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             result = (time = times, T_nodes = T_nodes, T_hist = T_hist)
             return result
         end
-    # Every phase reads the same physical-voltage window; never overwrite param.
-    v_l, v_h = case.param.cell.v_l, case.param.cell.v_h
+    # Normalize the physical input window once; never overwrite param.
+    v_l, v_h = case.param.cell.v_l / case.param.scale.phi, case.param.cell.v_h / case.param.scale.phi
     isfinite(v_l) && isfinite(v_h) && v_l < v_h ||
         throw(ArgumentError("invalid param.cell.v_l/v_h voltage window"))
         # Electrochemical time still scaled by t0
@@ -171,11 +171,36 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     end
 
     M_old, K_old, F_old, step_variables, y_phi= CallModel(case, y0, t; jacobi="update",mech=a.mech)
+    left_contact_damage = if case.opt.czm.contact_resistance_enabled
+        (Dp=copy(step_variables["thermal2D positive contact damage used"]),
+            Dn=copy(step_variables["thermal2D negative contact damage used"]))
+    else
+        nothing
+    end
+    left_sources = if multi_spme_enabled
+        (current=copy(step_variables["thermal2D element branch current"]),
+            collector=copy(step_variables["thermal2D collector power"]),
+            contact=copy(step_variables["thermal2D contact power"]))
+    else
+        nothing
+    end
+    # 相位起点的装配诊断积分；不继承或重建物理checkpoint历史。
+    phase_budget = if multi_spme_enabled
+        ne = length(left_sources.current)
+        (charge=zeros(ne), collector=zeros(ne), contact=zeros(ne))
+    else
+        nothing
+    end
     timing_call_count += 1
     accumulate_callmodel_timing!(timing_totals, step_variables)
     # 打印初始信息
-    V_init = step_variables["cell voltage"] * case.param.scale.phi
-    println("\n[Solve] 初始化完成: V=$V_init V, t_end=$(t_end * case.param.scale.t0)")
+    V_init = step_variables["cell voltage"]
+    voltage_valid = require_terminal_voltage(case, step_variables)
+    if voltage_valid
+        println("\n[Solve] 初始化完成: V*=$V_init, t_end=$(t_end * case.param.scale.t0)")
+    else
+        println("\n[Solve] 初始化完成: 端电压未定义（全电子断路、零总流）, t_end=$(t_end * case.param.scale.t0)")
+    end
     # 持久化热场（跨 CallModel 迭代携带）
     T_nodes_carry = if multi_spme_enabled
         T_nodes_initial = step_variables["thermal2D temperature at nodes"]
@@ -199,7 +224,6 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     end
 
     vc = 1:size(M_old,1)
-    isfinite(step_variables["cell voltage"]*case.param.scale.phi) || error("non-finite initial terminal voltage")
     # The BE startup changes physical chemistry/temperature, so it is a real
     # first interval. Keep the original state/history at the actual start.
     dt_init = min(1e-8,RunTime[vt]-t0,t_end-t0)
@@ -225,12 +249,6 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
 
     print( "start to solve the problem \n")
 
-    # 单元截止追踪变量
-    first_cutoff_detected = false
-    first_cutoff_time = 0.0
-    first_cutoff_element = 0
-    first_cutoff_ocv = 0.0
-    total_cutoff_count = 0
     termination_reason = "time_limit"  # 默认终止原因
 
     # run the model
@@ -242,6 +260,27 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
         h_used=t_candidate-t_start
         t_eval=first_step ? t_start : t_candidate
         theta_used=first_step ? 1.0 : theta
+        if case.opt.czm.contact_resistance_enabled && theta_used != 1.0
+            accepted = variables["accepted"]
+            contact_now = map_czm_damage_to_thermal(case.mesh["czm"], accepted.mech.damage_states,
+                size(case.mesh["thermal2D"].element, 1), case.param)
+            if contact_now.Dp != left_contact_damage.Dp || contact_now.Dn != left_contact_damage.Dn
+                # 只刷新派生左装配，不发布为新的历史列，也不改旧接受物理状态。
+                _, K_left, F_left, vars_left, _ = CallModel(case, accepted.y, t_start;
+                    jacobi="update", mech=accepted.mech)
+                require_terminal_voltage(case, vars_left)
+                refreshed_damage = (Dp=copy(vars_left["thermal2D positive contact damage used"]),
+                    Dn=copy(vars_left["thermal2D negative contact damage used"]))
+                refreshed_sources = (current=copy(vars_left["thermal2D element branch current"]),
+                    collector=copy(vars_left["thermal2D collector power"]),
+                    contact=copy(vars_left["thermal2D contact power"]))
+                K_old, F_old = K_left, F_left
+                left_contact_damage = refreshed_damage
+                left_sources = refreshed_sources
+                timing_call_count += 1
+                accumulate_callmodel_timing!(timing_totals, vars_left)
+            end
+        end
         if first_step
             M_new,K_new,F_new=M_old,K_old,F_old
         else
@@ -255,7 +294,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
         y_c = first_step ? initial_trial[vc] : convert(SparseMatrixCSC{Float64,Int}, Mt) \ (Kt * y_old[vc] + Ft)
         y_new = first_step ? initial_trial : vcat(y_c, y_phi)
         all(isfinite,y_new) || error("non-finite numerical state")
-        isfinite(step_variables["cell voltage"]*case.param.scale.phi) || error("non-finite terminal voltage")
+        voltage_valid = require_terminal_voltage(case, step_variables)
 
         # multi-SPMe：求解后提取温度自由度，用于记录/后处理
         if multi_spme_enabled
@@ -270,30 +309,9 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             # Cutoff decisions belong to accepted candidates. Determine the
             # terminal interval before mechanics so its pending time is part
             # of this same candidate transaction.
-            V_cell=step_variables["cell voltage"]*case.param.scale.phi
-            area_diag=multi_spme_enabled && step_variables["thermal2D Vsolve status"]==4.0
+            V_cell=step_variables["cell voltage"]
             candidate_reason="time_limit"
-            if multi_spme_enabled && !area_diag
-                n_cutoff=Int(step_variables["thermal2D n_cutoff_elements"])
-                ne_total=size(case.mesh["thermal2D"].element,1)
-                if n_cutoff>0 && !first_cutoff_detected
-                    first_cutoff_detected=true
-                    first_cutoff_time=t_candidate*case.param.scale.t0
-                    first_cutoff_element=Int(step_variables["thermal2D cutoff_elements"][1])
-                    first_cutoff_ocv=step_variables["thermal2D cutoff_ocv"][1]
-                end
-                total_cutoff_count=n_cutoff
-                if ne_total>0 && n_cutoff>=ne_total
-                    candidate_reason="all_elements_cutoff"
-                elseif ne_total>0 && 0<n_cutoff<ne_total &&
-                       Int(step_variables["thermal2D n_active_elements"])==0
-                    I_now=step_variables["cell current"]
-                    if I_now!=0.0
-                        candidate_reason=I_now>0 ? "voltage_cutoff_low" : "voltage_cutoff_high"
-                    end
-                end
-            end
-            if candidate_reason=="time_limit" && !area_diag
+            if voltage_valid
                 if V_cell<v_l
                     candidate_reason="voltage_cutoff_low"
                 elseif V_cell>v_h
@@ -374,6 +392,32 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             # Publish only after chemistry, mechanics, stress, history and snapshot preparation succeed.
             candidate=(y=copy(y_new),mech=candidate_mech,t_global=phase_time_origin+(t_candidate-t0)*case.param.scale.t0)
             prepared_K_old=copy(K_new);prepared_F_old=copy(F_new)
+            prepared_contact_damage = if case.opt.czm.contact_resistance_enabled
+                # 右装配消费的旧接受损伤；不能替换成此后力学求得的candidate_mech损伤。
+                (Dp=copy(step_variables["thermal2D positive contact damage used"]),
+                    Dn=copy(step_variables["thermal2D negative contact damage used"]))
+            else
+                nothing
+            end
+            prepared_sources, prepared_budget = if multi_spme_enabled
+                right = (current=copy(step_variables["thermal2D element branch current"]),
+                    collector=copy(step_variables["thermal2D collector power"]),
+                    contact=copy(step_variables["thermal2D contact power"]))
+                budget = (charge=phase_budget.charge + h_used *
+                        ((1-theta_used) * left_sources.current + theta_used * right.current),
+                    collector=phase_budget.collector + h_used *
+                        ((1-theta_used) * left_sources.collector + theta_used * right.collector),
+                    contact=phase_budget.contact + h_used *
+                        ((1-theta_used) * left_sources.contact + theta_used * right.contact))
+                all(isfinite, budget.charge) && all(isfinite, budget.collector) && all(isfinite, budget.contact) ||
+                    error("non-finite accepted assembly charge or dissipated energy")
+                step_variables["thermal2D transferred charge"] = budget.charge
+                step_variables["thermal2D collector dissipated energy"] = budget.collector
+                step_variables["thermal2D contact dissipated energy"] = budget.contact
+                (right, budget)
+            else
+                (nothing, nothing)
+            end
             prepared_T_nodes = if multi_spme_enabled
                 get_thermal_dofs(candidate.y,case)
             else
@@ -391,6 +435,9 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             T_nodes_carry=prepared_T_nodes
             y_old=candidate.y
             K_old=prepared_K_old; F_old=prepared_F_old
+            left_contact_damage=prepared_contact_damage
+            left_sources=prepared_sources
+            phase_budget=prepared_budget
             t=t_candidate
             first_step=false
             termination_reason=candidate_reason
@@ -439,15 +486,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             timing_totals["czm"], result["timing CZM model ratio [%]"], result["timing CZM model avg [ms]"])
     end
 
-    # 添加截止信息到结果
     result["termination_reason"] = termination_reason
-    result["first_cutoff_detected"] = first_cutoff_detected
-    if first_cutoff_detected
-        result["first_cutoff_time [s]"] = first_cutoff_time
-        result["first_cutoff_element"] = first_cutoff_element
-        result["first_cutoff_ocv [V]"] = first_cutoff_ocv
-    end
-    result["total_cutoff_count"] = total_cutoff_count
 
     # 附加热相关历史数据
     if case.opt.per_element_spme && case.opt.thermalmodel == "distributed2D"
@@ -460,6 +499,18 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
         result["final_state"]=deepcopy(variables["accepted"])
     end
     return result
+end
+
+function require_terminal_voltage(case::Case, variables)
+    valid = !case.opt.per_element_spme || variables["thermal2D terminal voltage valid"] == 1.0
+    voltage = variables["cell voltage"]
+    if valid
+        isfinite(voltage) || error("non-finite defined terminal voltage")
+    else
+        variables["thermal2D Vsolve status"] == 4.0 && variables["cell current"] == 0.0 && isnan(voltage) ||
+            error("undefined terminal voltage requires all-disconnected zero-current mode")
+    end
+    return valid
 end
 
 function RecordMatrix!(case::Case, M::SparseArrays.SparseMatrixCSC{Float64, Int64}, K::SparseArrays.SparseMatrixCSC{Float64, Int64})

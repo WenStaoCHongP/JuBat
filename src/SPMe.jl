@@ -200,8 +200,5 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
     variables["time"] = t
     variables["temperature"] = T
     variables["cell current"] = case.opt.Current(t * case.param.scale.t0) / case.param_dim.cell.I1C
-    if !thermal_distributed
-        variables["thermal2D element current"] = I_app * (param.scale.I_typ / case.param_dim.cell.I1C)
-    end
     return variables
 end

@@ -155,12 +155,30 @@ function StandardVariables(case::Case, num::Int64)
         variables["thermal2D q_ohm_e_pe"] = zeros(Float64, ne, num)
         variables["thermal2D q_pcc"] = zeros(Float64, ne, num)
         variables["thermal2D q_ncc"] = zeros(Float64, ne, num)
+        variables["thermal2D q_collector"] = zeros(Float64, ne, num)
+        variables["thermal2D q_contact"] = zeros(Float64, ne, num)
         variables["thermal2D q_el"] = zeros(Float64, ne, num)
-        variables["thermal2D element current"] = zeros(Float64, ne, num)
+        variables["thermal2D q_mix_ne"] = zeros(Float64, ne, num)
+        variables["thermal2D q_mix_pe"] = zeros(Float64, ne, num)
+        variables["thermal2D branch current ratio"] = zeros(Float64, ne, num)
         if case.opt.per_element_spme
-            variables["thermal2D branch area factor"] = zeros(Float64, ne, num)
-            variables["thermal2D total effective area factor"] = zeros(Float64, 1, num)
-            variables["thermal2D element branch current [A]"] = zeros(Float64, ne, num)
+            variables["thermal2D branch material fraction"] = zeros(Float64, ne, num)
+            variables["thermal2D element branch current"] = zeros(Float64, ne, num)
+            for key in ("electrochemical voltage", "collector voltage drop",
+                    "positive collector power", "negative collector power", "collector power",
+                    "contact voltage drop", "contact voltage drop valid", "contact power",
+                    "transferred charge", "collector dissipated energy", "contact dissipated energy",
+                    "branch terminal voltage", "branch terminal voltage valid", "electronic connected mask")
+                variables["thermal2D " * key] = zeros(Float64, ne, num)
+            end
+            for key in ("electrical contact enabled", "terminal voltage valid", "diagnostic zero-current voltage")
+                variables["thermal2D " * key] = zeros(Float64, 1, num)
+            end
+            if case.opt.czm.contact_resistance_enabled
+                for key in ("positive contact damage used", "negative contact damage used", "contact conductance")
+                    variables["thermal2D " * key] = zeros(Float64, ne, num)
+                end
+            end
         end
         variables["thermal2D eta_n_e"] = zeros(Float64, ne, num)
         variables["thermal2D eta_p_e"] = zeros(Float64, ne, num)
@@ -172,20 +190,12 @@ function StandardVariables(case::Case, num::Int64)
         variables["thermal2D element soc_n_nodeavg"] = zeros(Float64, ne, num)
         variables["thermal2D element soc_p_nodeavg"] = zeros(Float64, ne, num)
         variables["thermal2D element soc_p"] = zeros(Float64, ne, num)
-        variables["thermal2D element voltages"] = zeros(Float64, ne, num)
         variables["thermal2D element OCV"] = zeros(Float64, ne, num)
         variables["thermal2D active_mask"] = zeros(Float64, ne, num)
-        variables["thermal2D deactivated_mask"] = zeros(Float64, ne, num)
-        variables["thermal2D inactive_reason"] = zeros(Float64, ne, num)
         variables["thermal2D n_active_elements"] = zeros(Float64, 1, num)
-        variables["thermal2D n_deactivated_elements"] = zeros(Float64, 1, num)
         variables["thermal2D Vsolve status"] = zeros(Float64, 1, num)
         variables["thermal2D Vsolve iters"] = zeros(Float64, 1, num)
         variables["thermal2D Vsolve converged"] = zeros(Float64, 1, num)
-        variables["thermal2D n_cutoff_elements"] = zeros(Float64, 1, num)
-        variables["thermal2D nearest_cutoff_element"] = zeros(Float64, 1, num)
-        variables["thermal2D nearest_cutoff_ocv"] = zeros(Float64, 1, num)
-        variables["thermal2D margin_to_cutoff"] = zeros(Float64, 1, num)
         variables["total heat source"] = zeros(Float64, 1, num)
     end
     if case.opt.czm.enabled == true

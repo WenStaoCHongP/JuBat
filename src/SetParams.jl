@@ -64,6 +64,8 @@
     alpha::Float64 = 0
     U::Function = x-> 0.0
     dUdT::Function = x-> 0.0
+    dUdx::Union{Nothing,Function} = nothing       # real sto -> dU_ref/dx [V]; required only with mix
+    d2UdxdT::Union{Nothing,Function} = nothing    # real sto -> d(dU/dT)/dx [V/K]; required only with mix
     M_d::SparseArrays.SparseMatrixCSC{Float64, Int64} = spzeros(0,0)
     K_d::SparseArrays.SparseMatrixCSC{Float64, Int64} = spzeros(0,0)
     M_p::SparseArrays.SparseMatrixCSC{Float64, Int64} = spzeros(0,0)
@@ -107,6 +109,7 @@ end
     G_c_t::Float64 = 0.0
     δ_c_t::Float64 = 0.0
     eta::Float64 = 1.0      # mix 方向开度阈值插值指数（非能量 BK）[-]
+    rho_contact::Union{Nothing,Float64} = nothing # 完好箔—涂层面积比接触电阻 [Ω·m²]；nothing 为未配置
     h_c0::Float64 = 1e7     # 界面热阻（md/07）
     k_air::Float64 = 0.026
     lambda_m::Float64 = 70e-9
@@ -246,11 +249,13 @@ function ChooseCell(CellType::String="LG M50")
         include(joinpath(params_dir, "Enertech.jl"))
     elseif CellType == "Jellyroll"
         include(joinpath(params_dir, "Jellyroll.jl"))
+    elseif CellType == "Jellyroll_pyecn"
+        include(joinpath(params_dir, "Jellyroll_pyecn.jl"))
     elseif CellType == "Ring"
         include(joinpath(params_dir, "Ring.jl"))
     else
         throw(ArgumentError(
-            "Unsupported cell type $(repr(CellType)); supported cell types are \"LG M50\", \"Northrop\", \"Enertech\", \"Jellyroll\", and \"Ring\""
+            "Unsupported cell type $(repr(CellType)); supported cell types are \"LG M50\", \"Northrop\", \"Enertech\", \"Jellyroll\", \"Jellyroll_pyecn\", and \"Ring\""
         ))
     end
     param_dim.PE.eps_s = 1 - param_dim.PE.eps - param_dim.PE.eps_fi
@@ -363,6 +368,12 @@ function NormaliseParam(param_dim::Params)
     param.PE.Omega = param_dim.PE.Omega * param_dim.PE.cs_max
     param.PE.U = x-> Base.invokelatest(param_dim.PE.U, x) / param.scale.phi
     param.PE.dUdT = x-> Base.invokelatest(param_dim.PE.dUdT, x) / param.scale.phi * param.scale.T_ref
+    if param_dim.PE.dUdx !== nothing
+        param.PE.dUdx = x-> Base.invokelatest(param_dim.PE.dUdx, x) / param.scale.phi
+    end
+    if param_dim.PE.d2UdxdT !== nothing
+        param.PE.d2UdxdT = x-> Base.invokelatest(param_dim.PE.d2UdxdT, x) * param.scale.T_ref / param.scale.phi
+    end
     param.PE.as = param_dim.PE.as / param.scale.a0
     param.PE.Eac_D = param_dim.PE.Eac_D / param.scale.R / param.scale.T_ref
     param.PE.Eac_k = param_dim.PE.Eac_k / param.scale.R / param.scale.T_ref
@@ -390,6 +401,12 @@ function NormaliseParam(param_dim::Params)
     param.NE.Omega = param_dim.NE.Omega * param_dim.NE.cs_max
     param.NE.U = x-> Base.invokelatest(param_dim.NE.U, x) / param.scale.phi
     param.NE.dUdT = x-> Base.invokelatest(param_dim.NE.dUdT, x) / param.scale.phi * param.scale.T_ref
+    if param_dim.NE.dUdx !== nothing
+        param.NE.dUdx = x-> Base.invokelatest(param_dim.NE.dUdx, x) / param.scale.phi
+    end
+    if param_dim.NE.d2UdxdT !== nothing
+        param.NE.d2UdxdT = x-> Base.invokelatest(param_dim.NE.d2UdxdT, x) * param.scale.T_ref / param.scale.phi
+    end
     param.NE.as = param_dim.NE.as / param.scale.a0
     param.NE.Eac_D = param_dim.NE.Eac_D / param.scale.R / param.scale.T_ref
     param.NE.Eac_k = param_dim.NE.Eac_k / param.scale.R / param.scale.T_ref
@@ -495,6 +512,10 @@ function NormaliseParam(param_dim::Params)
     param.PCC.G_c = param_dim.PCC.G_c / param_dim.scale.G_czm
     param.PCC.G_c_t = param_dim.PCC.G_c_t / param_dim.scale.G_czm
     param.PCC.eta = param_dim.PCC.eta
+    # 以 j_ref=I_typ/A_cell 作单位转换；参考面积不指定真实接触面积或粗化 R_ref。
+    if param_dim.PCC.rho_contact !== nothing
+        param.PCC.rho_contact = param_dim.PCC.rho_contact / (param_dim.scale.R_cell * param_dim.cell.area)
+    end
     param.PCC.h_c0 = param_dim.PCC.h_c0 * param_dim.scale.L / param_dim.scale.lambda
     param.PCC.k_air = param_dim.PCC.k_air / param_dim.scale.lambda
     param.PCC.lambda_m = param_dim.PCC.lambda_m / param_dim.scale.L
@@ -512,6 +533,9 @@ function NormaliseParam(param_dim::Params)
     param.NCC.G_c = param_dim.NCC.G_c / param_dim.scale.G_czm
     param.NCC.G_c_t = param_dim.NCC.G_c_t / param_dim.scale.G_czm
     param.NCC.eta = param_dim.NCC.eta
+    if param_dim.NCC.rho_contact !== nothing
+        param.NCC.rho_contact = param_dim.NCC.rho_contact / (param_dim.scale.R_cell * param_dim.cell.area)
+    end
     param.NCC.h_c0 = param_dim.NCC.h_c0 * param_dim.scale.L / param_dim.scale.lambda
     param.NCC.k_air = param_dim.NCC.k_air / param_dim.scale.lambda
     param.NCC.lambda_m = param_dim.NCC.lambda_m / param_dim.scale.L

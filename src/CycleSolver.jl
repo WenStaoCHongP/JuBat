@@ -112,6 +112,8 @@ end
 
 
 # ========================================================================
+phase_voltage_label(value::Float64) = isfinite(value) ? string(round(value; digits=3), "V") : "未定义"
+
 # 2. 单阶段求解器
 # ========================================================================
 
@@ -310,9 +312,9 @@ function solve_cycling(case::Case, cycle_opt::CycleOption, mechanical_seed=nothi
         current_state = discharge_result.final_state
         
         if verbose
-            @printf("%.1fs, %.3fV→%.3fV, %.3fAh (%s)\n",
-                    discharge_result.duration, discharge_result.V_start,
-                    discharge_result.V_end, discharge_result.capacity,
+            @printf("%.1fs, %s→%s, %.3fAh (%s)\n",
+                    discharge_result.duration, phase_voltage_label(discharge_result.V_start),
+                    phase_voltage_label(discharge_result.V_end), discharge_result.capacity,
                     discharge_result.terminated_by)
         end
         
@@ -362,9 +364,9 @@ function solve_cycling(case::Case, cycle_opt::CycleOption, mechanical_seed=nothi
         current_state = charge_result.final_state
         
         if verbose
-            @printf("%.1fs, %.3fV→%.3fV, %.3fAh (%s)\n",
-                    charge_result.duration, charge_result.V_start, 
-                    charge_result.V_end, charge_result.capacity,
+            @printf("%.1fs, %s→%s, %.3fAh (%s)\n",
+                    charge_result.duration, phase_voltage_label(charge_result.V_start),
+                    phase_voltage_label(charge_result.V_end), charge_result.capacity,
                     charge_result.terminated_by)
         end
         

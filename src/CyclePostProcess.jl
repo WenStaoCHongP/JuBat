@@ -6,7 +6,7 @@ function phase_termination_symbol(phase_type::PhaseType, reason::String)
         return :time
     elseif reason == "phase_target_low" || reason == "phase_target_high"
         return :voltage
-    elseif reason == "voltage_cutoff_low" || reason == "voltage_cutoff_high" || reason == "all_elements_cutoff"
+    elseif reason == "voltage_cutoff_low" || reason == "voltage_cutoff_high"
         return Symbol(reason)
     end
     error("Unknown phase termination reason: $reason")

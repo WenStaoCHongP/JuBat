@@ -321,14 +321,3 @@ function compute_all_gap_conductances(damage_states::AbstractVector{DamageState}
 	end
 	return h_eff_all
 end
-
-"""
-	effective_area_factor(D::Float64) -> Float64
-
-无阈值热单元有效面积比例因子（任务59 P1）：factor = 1 - D，D∈[0,1]。
-D=0 → 1.0（无损）；D=1 → 0.0（该支路面积失活、电流严格为 0）。
-无起始阈值，不保留双参数阈值重载。
-"""
-function effective_area_factor(D::Float64)
-	return 1.0 - D
-end

@@ -46,7 +46,7 @@ export update_state
 export CohesiveElementGeom, CZMAssemblyWorkspace, CZMWorkspace
 export Arrhenius, IntV, IntQ4
 export jellyroll_collector_seed_mesh, jellyroll_element_properties
-export jellyroll_tab_node_indices, edge_boundary
+export jellyroll_tab_node_indices
 export jellyroll_element_centers
 export ring_mesh
 export setup_thermal2D_mesh
@@ -72,7 +72,7 @@ export czm_output_to_variables
 # CZM gap conductance exports
 export compute_gap_conductance, compute_element_gap_conductance
 export get_fractured_elements, compute_all_gap_conductances
-export effective_area_factor, map_czm_damage_to_thermal
+export map_czm_damage_to_thermal
 # Cycle solver exports
 export CycleOption, PhaseType, PHASE_CHARGE, PHASE_REST, PHASE_DISCHARGE
 export PhaseResult, CycleResult, CyclingResult

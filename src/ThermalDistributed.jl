@@ -73,9 +73,10 @@ function apply_convection_bc(K, F, mesh, is_outer, case; edge_cache=nothing)
 
     if edge_cache === nothing
         if is_outer === nothing
-            _, is_outer = identify_boundary_nodes(mesh, case.param)
+            edge_cache = case.mesh["thermal2D boundary edges"]
+        else
+            edge_cache = compute_boundary_edge_cache(mesh, is_outer)
         end
-        edge_cache = compute_boundary_edge_cache(mesh, is_outer)
     end
 
     for (idx, (a, b)) in enumerate(edge_cache.edges)
@@ -300,15 +301,33 @@ function ThermalRing2D_BC(KT, FT, case::Case, outer_nodes, t::Float64)
     return apply_convection_bc(KT, FT, mesh, is_outer, case)
 end
 
-function compute_heat_sources(case::Case, variables::Dict,variables_elems::Vector{<:Dict},I_e::Vector{Float64}, T_e::Vector{Float64},areas::Vector{Float64})
+function compute_heat_sources(case::Case, variables::Dict,variables_elems::Vector{<:Dict},I_e::Vector{Float64}, T_e::Vector{Float64},areas::Vector{Float64}; electrical)
     mesh = case.mesh["thermal2D"]
     ne = size(mesh.element, 1)
     param = case.param
 
     fks = case.mesh["thermal2D layer weights"]
     area_sum = sum(areas)
-    A_eff = variables["thermal2D effective area"]
-    a = A_eff / area_sum
+    a = areas / area_sum
+    # L²/A_cell：将电化学原始热源尺度转换为 FEM 的 P_ref/L³ 尺度。
+    area_ratio = param.scale.L * param.scale.sig * param.scale.R_cell
+
+    I_branch = variables["thermal2D element branch current"]
+    collector_power_p = I_branch .* (I_branch .* electrical.Rcc_p)
+    collector_power_n = I_branch .* (I_branch .* electrical.Rcc_n)
+    contact_power = zeros(Float64, ne)
+    if case.opt.czm.contact_resistance_enabled
+        contact_drop = variables["thermal2D contact voltage drop"]
+        connected_mask = variables["thermal2D electronic connected mask"]
+        for e in 1:ne
+            if connected_mask[e] == 1.0
+                contact_power[e] = I_branch[e] * contact_drop[e]
+            end
+        end
+    end
+    all(x -> isfinite(x) && x >= 0.0, collector_power_p) &&
+        all(x -> isfinite(x) && x >= 0.0, collector_power_n) &&
+        all(x -> isfinite(x) && x >= 0.0, contact_power) || error("invalid collector or contact power result")
 
     # 从 variables 获取预分配的数组
     q_rxn_ne = variables["thermal2D q_rxn_ne"]
@@ -322,14 +341,17 @@ function compute_heat_sources(case::Case, variables::Dict,variables_elems::Vecto
     q_ohm_e_pe = variables["thermal2D q_ohm_e_pe"]
     q_pcc = variables["thermal2D q_pcc"]
     q_ncc = variables["thermal2D q_ncc"]
+    q_contact = variables["thermal2D q_contact"]
     q_el = zeros(Float64, ne)
+    q_mix_ne = variables["thermal2D q_mix_ne"]
+    q_mix_pe = variables["thermal2D q_mix_pe"]
+    fill!(q_mix_ne, 0.0)
+    fill!(q_mix_pe, 0.0)
 
     # 材料参数（已无量纲）
     as_n, as_p = param.NE.as, param.PE.as
     sig_n_eff = param.NE.sig * param.NE.eps_s
     sig_p_eff = param.PE.sig * param.PE.eps_s
-    sigma_pcc = param.PCC.sig
-    sigma_ncc = param.NCC.sig
 
     q_total = zeros(Float64, ne)
 
@@ -377,9 +399,10 @@ function compute_heat_sources(case::Case, variables::Dict,variables_elems::Vecto
         Q_ohm_s_PE = I_local^2 / (3.0 * sig_p_eff)
         Q_ohm_e_PE = I_local^2 / (3.0 * kappa_pe_av)
 
-        # 集流体层
-        Q_PCC = I_local^2 / (3.0 * sigma_pcc)
-        Q_NCC = I_local^2 / (3.0 * sigma_ncc)
+        # 集流体对应完整箔层的无量纲体热源，直接使用 FEM 热源尺度。
+        V_th = areas[e] * param.cell.width
+        Q_pcc = collector_power_p[e] / (V_th * fks[e,4])
+        Q_ncc = collector_power_n[e] / (V_th * fks[e,5])
 
         #电解液修正
         Q_EL = -I_local * 2.0 * T * (1 - param.EL.tplus) * (csp_av - csn_av) / param.EL.ce0
@@ -394,39 +417,72 @@ function compute_heat_sources(case::Case, variables::Dict,variables_elems::Vecto
         q_rev_pe[e] = fks[e,3] * Q_rev_PE
         q_ohm_s_pe[e] = fks[e,3] * Q_ohm_s_PE
         q_ohm_e_pe[e] = fks[e,3] * Q_ohm_e_PE
-        q_pcc[e] = fks[e,4] * Q_PCC
-        q_ncc[e] = fks[e,5] * Q_NCC
+        if case.opt.mix
+            q_mix_ne[e] = fks[e,1] * particle_mixing_heat_source(param.NE, case.mesh["negative particle"],
+                vec(vars_e["negative particle lithium concentration"]), T, param.cell.T0)
+            q_mix_pe[e] = fks[e,3] * particle_mixing_heat_source(param.PE, case.mesh["positive particle"],
+                vec(vars_e["positive particle lithium concentration"]), T, param.cell.T0)
+        end
         # I_e is a local density; a_e converts Q_EL to signed branch power.
-        P_EL = case.param_dim.scale.P_ref * a[e] * Q_EL
-        V_th = areas[e] * case.param_dim.scale.L^2 * case.param_dim.cell.width
+        P_EL = a[e] * Q_EL
+        q_pcc[e] = fks[e,4] * Q_pcc
+        q_ncc[e] = fks[e,5] * Q_ncc
+        q_contact[e] = contact_power[e] / V_th
         isfinite(P_EL) || throw(ArgumentError("invalid Q_EL power"))
         # Combined full NE/PE coating volume; this is not a surviving-material volume.
         f_nepe = fks[e,1] + fks[e,3]
         V_nepe = V_th * f_nepe
-        q_el[e] = f_nepe * (P_EL / V_nepe) *
-            case.param_dim.cell.area * case.param_dim.scale.L / case.param_dim.scale.P_ref
+        q_el[e] = f_nepe * (P_EL / V_nepe) / area_ratio
 
-        # All components now use the common raw scale P_ref/(A_cell L).
-        q_total[e] = q_rxn_ne[e] + q_rev_ne[e] + q_ohm_s_ne[e] + q_ohm_e_ne[e] + q_sp[e] + q_rxn_pe[e] + q_rev_pe[e] + q_ohm_s_pe[e] + q_ohm_e_pe[e] + q_pcc[e] + q_ncc[e] + q_el[e]
+        # 电化学热项沿用原始尺度；独立金属/接触功率已直接转换到FEM热源尺度。
+        q_total[e] = q_rxn_ne[e] + q_rev_ne[e] + q_ohm_s_ne[e] + q_ohm_e_ne[e] + q_sp[e] + q_rxn_pe[e] + q_rev_pe[e] + q_ohm_s_pe[e] + q_ohm_e_pe[e] + q_el[e]
+        if case.opt.mix
+            q_total[e] += q_mix_ne[e] + q_mix_pe[e]
+        end
     end
 
+    all(isfinite, q_pcc) && all(isfinite, q_ncc) && all(isfinite, q_contact) ||
+        error("non-finite collector/contact thermal source")
     # 写入 variables
+    variables["thermal2D positive collector power"] = collector_power_p
+    variables["thermal2D negative collector power"] = collector_power_n
+    variables["thermal2D collector power"] = collector_power_p .+ collector_power_n
+    variables["thermal2D contact power"] = contact_power
     # Normalize every component, including Q_EL, to the FEM scale P_ref/L^3.
-    variables["heat_source_fields"] = q_total * case.param_dim.scale.L^2 / case.param_dim.cell.area
-    variables["thermal2D q_el"] = q_el * case.param_dim.scale.L^2 / case.param_dim.cell.area
-    variables["thermal2D q_rxn_ne"] = q_rxn_ne * case.param_dim.scale.L^2 / case.param_dim.cell.area
-    variables["thermal2D q_rev_ne"] = q_rev_ne * case.param_dim.scale.L^2 / case.param_dim.cell.area
-    variables["thermal2D q_ohm_s_ne"] = q_ohm_s_ne * case.param_dim.scale.L^2 / case.param_dim.cell.area
-    variables["thermal2D q_ohm_e_ne"] = q_ohm_e_ne * case.param_dim.scale.L^2 / case.param_dim.cell.area
-    variables["thermal2D q_sp"] = q_sp * case.param_dim.scale.L^2 / case.param_dim.cell.area
-    variables["thermal2D q_rxn_pe"] = q_rxn_pe * case.param_dim.scale.L^2 / case.param_dim.cell.area
-    variables["thermal2D q_rev_pe"] = q_rev_pe * case.param_dim.scale.L^2 / case.param_dim.cell.area
-    variables["thermal2D q_ohm_s_pe"] = q_ohm_s_pe * case.param_dim.scale.L^2 / case.param_dim.cell.area
-    variables["thermal2D q_ohm_e_pe"] = q_ohm_e_pe * case.param_dim.scale.L^2 / case.param_dim.cell.area
-    variables["thermal2D q_pcc"] = q_pcc * case.param_dim.scale.L^2 / case.param_dim.cell.area
-    variables["thermal2D q_ncc"] = q_ncc * case.param_dim.scale.L^2 / case.param_dim.cell.area
+    variables["thermal2D q_collector"] = q_pcc + q_ncc
+    variables["heat_source_fields"] = q_total * area_ratio +
+        variables["thermal2D q_collector"] + q_contact
+    variables["thermal2D q_el"] = q_el * area_ratio
+    variables["thermal2D q_rxn_ne"] = q_rxn_ne * area_ratio
+    variables["thermal2D q_rev_ne"] = q_rev_ne * area_ratio
+    variables["thermal2D q_ohm_s_ne"] = q_ohm_s_ne * area_ratio
+    variables["thermal2D q_ohm_e_ne"] = q_ohm_e_ne * area_ratio
+    variables["thermal2D q_sp"] = q_sp * area_ratio
+    variables["thermal2D q_rxn_pe"] = q_rxn_pe * area_ratio
+    variables["thermal2D q_rev_pe"] = q_rev_pe * area_ratio
+    variables["thermal2D q_ohm_s_pe"] = q_ohm_s_pe * area_ratio
+    variables["thermal2D q_ohm_e_pe"] = q_ohm_e_pe * area_ratio
+    variables["thermal2D q_pcc"] = q_pcc
+    variables["thermal2D q_ncc"] = q_ncc
+    variables["thermal2D q_mix_ne"] = q_mix_ne * area_ratio
+    variables["thermal2D q_mix_pe"] = q_mix_pe * area_ratio
     variables["total heat source"] = [dot(variables["heat_source_fields"], areas)]
 
     return variables
+end
+
+# Gibbs-form mixing term in the existing source stage. SetCase restricts ON to the none diffusion operator.
+function particle_mixing_heat_source(electrode::Electrode, mesh::Mesh, c::AbstractVector{Float64}, T::Float64, T0::Float64)
+    c_local = c[mesh.element[mesh.gs.ele,:]]
+    c_gp = vec(sum(mesh.gs.Ni .* c_local; dims=2))
+    gradient = vec(sum(mesh.gs.dNidx .* c_local; dims=2))
+    # PyBaMM form uses the OCP derivative at the actual source temperature: U_ref'+(T-T0)*alpha'.
+    dUdx_T = electrode.dUdx.(c_gp) .+ (T-T0) .* electrode.d2UdxdT.(c_gp)
+    Ds = electrode.Ds * Arrhenius(electrode.Eac_D, 1.0) # Same frozen none cache as SPMe.
+    integral = sum(dUdx_T .* gradient.^2 .* vec(mesh.gs.x).^2 .* mesh.gs.weight .* mesh.gs.detJ)
+    # Raw electrochemical heat scale; fks and L^2/Acell are applied once by the caller.
+    heat = -3electrode.eps_s * Ds / electrode.rs^3 * integral
+    isfinite(heat) || error("non-finite particle mixing Gibbs heat source")
+    return heat
 end
 

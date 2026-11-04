@@ -324,50 +324,6 @@ function jellyroll_element_properties(mesh, param)
 end
 
 # ========================================================================
-# edge_boundary - 边界识别
-# ========================================================================
-
-"""
-    edge_boundary(mesh, nidx, param; which=:inner/:outer, theta_range, tol=1e-4)
-
-基于螺旋方程的精确边界节点识别。
-
-# 参数
-- `mesh`: 网格对象
-- `nidx`: 节点索引
-- `param`: 无量纲参数对象
-- `which`: `:inner`（内螺旋）或 `:outer`（外螺旋）
-- `theta_range`: theta 范围 (theta_min, theta_max)
-- `tol`: 距离容差（无量纲）
-
-# 返回
-- `Bool`: 是否为边界节点
-"""
-function edge_boundary(mesh, nidx::Int, param; which::Symbol=:inner, theta_range::Tuple{Float64,Float64}, tol::Float64=1e-4)
-    a = param.cell.Rin
-    b = param.cell.layer / (2 * pi)
-    offset = which === :inner ? 0.0 : (which === :outer ? param.cell.layer : error("which must be :inner or :outer"))
-
-    x, y = mesh.node[nidx, 1], mesh.node[nidx, 2]
-    r = hypot(x, y)
-    b > 0 || error("edge_boundary: param.cell.layer must be positive, got $(param.cell.layer)")
-
-    theta_min, theta_max = theta_range
-
-    # 计算累计角度
-    theta_cum = (r - a - offset) / b
-    (theta_cum < theta_min || theta_cum > theta_max) && return false
-
-    # 验证距离
-    r_theo = a + b * theta_cum + offset
-    x_theo = r_theo * cos(theta_cum)
-    y_theo = r_theo * sin(theta_cum)
-    dist = hypot(x - x_theo, y - y_theo)
-
-    return dist <= tol
-end
-
-# ========================================================================
 # jellyroll_element_centers - 单元中心计算
 # ========================================================================
 
@@ -539,11 +495,12 @@ function setup_thermal2D_mesh(case, mesh_data; use_merged::Union{Bool,Nothing}=n
     areas, layer_weights = jellyroll_element_properties(mesh_th, case_new.param)
 
     # 预计算边界边缓存（网格不变量）
-    is_inner, is_outer = identify_boundary_nodes(mesh_th, case_new.param)
-    boundary_cache = compute_boundary_edge_cache(mesh_th, is_outer)
+    _, outer_nodes = jellyroll_boundary_node_chains(mesh_data; use_merged=use_merged)
+    boundary_cache = jellyroll_boundary_edge_cache(mesh_th, outer_nodes)
 
     case_new.mesh["thermal2D element area"] = areas
     case_new.mesh["thermal2D layer weights"] = layer_weights
+    case_new.mesh["thermal2D collector inverse area"] = collector_inverse_areas(mesh_th, case_new.param)
     initialize_thermal_matrices!(case_new)
     case_new.mesh["thermal2D boundary edges"] = boundary_cache
     case_new.mesh["thermal2D interface pairs"] = interface_pairs
@@ -564,28 +521,58 @@ function setup_thermal2D_mesh(case, mesh_data; use_merged::Union{Bool,Nothing}=n
     return case_new
 end
 
-# ========================================================================
-function identify_boundary_nodes(mesh, param, opt=nothing)
-    if mesh isa Mesh
-        nnode = mesh.nlen
-    elseif mesh isa CohesiveMesh
-        nnode = size(mesh.node, 1)
-    else
-        error("identify_boundary_nodes: unsupported mesh type $(typeof(mesh))")
+# 同一Q4角段的径向边插值复用真实层边界；CZM关闭时也供金属穿厚电阻使用。
+function collector_inverse_areas(mesh::Mesh, param)
+    # L²/A_cell：返回 A_cell/A，与电导率和接触电阻的面积尺度一致。
+    area_ratio = param.scale.L * param.scale.sig * param.scale.R_cell
+    s_p1 = param.PE.thickness
+    s_p2 = s_p1 + param.PCC.thickness
+    s_n1 = s_p2 + param.PE.thickness + param.SP.thickness + param.NE.thickness
+    s_n2 = s_n1 + param.NCC.thickness
+    offsets = (s_p1, s_p2, s_n1, s_n2)
+    inverse_area = zeros(size(mesh.element, 1), 2)
+    for e in axes(mesh.element, 1)
+        n1, n2, n3, n4 = mesh.element[e, :]
+        for (i, offset) in enumerate(offsets)
+            α = offset / param.cell.layer
+            x_start = mesh.node[n1, 1] + α * (mesh.node[n2, 1] - mesh.node[n1, 1])
+            y_start = mesh.node[n1, 2] + α * (mesh.node[n2, 2] - mesh.node[n1, 2])
+            x_end = mesh.node[n4, 1] + α * (mesh.node[n3, 1] - mesh.node[n4, 1])
+            y_end = mesh.node[n4, 2] + α * (mesh.node[n3, 2] - mesh.node[n4, 2])
+            area = hypot(x_end - x_start, y_end - y_start) * param.cell.width * area_ratio
+            isfinite(area) && area > 0 || error("invalid computed collector interface area at thermal element $e")
+            column = i <= 2 ? 1 : 2
+            inverse_area[e, column] += 0.5 / area
+        end
     end
-    Rin, Rout = param.cell.Rin, param.cell.Rout
-    t_repeat = param.PCC.thickness + 2 * (param.PE.thickness + param.SP.thickness + param.NE.thickness) + param.NCC.thickness
-    a = Rin
-    b = t_repeat / (2 * pi)
+    return (PCC=inverse_area[:, 1], NCC=inverse_area[:, 2])
+end
 
-    theta0_mesh = max(0.0, (Rin - a) / b)
-    theta1_mesh = min((Rout - a - t_repeat) / b, (Rout - a) / b)
-    theta_in_range = (theta0_mesh, min(theta0_mesh + 2.0 * pi, theta1_mesh))
-    theta_out_range = (max(theta1_mesh - 2.0 * pi, theta0_mesh), theta1_mesh)
-    tol = 1e-4
+# ========================================================================
+# Φ pairs consume all but the exposed first/last turn of the seed's two node chains.
+function jellyroll_boundary_node_chains(seed::JellyrollMesh; use_merged::Bool=true)
+    n_turn = length(seed.inner_nodes) - length(seed.interface_pairs)
+    inner = seed.inner_nodes[1:(n_turn + 1)]
+    outer = seed.outer_nodes[(end - n_turn):end]
+    if use_merged
+        inner = seed.merge_map[inner]
+        outer = seed.merge_map[outer]
+    end
+    return inner, outer
+end
 
-    is_inner = [edge_boundary(mesh, i, param; which=:inner, theta_range=theta_in_range, tol=tol) for i in 1:nnode]
-    is_outer = [edge_boundary(mesh, i, param; which=:outer, theta_range=theta_out_range, tol=tol) for i in 1:nnode]
+function jellyroll_boundary_edge_cache(mesh::Mesh, nodes::Vector{Int})
+    edges = [minmax(nodes[i], nodes[i + 1]) for i in 1:(length(nodes) - 1)]
+    lengths = [hypot(mesh.node[a, 1] - mesh.node[b, 1],
+                     mesh.node[a, 2] - mesh.node[b, 2]) for (a, b) in edges]
+    return BoundaryEdgeCache(edges, lengths)
+end
+
+function identify_boundary_nodes(mesh::Mesh, seed::JellyrollMesh; use_merged::Bool=true)
+    inner, outer = jellyroll_boundary_node_chains(seed; use_merged=use_merged)
+    is_inner, is_outer = falses(mesh.nlen), falses(mesh.nlen)
+    is_inner[inner] .= true
+    is_outer[outer] .= true
     return is_inner, is_outer
 end
 
@@ -609,9 +596,10 @@ function mechanical_boundary_nodes(mesh, elements::Matrix{Int64}, submesh::CzmSu
     pe_layer = findfirst(==(:PE), layer_materials)
     a = elements[(sp_layers[2] - 1) * n_segments + 1, 2]
     b = elements[pe_layer * n_segments, 4]
-    is_inner, is_outer = identify_boundary_nodes(mesh, param)
-    geometric_inner = Set{Int64}(findall(is_inner))
-    geometric_outer = Set{Int64}(findall(is_outer))
+    n_turn = n_segments + 1 - length(submesh.phi_pairs)
+    # Read the current connectivity so bonded Φ elimination and CZM copies keep their own IDs.
+    geometric_inner = Set{Int64}(vec(elements[1:n_turn, [1, 4]]))
+    geometric_outer = Set{Int64}(vec(elements[(n_bulk - n_turn + 1):n_bulk, [2, 3]]))
     inner = union(geometric_inner, (a,))
     outer = union(geometric_outer, (b,))
     return (; inner, outer, start_nodes, end_nodes, a, b)
@@ -626,7 +614,7 @@ end
 1. 建立 共边(2 节点) → 单元对 映射，识别每个周向分段的 4 个真实箔–涂层面；按材料组合归入 PE-PCC / NE-NCC 两种类型
 2. 节点复制：对每个界面对的共边 2 节点生成副本（memoized），cohesive 单元 4 节点 = [n_a, n_b, n_b', n_a']
 3. **重写外层 bulk 单元连接**：把外层单元共边位置的原节点替换为副本节点（关键：否则分离位移恒为 0）
-4. 构造 cohesive_to_thermal[e_coh] = thermal_elem_map[e_outer]
+4. cohesive 到热单元的映射直接由 thermal_elem_map[host_outer_elem] 派生，不另存映射
 
 # 参数
 - `czm_submesh`: 细化 CZM 子网格（含 material_type / thermal_elem_map）
