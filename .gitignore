@@ -8,6 +8,15 @@ output/
 # Docs——规划/评审文档属本地开发过程记录，不入库（2026-09-27；历史已跟踪文件
 # 移出索引但磁盘保留；需要共享时另行单独提交）
 docs/
+!/docs/
+/docs/*
+!/docs/planning-with-files/
+/docs/planning-with-files/*
+!/docs/planning-with-files/87_接触电阻反馈源码方案/
+/docs/planning-with-files/87_接触电阻反馈源码方案/*
+!/docs/planning-with-files/87_接触电阻反馈源码方案/findings.md
+!/docs/planning-with-files/87_接触电阻反馈源码方案/progress.md
+!/docs/planning-with-files/87_接触电阻反馈源码方案/task_plan.md
 
 # Local agent CLI session data
 .zcode/
