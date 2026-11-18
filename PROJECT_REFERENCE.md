@@ -52,6 +52,16 @@ Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`th
 
 `Option` 与 `CzmOptions` 的字段、默认值和校验均以 [src/Option.jl](src/Option.jl) 为入口。常查项：`model`、`update_interval`、`iter_method`、`max_iter/tol`、`load_steps`、`arc_length_alpha`、`viscous_enabled`、`viscous_tau`、`geo_nonlinear`、`winding_prestress`、`j2_plasticity`、`area_loss_enabled`、`continuous_feedback`。
 
+### 极耳累计角与锚点范围
+
+用户约定（2026-11-04）：正极耳位于原始 inner 螺旋线，负极耳位于原始 outer 螺旋线，均使用各自累计卷绕角 θ，保留圈数和周向位置。令 `b=cell.layer/(2π)`，正极位置为 `r=Rin+bθ`，负极位置为 `r=Rin+cell.layer+bθ`；同一个 θ 对应不同物理位置，不能改成统一径向角或通过 `±2π` 折返改变圈号。
+
+正极耳锚点范围为实际 inner 链的 `[θ_inner,first, θ_inner,last]`，负极耳锚点范围为实际 outer 链的 `[θ_outer,first, θ_outer,last]`，均含端点；取自真实 seed 构网角与链，不从扫描整个 mesh 的半径范围推断。本次 `czm_cycling_n20.jl` Case 2、nθ=20 案例两链均为 `[0,42π]`，不是所有几何/网格的固定范围。正极沿角度增加、负极沿角度减小覆盖极耳宽度时，还须检查完整宽度窗口是否落在相应链内；锚点在范围内不保证任意宽度均有效。以各链弧长函数 S 为准，正极须满足 `S_in(θ0)+w≤S_in(θ_inner,last)`，负极须满足 `S_out(θ0)−w≥S_out(θ_outer,first)`；这是用户合同，当前实现未检查这些条件。
+
+源码现状另记：`jellyroll_tab_node_groups(mesh,param)` 当前仍扫描整个 mesh 并按半径反算角。本案例扫描范围为正极 θin `[0,44π]`、负极 θout `[-2π,42π]`，且仍有 `±2π` 折返；这些是现有算法范围，不是上述物理有效域。参数 `theta_neg=[44π]` 超出本案例外链锚点有效域，旧位置靠折返至约 `42π` 得到，不能称为直接有效输入。目前仅修改了闭区间端点的 eps 舍入余量，未实现按真实链限制有效域、取消折返或修正负极弧长窗口；该源码补丁尚未重跑 Julia 验证。以上用户约定不代表实现已通过。
+
+### 力学边界检索
+
 边界设计的易错语义（修改前核对 `resolve_mechanical_bc` 及测试）：
 
 - `fix_inner=true` 的旧规则固定 O∪I∪S∪E；false 固定 O∪(E\{b})。bonded 路径须同步消费相应圈属性。
