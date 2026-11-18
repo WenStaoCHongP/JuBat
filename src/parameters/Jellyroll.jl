@@ -13,17 +13,18 @@ PE.theta_100 = 0.263849
 PE.theta_0 = 0.853974 
 PE.thickness = 75.6e-6   # Chen2020: Positive electrode thickness
 PE.lambda = 0.892  # Conductivity_ca (W/m/K, PE.lambda = 1.58)
-PE.Ds = 4.0e-15          # Chen2020: Positive particle diffusivity (assumed constant)
+PE.Ds = (x, T) -> 4.0e-15          # Chen2020: Positive particle diffusivity (assumed constant)
 PE.rho = 3216    # Density_ca (kg/m³)
 PE.heat_Q = 983      # Specific_heat_capacity_ca (J/kg/K)
 PE.eps = 0.335           # Chen2020: Positive electrode porosity
 PE.eps_fi = 0
 PE.brugg = 1.5           # Using electrolyte Bruggeman coefficient (Chen2020 electrolyte)
+PE.brugg_s = 0           # Chen2020 effective coating conductivity
 PE.k = 3.42e-6
 PE.cs_max = 63104        # Chen2020 max concentration (already matching)
 PE.cs0 = 17038
 PE.rs = 5.22e-6
-PE.sig = 0.18
+PE.sig = T -> 0.18
 # Mechanical/thermal expansion (example values)
 PE.E = 3.75e10         # Pa颗粒的弹性模量
 PE.nu = 0.20          # -颗粒的泊松比
@@ -35,16 +36,7 @@ PE.Eac_D = 0
 PE.Eac_k = 17800
 PE.alpha = 0.5
 PE.U = x-> -0.8090*x .+ 4.4875 - 0.0428*tanh.(18.5138*(x .- 0.5542)) - 17.7326*tanh.(15.7890*(x .- 0.3117)) + 17.5842*tanh.(15.9308*(x .- 0.3120))
-# O'Regan2022 LG M50 fit, DOI 10.1016/j.electacta.2022.140700; reference 298.15 K.
-# x = cs/cs_max; dUdT and its stoichiometric derivative d2UdxdT are in V/K before normalisation.
-PE.dUdT = x-> 1e-3 .* (0.04006 .* exp.(-((x .- 0.2828).^2) ./ 0.0009855) .-
-    0.06656 .* exp.(-((x .- 0.8032).^2) ./ 0.02179))
-PE.dUdx = x-> -0.8090 - 0.0428 * 18.5138 / cosh(18.5138 * (x - 0.5542))^2 -
-    17.7326 * 15.7890 / cosh(15.7890 * (x - 0.3117))^2 +
-    17.5842 * 15.9308 / cosh(15.9308 * (x - 0.3120))^2
-PE.d2UdxdT = x-> 1e-3 .* ((-2 * 0.04006 / 0.0009855) .* (x .- 0.2828) .*
-    exp.(-((x .- 0.2828).^2) ./ 0.0009855) .+
-    (2 * 0.06656 / 0.02179) .* (x .- 0.8032) .* exp.(-((x .- 0.8032).^2) ./ 0.02179))
+PE.dUdT = x-> 0 * x
 
 # Negative Electrode
 NE = Electrode()
@@ -52,17 +44,18 @@ NE.theta_100 = 0.910612
 NE.theta_0 = 0.0263472 
 NE.thickness = 85.2e-6   # Chen2020: Negative electrode thickness
 NE.lambda = 4.058     # Conductivity_an (W/m/K, PyECN)
-NE.Ds = 3.3e-14          # Chen2020: Negative particle diffusivity (constant)
+NE.Ds = (x, T) -> 3.3e-14          # Chen2020: Negative particle diffusivity (constant)
 NE.rho = 2213      # Density_an (kg/m³)
 NE.heat_Q = 809        # Specific_heat_capacity_an (J/kg/K)
 NE.eps = 0.25            # Chen2020: Negative electrode porosity
 NE.eps_fi = 0
 NE.brugg = 1.5           # Electrolyte Bruggeman coefficient
+NE.brugg_s = 0           # Chen2020 effective coating conductivity
 NE.k = 6.48e-7
 NE.cs_max = 33133.0      # Chen2020 max concentration
 NE.cs0 = 29866
 NE.rs = 5.86e-6          # Chen2020 negative particle radius
-NE.sig = 215.0
+NE.sig = T -> 215.0
 # Mechanical/thermal expansion (example values)
 NE.E = 1.5e10         # Pa颗粒的弹性模量
 NE.nu = 0.28          # -颗粒的泊松比
@@ -73,25 +66,17 @@ NE.Omega = 3.1e-6    # m^3/mol (placeholder if diffusion-stress needed)
 NE.Eac_D = 0.
 NE.Eac_k = 35000.
 NE.alpha = 0.5
-NE.U = x-> 1.97938*exp.(-39.3631*x) .+ 0.2482 - 0.0909*tanh.(29.8538*(x .- 0.1234)) - 0.04478*tanh.(14.9159*(x .- 0.2769)) - 0.0205*tanh.(30.4444*(x .- 0.6103))
-# Same O'Regan2022 reference/units; retain the corrected graphite fit a1=0 (no tanh term).
-NE.dUdT = x-> 1e-3 .* (-0.1112 .* x .+ 0.02914 .+
-    0.3561 .* exp.(-((x .- 0.08309).^2) ./ 0.004616))
-NE.dUdx = x-> -1.97938 * 39.3631 * exp(-39.3631 * x) -
-    0.0909 * 29.8538 / cosh(29.8538 * (x - 0.1234))^2 -
-    0.04478 * 14.9159 / cosh(14.9159 * (x - 0.2769))^2 -
-    0.0205 * 30.4444 / cosh(30.4444 * (x - 0.6103))^2
-NE.d2UdxdT = x-> 1e-3 .* (-0.1112 .- (2 * 0.3561 / 0.004616) .* (x .- 0.08309) .*
-    exp.(-((x .- 0.08309).^2) ./ 0.004616))
+NE.U = x-> 1.9793*exp.(-39.3631*x) .+ 0.2482 - 0.0909*tanh.(29.8538*(x .- 0.1234)) - 0.04478*tanh.(14.9159*(x .- 0.2769)) - 0.0205*tanh.(30.4444*(x .- 0.6103))
+NE.dUdT = x-> 0 * x
 
 # Electrolyte
 EL = Electrolyte()
 EL.De = (x, y=0)-> 8.794e-11 * (x ./ 1000) .^ 2 - 3.972e-10 * (x ./ 1000) .+ 4.862e-10
 EL.kappa = (x, y=0)-> 0.1297 * (x ./ 1000) .^ 3 - 2.51 * (x ./ 1000) .^ 1.5 + 3.329 * (x ./ 1000)
-EL.dlnf_dlnc = x-> 1
+EL.dlnf_dlnc = (ce, T) -> 1.0
 EL.rho = 1290     # 密度 (kg/m³)
 EL.heat_Q = 229     # 比热容 (J/kg/K)
-EL.tplus = 0.2594
+EL.tplus = Returns(0.2594)
 EL.ce0 = 1000
 
 # Separator
@@ -179,8 +164,8 @@ cell.layer = 2 * (PE.thickness + NE.thickness + SP.thickness) + PCC.thickness + 
 cell.heat_Q = (2 * PE.rho * PE.heat_Q * PE.thickness +2 * NE.rho * NE.heat_Q * NE.thickness +2 * SP.rho * SP.heat_Q * SP.thickness +PCC.rho * PCC.heat_Q * PCC.thickness +NCC.rho * NCC.heat_Q * NCC.thickness) / (2 * PE.rho * PE.thickness + 2 * NE.rho * NE.thickness + 2 * SP.rho * SP.thickness + PCC.rho * PCC.thickness + NCC.rho * NCC.thickness)
 cell.alphaT = 0.
 cell.h = 10.      # 对流换热系数 (W/m²/K)
-cell.T0 = 298.15      # 初始温度 (K)
-cell.T_amb = cell.T0
+cell.T0 = 298.15      # 初始温度兼材料参考温度 (K)
+cell.T_amb = cell.T0  # 独立的环境边界温度，默认等于初温 (K)
 
 # Binder
 binder = Binder()

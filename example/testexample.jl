@@ -150,6 +150,8 @@ function main()
 
     t_wall_start = time_ns()
     result = JuBat.Solve(case)
+    @assert last(result["time [s]"]) == opt.time[end] "baseline must reach the configured final time"
+    @assert result["termination_reason"] == "time_limit" "baseline must terminate at the time limit"
     t_wall_s = (time_ns() - t_wall_start) * 1e-9
 
     println("OK: 求解成功完成")

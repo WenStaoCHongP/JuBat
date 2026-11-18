@@ -18,8 +18,6 @@ geo/J2 成对关闭（D-B3-1）。
   JUBAT_SNAPSHOT_CYCLES=<csv> 选定循环号逗号列表（如 1,5,10,30,50,100）→ 采全历史
   JUBAT_EXPORT_FIELD_DATA=1   同时导出温度/位移/电流/损伤/牵引/应力/应变场数据长表（需 save_detailed）
   JUBAT_RUN_TAG=<name>        输出目录子目录名（默认 debug_a0.9_gc2）
-  JUBAT_AREA_LOSS=1           渐进面积损失开关（任务59 P1：factor=1−D 调制分流面积权重；
-                              默认 0=几何权重不消费损伤）
 
 网格信息（节点坐标/单元连接 CSV）不随本脚本导出——网格静态，需时用
 `tools/check_collector_mesh.jl`（KB 恢复后运行）单独生成到
@@ -122,6 +120,7 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     opt.debug_coupling = false
     opt.debug_log_path = joinpath(outdir, "simple_coupling_debug.log")
     opt.czm.enabled = true
+    opt.czm.contact_resistance_enabled = true
     opt.czm.model = "mix"
     # 知识库研究基准：内圈自由、外圈全固定、起点不额外固定、终点全固定。
     opt.czm.outer_bc = :fixed_xy
@@ -145,8 +144,6 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
         opt.czm.viscous_enabled = true
         opt.czm.viscous_tau = parse(Float64, tau_seconds)
     end
-    # 任务59 P1：渐进面积损失开关（真实消费 opt.czm.area_loss_enabled，非仅设 ENV）
-    opt.czm.area_loss_enabled = get(ENV, "JUBAT_AREA_LOSS", "0") == "1"
 
     cycle_opt = JuBat.CycleOption(
         n_cycles = n_cycles,
@@ -169,9 +166,7 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     @printf("  CZM: %s / geo=%s / J2=%s / max_iter=%d / tol=%.1e / τ=%g s\n",
         opt.czm.iter_method, opt.czm.geo_nonlinear, opt.czm.j2_plasticity,
         opt.czm.max_iter, opt.czm.tol, opt.czm.viscous_tau)
-    @printf("  渐进面积损失: %s（%s）\n",
-        opt.czm.area_loss_enabled ? "开启" : "关闭",
-        opt.czm.area_loss_enabled ? "factor=1−D 调度分流面积" : "几何权重，不消费损伤")
+    println("  电流分流使用固定完整材料份额；启用不可逆损伤接触电阻反馈")
     @printf("  全历史采集循环: %s\n", isempty(snapshot_cycles) ? "无" : sort(collect(snapshot_cycles)) |> x -> join(x, ","))
     @printf("  场数据长表: %s\n", export_field ? "导出" : "不导出")
 
@@ -315,14 +310,14 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
         end
     end
     open(joinpath(outdir, "phase_summary.csv"), "w") do io
-        println(io, "cycle_idx,phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,capacity_Ah,terminated_by,T_max_K,T_mean_end_K,D_max,D_mean,dD_max")
+        println(io, "cycle_idx,phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,V_start_valid,V_end_valid,capacity_Ah,terminated_by,T_max_K,T_mean_end_K,D_max,D_mean,dD_max")
         for cr in result.cycle_results
             for (label, ph) in (("discharge", cr.discharge), ("rest1", cr.rest1),
                                 ("charge", cr.charge), ("rest2", cr.rest2))
                 ph === nothing && continue
                 println(io, join((
                     cr.cycle_idx, label, ph.t_start, ph.t_end, ph.duration,
-                    ph.V_start, ph.V_end, ph.capacity, string(ph.terminated_by),
+                    ph.V_start, ph.V_end, isfinite(ph.V_start), isfinite(ph.V_end), ph.capacity, string(ph.terminated_by),
                     ph.T_max, ph.T_mean_end, ph.D_max, ph.D_mean, ph.ΔD_max), ","))
             end
         end
@@ -371,12 +366,12 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
 
         # element_currents.csv（热单元电流）
         open(joinpath(outdir, "element_currents.csv"), "w") do f
-            println(f, "cycle,phase,time_s,elem_id,I_e")
+            println(f, "cycle,phase,time_s,elem_id,q_e")
             for cr in result.cycle_results, (pname, ph) in
                     (("discharge", cr.discharge), ("rest1", cr.rest1),
                      ("charge", cr.charge), ("rest2", cr.rest2))
                 ph === nothing && continue
-                raw = ph.solve_result["thermal2D element current"]
+                raw = ph.solve_result["thermal2D branch current ratio"]
                 tvec = cycling_csv_times(ph, size(raw, 2))
                 for k in axes(raw, 2)
                     t = tvec[k]

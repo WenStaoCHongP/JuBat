@@ -3,18 +3,17 @@ using Test, Serialization
 include(joinpath(@__DIR__,"..","src","JuBat.jl"))
 using .JuBat
 
-function options78_opt(; enabled=true, area_loss=false)
+function options78_opt(; enabled=true)
     o=JuBat.Option(model="SPMe",Nn=3,Ns=2,Np=3,Nrn=4,Nrp=4,
         thermalmodel="distributed2D",thermal_enabled=true,per_element_spme=true)
     o.mechanicalmodel="none";o.Current=_ -> 0.5;o.time=[0.0,0.025]
     o.dt=[0.01,0.01];o.dtType="constant"
     o.czm.enabled=enabled;o.czm.iter_method="gp_basic";o.czm.update_interval=2
-    o.czm.area_loss_enabled=area_loss
     return o
 end
 
-function options78_case(; enabled=true, area_loss=false, param=JuBat.ChooseCell("Jellyroll"))
-    c=JuBat.SetCase(param,options78_opt(;enabled,area_loss))
+function options78_case(; enabled=true, param=JuBat.ChooseCell("Jellyroll"))
+    c=JuBat.SetCase(param,options78_opt(;enabled))
     md=JuBat.jellyroll_collector_seed_mesh(c.param;nθ=8,gsorder=2,czm_enabled=enabled)
     c=JuBat.setup_thermal2D_mesh(c,md)
     if enabled
@@ -32,29 +31,22 @@ function options78_bytes(value)
     io=IOBuffer();serialize(io,value);take!(io)
 end
 
-@testset "78 CZM area-loss options" begin
+@testset "78 CZM options and accepted damage" begin
 @testset "Continuous feedback is not a supported option field" begin
     @test !hasfield(JuBat.CzmOptions,:continuous_feedback)
     @test_throws ErrorException setproperty!(JuBat.CzmOptions(),:continuous_feedback,true)
 end
 
-@testset "Independent legal area-loss combinations" begin
+@testset "Enabled and disabled mechanics" begin
     for enabled in (false,true)
-        final_states=Vector{Float64}[]
-        for area_loss in (false,true)
-            c=options78_case(;enabled,area_loss)
-            result=JuBat.Solve(c;return_final_state=true)
-            @test result["final_state"].t_global == 0.025
-            @test all(isfinite,result["final_state"].y)
-            @test c.opt.czm.area_loss_enabled == area_loss
-            push!(final_states,result["final_state"].y)
-        end
-        # This undamaged common initial state has no area loss in either mode.
-        @test final_states[1] == final_states[2]
+        c=options78_case(;enabled)
+        result=JuBat.Solve(c;return_final_state=true)
+        @test result["final_state"].t_global == 0.025
+        @test all(isfinite,result["final_state"].y)
     end
 end
 
-@testset "Area feedback from real accepted damage" begin
+@testset "Real accepted damage survives model assembly" begin
     c=options78_case();mesh=c.mesh["czm"];ms=JuBat.MechState(mesh)
     boundary = JuBat.resolve_mechanical_bc(c.mesh["mechanical boundary nodes"].czm,mesh.node,c.opt.czm)
     bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
@@ -82,23 +74,11 @@ end
     @test solved.converged && ms.mechanics_initialized
     @test maximum(s.D for s in ms.gp_damage_states) > 0.0
     y=JuBat.ModelInitialisation_MultiSPMe(c);before=options78_bytes(ms)
-    records=Any[]
-    for enabled in (false,true)
-        c.opt.czm.area_loss_enabled=enabled
-        vars=JuBat.CallModel(c,copy(y),0.0;jacobi="update",mech=ms)[4]
-        push!(records,(A_eff=vars["thermal2D effective area"],I_e=vars["thermal2D element current"]))
-    end
-    off,on=records
+    vars=JuBat.CallModel(c,copy(y),0.0;jacobi="update",mech=ms)[4]
     areas=c.mesh["thermal2D element area"]
-    @test off.A_eff == areas
-    expected=JuBat.map_czm_damage_to_thermal(mesh,ms.damage_states,size(c.mesh["thermal2D"].element,1))
-    @test maximum(expected) > 0.0
-    @test on.A_eff == areas.*(1.0.-expected)
-    @test any(on.A_eff .< off.A_eff)
-    @test on.I_e != off.I_e
+    @test vars["thermal2D branch material fraction"] == areas./sum(areas)
+    expected=JuBat.map_czm_damage_to_thermal(mesh,ms.damage_states,size(c.mesh["thermal2D"].element,1),c.param)
+    @test max(maximum(expected.Dp), maximum(expected.Dn)) > 0.0
     @test options78_bytes(ms) == before
-    println("AREA78 real_gp_Dmax=",maximum(s.D for s in ms.gp_damage_states),
-        " mapped_Dmax=",maximum(expected)," reduced_branches=",count(on.A_eff.<off.A_eff),
-        " current_max_difference=",maximum(abs.(on.I_e.-off.I_e)))
 end
 end

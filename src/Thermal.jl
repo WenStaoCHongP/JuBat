@@ -24,8 +24,8 @@ function ThermalLumped(case::Case, variables::Dict{String, Union{Array{Float64},
         mesh_ne = case.mesh["negative electrode"]
         mesh_pe = case.mesh["positive electrode"]
         mesh_sp = case.mesh["separator"]
-        sig_n_eff = param.NE.sig * param.NE.eps_s
-        sig_p_eff = param.PE.sig * param.PE.eps_s
+        sig_n_eff = param.NE.sig(T) * param.NE.eps_s^param.NE.brugg_s
+        sig_p_eff = param.PE.sig(T) * param.PE.eps_s^param.PE.brugg_s
         kappa_ne_gs = param.EL.kappa(ce_n_gs, T) * param.NE.eps ^ param.NE.brugg
         kappa_pe_gs = param.EL.kappa(ce_p_gs, T) * param.PE.eps ^ param.PE.brugg
         kappa_sp_gs = param.EL.kappa(ce_sp_gs, T) * param.SP.eps ^ param.SP.brugg
@@ -36,7 +36,9 @@ function ThermalLumped(case::Case, variables::Dict{String, Union{Array{Float64},
         R_EL = param.NE.thickness / (3.0 * kappa_ne_av) + param.SP.thickness / kappa_sp_av + param.PE.thickness / (3.0 * kappa_pe_av)
         csn_av = IntV(ce_n_gs, mesh_ne) / param.NE.thickness
         csp_av = IntV(ce_p_gs, mesh_pe) / param.PE.thickness
-        dphi_e = 2.0 * T * (1 - param.EL.tplus) * (csp_av - csn_av) / param.EL.ce0 - I_app * R_EL - dphi_S
+        # Evaluate the transference number at the concentration used for linearization.
+        tplus = param.EL.tplus(param.EL.ce0, T)
+        dphi_e = 2.0 * T * (1 - tplus) * (csp_av - csn_av) / param.EL.ce0 - I_app * R_EL - dphi_S
         Q_ohm = -I_app * dphi_e
         Q_rxn = abs(I_app * (eta_p - eta_n) ) # reaction heat is always positive
         Q_rev = -I_app * T * (param.PE.dUdT(csp_surf) - param.NE.dUdT(csn_surf))
@@ -58,8 +60,8 @@ function ThermalLumped(case::Case, variables::Dict{String, Union{Array{Float64},
         dphis_n_dx_gs = sum(mesh_ne.gs.dNidx .* phis_n[mesh_ne.element[mesh_ne.gs.ele,:]], dims=2)
         dphis_p_dx_gs = sum(mesh_pe.gs.dNidx .* phis_p[mesh_pe.element[mesh_pe.gs.ele,:]], dims=2)
         dphie_dx_gs = sum(mesh_el.gs.dNidx .* phie[mesh_el.element[mesh_el.gs.ele,:]], dims=2)
-        sig_n_eff =  param.NE.sig * param.NE.eps_s
-        sig_p_eff =  param.PE.sig * param.PE.eps_s
+        sig_n_eff = param.NE.sig(T) * param.NE.eps_s^param.NE.brugg_s
+        sig_p_eff = param.PE.sig(T) * param.PE.eps_s^param.PE.brugg_s
         Q_ohm_n = IntV(sig_n_eff * dphis_n_dx_gs .^ 2, mesh_ne) 
         Q_ohm_p = IntV(sig_p_eff * dphis_p_dx_gs .^ 2, mesh_pe)
         ce = variables["electrolyte lithium concentration"]
@@ -70,7 +72,8 @@ function ThermalLumped(case::Case, variables::Dict{String, Union{Array{Float64},
         tau_sp = param.SP.eps ^ param.SP.brugg * ones(case.opt.Ns * mesh_el.gs.order, 1)
         tau_el = [tau_ne; tau_sp; tau_pe]
         kappa_e_eff = param.EL.kappa(ce_gs,T) .* tau_el
-        Q_ohm_e = IntV(kappa_e_eff .* dphie_dx_gs .^ 2 - 2 * kappa_e_eff * T *  (1 - param.EL.tplus) .* param.EL.dlnf_dlnc(ce_gs) ./ ce_gs .* dcedx_gs .* dphie_dx_gs, mesh_el)
+        tplus = param.EL.tplus(ce_gs, T)
+        Q_ohm_e = IntV(kappa_e_eff .* dphie_dx_gs .^ 2 - 2 * kappa_e_eff * T .* (1 .- tplus) .* param.EL.dlnf_dlnc(ce_gs, T) ./ ce_gs .* dcedx_gs .* dphie_dx_gs, mesh_el)
         Q_ohm = Q_ohm_n + Q_ohm_p + Q_ohm_e
     end
     Q_in = Q_rxn + Q_ohm + Q_rev

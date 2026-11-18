@@ -3,7 +3,6 @@ isdefined(Main,:fixture_c) || include(joinpath(@__DIR__,"..","tools","validate_c
 @testset "Enabled CZM cannot silently lose its topology" begin
     c=fixture_c("export")
     c.opt.czm.enabled=true
-    c.opt.czm.area_loss_enabled=false
     old=(y=[123.0],mech=nothing,t_global=7.0)
     history=Dict("sentinel"=>[9.0])
     runtime=Dict{String,Any}("accepted"=>old,"history"=>history)

@@ -134,7 +134,7 @@ end
     @test isequal(numerical_result(same.solve_result),numerical_result(other.solve_result))
 end
 
-@testset "C constitutive nonzero damage seed feeds actual area ON branches" begin
+@testset "C constitutive nonzero damage seed survives model evaluation" begin
     c=fixture_c("gp");m=c.mesh["czm"];ms=JuBat.MechState(m)
     G=JuBat.gp_history_for_step(ms,m)
     e=1;ip=JuBat.collector_params(c.param,m.cohesive_elements[e].interface_type)
@@ -146,9 +146,10 @@ end
     ms.damage_states=JuBat.aggregate_gp_damage_states(G,JuBat.NCweight(m.czm_submesh.mesh_bonded.gs.order)[1])
     a=(y=copy((c.opt.per_element_spme ? JuBat.ModelInitialisation_MultiSPMe(c) : JuBat.ModelInitialisation(c))),mech=deepcopy(ms),t_global=0.0);before=state_numbers(a)
     vars=JuBat.CallModel(c,copy(a.y),0.0;jacobi="update",mech=a.mech)[4]
-    expected=JuBat.map_czm_damage_to_thermal(m,a.mech.damage_states,size(c.mesh["thermal2D"].element,1))
-    @test maximum(expected)>0
-    @test vars["thermal2D effective area"]==c.mesh["thermal2D element area"].*(1.0.-expected)
+    expected=JuBat.map_czm_damage_to_thermal(m,a.mech.damage_states,size(c.mesh["thermal2D"].element,1),c.param)
+    @test max(maximum(expected.Dp), maximum(expected.Dn))>0
+    areas=c.mesh["thermal2D element area"]
+    @test vars["thermal2D branch material fraction"]==areas./sum(areas)
     r=JuBat.solve_phase(c,JuBat.PHASE_REST,0.02,a;dt_range=[0.01,0.01])
     @test all(n.D>=old.D for (n,old) in zip(r.final_state.mech.gp_damage_states,a.mech.gp_damage_states))
     @test r.final_state.mech.mechanics_initialized

@@ -1,5 +1,7 @@
 # Replay the archived first-phase failure and compare public functions at that state.
 using Test, LinearAlgebra, Statistics, Serialization, TOML, Printf
+# Serialized replay needs its original source identity. Current-model regressions require
+# an explicitly rebuilt case/input; never restore missing geometry or options with defaults.
 include(joinpath(@__DIR__, "..", "src", "JuBat.jl"))
 
 const OUT_VOLTAGE = normpath(joinpath(@__DIR__, "..", "output", "test_review_p1_voltage_consistency"))
@@ -35,7 +37,7 @@ function compare_voltage_state(record)
     variables = JuBat.StandardVariables(c, 1)
     vars, currents, vc = JuBat.solve_branch_currents(c, variables,
         t, event.I_total, event.areas, event.Te_prev, nothing;
-        D_elem=event.D_elem, yt_chem=local_y)
+        yt_chem=local_y, electrical=JuBat.electrical_resistance_data(c,saved.accepted.mech))
     # Replayed diagnostics are explicitly distinguished from the actual event.
     @test vc == event.Vc
     @test currents == event.I_e
@@ -56,6 +58,8 @@ function compare_voltage_state(record)
         delta = (2 / 3) * (sn * c.param.NE.Omega - sp * c.param.PE.Omega)
         stressed = JuBat.Mechanicaloutput(c, base)
         vm = stressed["cell voltage"]
+        series_drop = (vars["thermal2D collector voltage drop"][e] +
+            vars["thermal2D contact voltage drop"][e])
         _, _, _, actual = JuBat.SPMe(c, yt, t; e=e,
             I_e=current, T_e=temperature, jacobi="update",
             workspace=JuBat.create_element_workspace(c))
@@ -68,7 +72,7 @@ function compare_voltage_state(record)
             stress_delta=delta, base_minus_branch=vbase-vb,
             mechanical_minus_base=vm-vbase, element_minus_mechanical=actual["cell voltage"]-vm,
             stress_identity_error=(vm-vbase)-delta,
-            branch_residual=vb-vc, local_residual=actual["cell voltage"]-vc)
+            branch_residual=vb-series_drop-vc, local_residual=actual["cell voltage"]-series_drop-vc)
     end
     open(joinpath(OUT_VOLTAGE, "branch_components.csv"), "w") do io
         println(io, join(string.(keys(first(rows))), ","))
@@ -94,7 +98,7 @@ function compare_voltage_state(record)
             "iterations" => vars["thermal2D Vsolve iters"],
             "active_elements" => vars["thermal2D n_active_elements"],
             "Vc_actual_equal" => vc == event.Vc, "I_actual_equal" => currents == event.I_e,
-            "current_residual" => sum(vars["thermal2D branch area factor"] .* currents) - event.I_total,
+            "current_residual" => sum(vars["thermal2D branch material fraction"] .* currents) - event.I_total,
             "max_branch_residual" => maximum(abs(r.branch_residual) for r in active)),
         "component_errors" => Dict(
             "max_base_minus_branch" => maximum(abs(r.base_minus_branch) for r in active),
@@ -129,14 +133,16 @@ function instant_voltage_check(c, y, t, label)
     areas = c.mesh["thermal2D element area"]
     total = c.opt.Current(t*c.param.scale.t0)/c.param.scale.I_typ
     vars, currents, vc = JuBat.solve_branch_currents(c, JuBat.StandardVariables(c,1),
-        t, total, areas, te, nothing; D_elem=nothing, yt_chem=local_y)
+        t, total, areas, te, nothing; yt_chem=local_y,
+        electrical=JuBat.electrical_resistance_data(c,nothing))
     local_v = zeros(ne); zero_v = zeros(ne); delta = zeros(ne); derivative = zeros(ne)
     stress_types = Set{String}()
     for e in 1:ne
         _, _, _, v = JuBat.SPMe(c, local_y[e], t; e=e,
             I_e=currents[e], T_e=te[e], jacobi="update",
             workspace=JuBat.create_element_workspace(c))
-        local_v[e] = v["cell voltage"]
+        local_v[e] = v["cell voltage"] - (vars["thermal2D collector voltage drop"][e] +
+            vars["thermal2D contact voltage drop"][e])
         pref = JuBat.compute_prefactors(v, c.param, c.mesh["negative electrode"],
             c.mesh["positive electrode"], c.mesh["separator"])
         coeff = JuBat.compute_element_coefficients(te[e], c.param, pref, c.param.cell.T0)
@@ -155,8 +161,8 @@ function instant_voltage_check(c, y, t, label)
     active = vars["thermal2D active_mask"] .== 1.0
     metrics = Dict{String,Any}("mode" => c.opt.mechanicalmodel,
         "max_local_residual" => maximum(abs.(local_v[active].-vc)),
-        "current_residual" => sum(vars["thermal2D branch area factor"].*currents)-total,
-        "max_zero_current_C1_error" => maximum(abs.(zero_v.-vars["thermal2D element OCV"]./c.param.scale.phi)),
+        "current_residual" => sum(vars["thermal2D branch material fraction"].*currents)-total,
+        "max_zero_current_C1_error" => maximum(abs.(zero_v.-vars["thermal2D element OCV"])),
         "stress_delta_range" => maximum(delta)-minimum(delta),
         "first_stress_delta" => first(delta), "other_stress_delta_max" => maximum(delta[2:end]),
         "max_dVdI" => maximum(derivative),

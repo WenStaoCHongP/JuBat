@@ -39,19 +39,21 @@
     theta_0::Float64 = 0
     thickness::Float64 = 0
     lambda::Float64 = 0
-    Ds::Float64 = 0
+    Ds::Function = (x, T) -> 0.0  # particle diffusivity [m²/s] at stoichiometry x and T_K
     rho::Float64 = 0
     heat_Q::Float64 = 0
     eps::Float64 = 0
     eps_fi::Float64 = 0
     eps_s::Float64 = 0
     brugg::Float64 = 0
+    brugg_s::Float64 = 1  # exponent for solid conductivity; zero for measured effective σ
     k::Float64 = 0
+    i0::Union{Nothing,Function} = nothing  # nothing selects the legacy k law; otherwise i0(ce_SI,sto,T_K) [A/m²]
     cs_max::Float64 = 0
     cs0::Float64 = 0
     rs::Float64 = 0
     as::Float64 = 0
-    sig::Float64 = 0
+    sig::Function = T -> 0.0  # electronic conductivity [S/m] at T_K
     # Mechanical/thermal properties for stress
     E::Float64 = 0            # Young's modulus [Pa]
     nu::Float64 = 0           # Poisson's ratio [-]
@@ -120,10 +122,10 @@ end
 @with_kw mutable struct Electrolyte
     De::Function = (x,y=0)-> 0
     kappa::Function = (x,y=0)-> 0
-    dlnf_dlnc::Function = (x,y=0)-> 0
+    dlnf_dlnc::Function = (ce, T) -> 0.0  # thermodynamic factor χ(ce_SI,T_K), including the ideal contribution
     rho::Float64 = 0 
     heat_Q::Float64 = 0
-    tplus::Float64 = 0
+    tplus::Function = Returns(0.0)  # tplus(ce_SI,T_K)
     ce0::Float64 = 0
     Eac_D::Float64 = 0
     Eac_k::Float64 = 0
@@ -353,13 +355,13 @@ function NormaliseParam(param_dim::Params)
     param.PE.theta_0 = param_dim.PE.theta_0
     param.PE.cs0 = param_dim.PE.cs0 / param_dim.PE.cs_max
     param.PE.thickness = param_dim.PE.thickness / param.scale.L 
-    param.PE.Ds = param_dim.PE.Ds / param.scale.Ds_p
+    param.PE.Ds = (x, T) -> Base.invokelatest(param_dim.PE.Ds, x, T * param.scale.T_ref) / param.scale.Ds_p
     param.PE.eps = param_dim.PE.eps
     param.PE.eps_fi = param_dim.PE.eps_fi
     param.PE.brugg = param_dim.PE.brugg
     param.PE.k = param_dim.PE.k / param.scale.k_p
     param.PE.rs = param_dim.PE.rs / param.scale.r0
-    param.PE.sig = param_dim.PE.sig / param.scale.sig
+    param.PE.sig = T -> Base.invokelatest(param_dim.PE.sig, T * param.scale.T_ref) / param.scale.sig
     param.PE.E = param_dim.PE.E / param_dim.scale.E_p
     param.PE.E_coat  = param_dim.PE.E_coat  / param.scale.E_coat
     param.PE.nu_coat = param_dim.PE.nu_coat
@@ -377,6 +379,10 @@ function NormaliseParam(param_dim::Params)
     param.PE.as = param_dim.PE.as / param.scale.a0
     param.PE.Eac_D = param_dim.PE.Eac_D / param.scale.R / param.scale.T_ref
     param.PE.Eac_k = param_dim.PE.Eac_k / param.scale.R / param.scale.T_ref
+    if param_dim.PE.i0 !== nothing
+        param.PE.i0 = (ce, sto, T) -> Base.invokelatest(param_dim.PE.i0, ce * param.scale.ce, sto,
+            T * param.scale.T_ref) / param.scale.j
+    end
     param.PE.lambda = param_dim.PE.lambda / param.scale.lambda
     param.PE.rho = param_dim.PE.rho / param.scale.rho
     param.PE.heat_Q = param_dim.PE.heat_Q * param.scale.rho * param.scale.L^3 * param.scale.T_ref / (param.scale.t0 * param.scale.phi * param.scale.I_typ)
@@ -386,13 +392,13 @@ function NormaliseParam(param_dim::Params)
     param.NE.theta_0 = param_dim.NE.theta_0
     param.NE.cs0 = param_dim.NE.cs0 / param_dim.NE.cs_max
     param.NE.thickness = param_dim.NE.thickness / param.scale.L
-    param.NE.Ds = param_dim.NE.Ds / param.scale.Ds_n
+    param.NE.Ds = (x, T) -> Base.invokelatest(param_dim.NE.Ds, x, T * param.scale.T_ref) / param.scale.Ds_n
     param.NE.eps = param_dim.NE.eps
     param.NE.eps_fi = param_dim.NE.eps_fi
     param.NE.brugg = param_dim.NE.brugg
     param.NE.k = param_dim.NE.k / param.scale.k_n
     param.NE.rs = param_dim.NE.rs / param.scale.r0
-    param.NE.sig = param_dim.NE.sig / param.scale.sig
+    param.NE.sig = T -> Base.invokelatest(param_dim.NE.sig, T * param.scale.T_ref) / param.scale.sig
     param.NE.E = param_dim.NE.E / param_dim.scale.E_n
     param.NE.E_coat  = param_dim.NE.E_coat  / param.scale.E_coat
     param.NE.nu_coat = param_dim.NE.nu_coat
@@ -410,6 +416,10 @@ function NormaliseParam(param_dim::Params)
     param.NE.as = param_dim.NE.as / param.scale.a0
     param.NE.Eac_D = param_dim.NE.Eac_D / param.scale.R / param.scale.T_ref
     param.NE.Eac_k = param_dim.NE.Eac_k / param.scale.R / param.scale.T_ref
+    if param_dim.NE.i0 !== nothing
+        param.NE.i0 = (ce, sto, T) -> Base.invokelatest(param_dim.NE.i0, ce * param.scale.ce, sto,
+            T * param.scale.T_ref) / param.scale.j
+    end
     param.NE.lambda = param_dim.NE.lambda / param.scale.lambda
     param.NE.rho = param_dim.NE.rho / param.scale.rho
     param.NE.heat_Q = param_dim.NE.heat_Q * param.scale.rho * param.scale.L^3 * param.scale.T_ref / (param.scale.t0 * param.scale.phi * param.scale.I_typ)
@@ -465,7 +475,10 @@ function NormaliseParam(param_dim::Params)
     # electrolyte (wrap with invokelatest to avoid world-age issues for closures from parameters)
     param.EL.De = (x, y=1)-> Base.invokelatest(param_dim.EL.De, x * param.scale.ce, y * param.scale.T_ref) / param.scale.De
     param.EL.kappa = (x, y=1)-> Base.invokelatest(param_dim.EL.kappa, x * param.scale.ce, y * param.scale.T_ref) / param.scale.kappa
-    param.EL.tplus = param_dim.EL.tplus
+    param.EL.dlnf_dlnc = (x, T) -> Base.invokelatest(param_dim.EL.dlnf_dlnc, x * param.scale.ce, T * param.scale.T_ref)
+    if !(param_dim.EL.tplus isa Returns)
+        param.EL.tplus = (x, T) -> Base.invokelatest(param_dim.EL.tplus, x * param.scale.ce, T * param.scale.T_ref)
+    end
     param.EL.ce0 = param_dim.EL.ce0 / param.scale.ce
 
     # cell

@@ -405,11 +405,13 @@ function jellyroll_tab_node_groups(mesh, param)
 
             theta_start = leading ? theta0 : theta0 - delta_theta
             theta_end = leading ? theta0 + delta_theta : theta0
+            # Absorb inverse-coordinate rounding at closed endpoints, not physical tab width.
+            theta_tol = 8eps(Float64) * max(1.0, abs(theta_start), abs(theta_end))
             group = Int[]
             for i in 1:nn
                 r = hypot(mesh.node[i,1], mesh.node[i,2])
                 theta_cum_i = theta_cum[i]
-                if (Rin - 1e-8 <= r <= Rout + 1e-8) && (theta_start <= theta_cum_i <= theta_end)
+                if (Rin - 1e-8 <= r <= Rout + 1e-8) && (theta_start - theta_tol <= theta_cum_i <= theta_end + theta_tol)
                     i in seen || (push!(group, i); push!(seen, i))
                 end
             end

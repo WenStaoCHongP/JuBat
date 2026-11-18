@@ -13,9 +13,10 @@ function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Noth
         theta_Mn = 0.0
         theta_Mp = 0.0
     end
-    csn_gs = variables["negative particle concentration at gauss point"]
-    csp_gs = variables["positive particle concentration at gauss point"]
     param = case.param
+    T = variables["temperature"]
+    mesh_np = case.mesh["negative particle"]
+    mesh_pp = case.mesh["positive particle"]
     if thermal_distributed
         M_np = case.mesh["SPMe M_np"]
         M_pp = case.mesh["SPMe M_pp"]
@@ -23,24 +24,23 @@ function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Noth
             K_np = case.mesh["SPMe K_np none"]
             K_pp = case.mesh["SPMe K_pp none"]
         else
-            mesh_np = case.mesh["negative particle"]
-            mesh_pp = case.mesh["positive particle"]
-            K_np = electrode_diffusion_stiffness(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn, variables["temperature"])
-            K_pp = electrode_diffusion_stiffness(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp, variables["temperature"])
+            csn_gs = sum(mesh_np.gs.Ni .* variables["negative particle lithium concentration"][mesh_np.element[mesh_np.gs.ele,:]], dims=2)
+            csp_gs = sum(mesh_pp.gs.Ni .* variables["positive particle lithium concentration"][mesh_pp.element[mesh_pp.gs.ele,:]], dims=2)
+            K_np = electrode_diffusion_stiffness(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn, T)
+            K_pp = electrode_diffusion_stiffness(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp, T)
         end
-    # 单 SPMe 缓存已归一化，直接复用；不与分布式单元缓存混用。
-    # full 的 K 依赖当前温度与浓度，不能复用旧矩阵。
+    # 单 SPMe 缓存已归一化，直接复用。
     elseif jacobi == "constant" && case.opt.mechanicalmodel != "full" && param.NE.M_d != []
         M_np = param.NE.M_d
         K_np = param.NE.K_d
         M_pp = param.PE.M_d
         K_pp = param.PE.K_d
     else
-        mesh_np = case.mesh["negative particle"]
-        mesh_pp = case.mesh["positive particle"]
+        csn_gs = sum(mesh_np.gs.Ni .* variables["negative particle lithium concentration"][mesh_np.element[mesh_np.gs.ele,:]], dims=2)
+        csp_gs = sum(mesh_pp.gs.Ni .* variables["positive particle lithium concentration"][mesh_pp.element[mesh_pp.gs.ele,:]], dims=2)
         if case.opt.mechanicalmodel == "full"
-            M_np, K_np = ElectrodeDiffusion(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn, variables["temperature"])
-            M_pp, K_pp = ElectrodeDiffusion(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp, variables["temperature"])
+            M_np, K_np = ElectrodeDiffusion(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn, T)
+            M_pp, K_pp = ElectrodeDiffusion(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp, T)
         else
             M_np, K_np = ElectrodeDiffusion(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn)
             M_pp, K_pp = ElectrodeDiffusion(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp)
@@ -77,9 +77,12 @@ function initialize_spme_matrices!(case::Case)
     shape_sp = (length(case.mesh["separator"].gs.ele), 1)
     shape_pe = (length(case.mesh["positive electrode"].gs.ele), 1)
     case.mesh["SPMe M_el"] = electrolyte_diffusion_mass(param, mesh_el, mesh_el.nlen, shape_ne, shape_sp, shape_pe) .* param.scale.te / case.param_dim.scale.t0
-    # 预存无应力常数 K，支持 full case 的现有 deepcopy→none 对照；full 路径不消费它。
-    case.mesh["SPMe K_np none"] = electrode_diffusion_stiffness(mesh_np, mesh_np.nlen, param.NE.Ds * Arrhenius(param.NE.Eac_D, 1.0))
-    case.mesh["SPMe K_pp none"] = electrode_diffusion_stiffness(mesh_pp, mesh_pp.nlen, param.PE.Ds * Arrhenius(param.PE.Eac_D, 1.0))
+    # 旧 none 固定扩散矩阵以参数 cs0 为参考，供旧材料的 full→none 对照。
+    # full 路径按当前状态装配，不读取这两项。
+    Ds_n = param.NE.Ds(param.NE.cs0, 1.0) * Arrhenius(param.NE.Eac_D, 1.0)
+    Ds_p = param.PE.Ds(param.PE.cs0, 1.0) * Arrhenius(param.PE.Eac_D, 1.0)
+    case.mesh["SPMe K_np none"] = electrode_diffusion_stiffness(mesh_np, mesh_np.nlen, Ds_n)
+    case.mesh["SPMe K_pp none"] = electrode_diffusion_stiffness(mesh_pp, mesh_pp.nlen, Ds_p)
     return case
 end
 
@@ -92,18 +95,31 @@ function SPMe_BC(case::Case, variables::Dict{String, Union{Array{Float64},Float6
     flux_pp = zeros(Float64, case.mesh["positive particle"].nlen)
     flux_pp[end] = - j_p * param.PE.rs^2
 
-    # electrolyte source term
     mesh_el = case.mesh["electrolyte"]
     coeff = mesh_el.gs.weight .* mesh_el.gs.detJ
     v_ne = collect(1:case.opt.Nn * mesh_el.gs.order)
     v_sp = case.opt.Nn * mesh_el.gs.order .+ collect(1:case.opt.Ns * mesh_el.gs.order)
     v_pe = (case.opt.Nn + case.opt.Ns) * mesh_el.gs.order .+ collect(1:case.opt.Np * mesh_el.gs.order)
-    coeff[v_ne] .*= (1 - param.EL.tplus) * param.NE.as .* j_n
-    coeff[v_sp] .*= 0
-    coeff[v_pe] .*= (1 - param.EL.tplus) * param.PE.as .* j_p
-
-    Vi = mesh_el.element[mesh_el.gs.ele,:]
-    flux_el = Assemble1D(Vi, mesh_el.gs.Ni, coeff, mesh_el.nlen)
+    Vi = mesh_el.element[mesh_el.gs.ele, :]
+    tplus = param.EL.tplus
+    flux_el = if tplus isa Returns
+        tplus = tplus()
+        coeff[v_ne] .*= (1 - tplus) * param.NE.as .* j_n
+        coeff[v_sp] .*= 0
+        coeff[v_pe] .*= (1 - tplus) * param.PE.as .* j_p
+        Assemble1D(Vi, mesh_el.gs.Ni, coeff, mesh_el.nlen)
+    else
+        ce = vec(vcat(variables["electrolyte lithium concentration at negative electrode Gauss point"],
+            variables["electrolyte lithium concentration at separator Gauss point"],
+            variables["electrolyte lithium concentration at positive electrode Gauss point"]))
+        tplus = tplus(ce, variables["temperature"])
+        i_e = similar(coeff)
+        # Integrate each electrode reaction from its collector, where i_e = 0.
+        i_e[v_ne] .= param.NE.as * j_n .* mesh_el.gs.x[v_ne, 1]
+        i_e[v_sp] .= param.NE.as * j_n * param.NE.thickness
+        i_e[v_pe] .= param.PE.as * j_p .* (mesh_el.gs.x[v_pe, 1] .- mesh_el.node[end, 1])
+        Assemble1D(Vi, mesh_el.gs.dNidx, -coeff .* (1 .- tplus) .* i_e, mesh_el.nlen)
+    end
     flux = vcat(flux_np, flux_pp, flux_el)
     return flux
 end
@@ -129,9 +145,7 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
 
     j_n = I_app / param.NE.as / param.NE.thickness
     j_p = - I_app / param.PE.as / param.PE.thickness
-    mesh_ne = case.mesh["negative electrode"]
-    mesh_pe = case.mesh["positive electrode"]
-    mesh_sp = case.mesh["separator"]
+
     for i in ("negative particle lithium concentration",
         "positive particle lithium concentration",
         "negative particle surface lithium concentration",
@@ -152,51 +166,76 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
     end
     cn_surf = variables["negative particle surface lithium concentration"]
     cp_surf = variables["positive particle surface lithium concentration"]
-    ce_n = variables["electrolyte lithium concentration in negative electrode"]
-    ce_p = variables["electrolyte lithium concentration in positive electrode"]
-    ce_sp = variables["electrolyte lithium concentration in separator"]
+    isfinite(T) && T > 0.0 || throw(DomainError(T, "invalid SPMe absolute temperature"))
+    ne, pe = param.NE, param.PE
+    mesh_ne = case.mesh["negative electrode"]
+    mesh_sp = case.mesh["separator"]
+    mesh_pe = case.mesh["positive electrode"]
+    meshes = (mesh_ne, mesh_sp, mesh_pe)
+    cn = yt[case.index["negative particle surface lithium concentration"]]
+    cp = yt[case.index["positive particle surface lithium concentration"]]
+    ce = (yt[case.index["electrolyte lithium concentration in negative electrode"]],
+        yt[case.index["electrolyte lithium concentration in separator"]],
+        yt[case.index["electrolyte lithium concentration in positive electrode"]])
+    ce_gs = map((mesh, c) -> sum(mesh.gs.Ni .* c[mesh.element[mesh.gs.ele, :]], dims=2), meshes, ce)
+    ce_n_gs = ce_gs[1]
+    all(x -> isfinite(x) && x > 0.0, ce_n_gs) ||
+        throw(DomainError(ce_n_gs, "exchange current requires positive electrolyte concentration"))
+    all(x -> 0.0 < x < 1.0, cn) ||
+        throw(DomainError(cn, "inverse Butler–Volmer requires interior surface stoichiometry"))
+    j0_n_gs = if ne.i0 === nothing
+        ne.k * Arrhenius(ne.Eac_k, T, param.cell.T0) .* sqrt.(cn .* (1 .- cn) .* ce_n_gs)
+    else
+        ne.i0(ce_n_gs, cn, T)
+    end
+    j0_n = IntV(j0_n_gs, meshes[1]) / ne.thickness
 
-    ce_n_gs = sum(mesh_ne.gs.Ni .* ce_n[mesh_ne.element[mesh_ne.gs.ele, :]], dims = 2)
-    ce_p_gs = sum(mesh_pe.gs.Ni .* ce_p[mesh_pe.element[mesh_pe.gs.ele, :]], dims = 2)
-    ce_sp_gs = sum(mesh_sp.gs.Ni .* ce_sp[mesh_sp.element[mesh_sp.gs.ele, :]], dims = 2)
+    ce_p_gs = ce_gs[3]
+    all(x -> isfinite(x) && x > 0.0, ce_p_gs) ||
+        throw(DomainError(ce_p_gs, "exchange current requires positive electrolyte concentration"))
+    all(x -> 0.0 < x < 1.0, cp) ||
+        throw(DomainError(cp, "inverse Butler–Volmer requires interior surface stoichiometry"))
+    j0_p_gs = if pe.i0 === nothing
+        pe.k * Arrhenius(pe.Eac_k, T, param.cell.T0) .* sqrt.(cp .* (1 .- cp) .* ce_p_gs)
+    else
+        pe.i0(ce_p_gs, cp, T)
+    end
+    j0_p = IntV(j0_p_gs, meshes[3]) / pe.thickness
+    all(x -> isfinite(x) && x > 0.0, (j0_n, j0_p)) ||
+        throw(DomainError((j0_n, j0_p), "invalid electrode-average exchange current density"))
+    u_n = ne.U(cn) + (T - param.cell.T0) * ne.dUdT(cn)
+    u_p = pe.U(cp) + (T - param.cell.T0) * pe.dUdT(cp)
+    layers = (ne, param.SP, pe)
+    kappa_ne_av, kappa_sp_av, kappa_pe_av = map(layers, meshes, ce_gs) do layer, mesh, c
+        kappa_gs = param.EL.kappa(c, T) * layer.eps^layer.brugg
+        IntV(kappa_gs, mesh) / layer.thickness
+    end
+    R_EL = ne.thickness / (3.0 * kappa_ne_av) + param.SP.thickness / kappa_sp_av +
+        pe.thickness / (3.0 * kappa_pe_av)
+    ce_n_av = IntV(ce_n_gs, mesh_ne) / ne.thickness
+    ce_p_av = IntV(ce_p_gs, mesh_pe) / pe.thickness
+    tplus = param.EL.tplus(param.EL.ce0, T)
+    dphi_S = I_app / 3 * (ne.thickness / (ne.sig(T) * ne.eps_s^ne.brugg_s) +
+        pe.thickness / (pe.sig(T) * pe.eps_s^pe.brugg_s))
+    eta_n = 2.0 * T * asinh.(j_n / 2.0 / j0_n)
+    eta_p = 2.0 * T * asinh.(j_p / 2.0 / j0_p)
 
-    j0_n_gs =  param.NE.k * Arrhenius(param.NE.Eac_k, T) .* abs.(cn_surf .* (1.0 .- cn_surf) .* ce_n_gs) .^ 0.5
-    j0_p_gs =  param.PE.k * Arrhenius(param.PE.Eac_k, T) .* abs.(cp_surf .* (1.0 .- cp_surf) .* ce_p_gs) .^ 0.5
-    j0_n_av = IntV(j0_n_gs, mesh_ne) / param.NE.thickness
-    j0_p_av = IntV(j0_p_gs, mesh_pe) / param.PE.thickness
-    eta_n = 2.0 * T * asinh.(j_n / 2.0 / j0_n_av)
-    eta_p = 2.0 * T * asinh.(j_p / 2.0 / j0_p_av)
-
-    ## another implementation in pybamm
-    dphi_S = I_app / 3 * (param.NE.thickness / (param.NE.sig * param.NE.eps_s) + param.PE.thickness / (param.PE.sig * param.PE.eps_s))
-    kappa_ne_gs = param.EL.kappa(ce_n_gs, T) * param.NE.eps ^ param.NE.brugg
-    kappa_pe_gs = param.EL.kappa(ce_p_gs, T) * param.PE.eps ^ param.PE.brugg
-    kappa_sp_gs = param.EL.kappa(ce_sp_gs, T) * param.SP.eps ^ param.SP.brugg
-    kappa_ne_av = IntV(kappa_ne_gs, mesh_ne) / param.NE.thickness
-    kappa_pe_av = IntV(kappa_pe_gs, mesh_pe) / param.PE.thickness
-    kappa_sp_av = IntV(kappa_sp_gs, mesh_sp) / param.SP.thickness
-    R_EL = param.NE.thickness / (3.0 * kappa_ne_av) + param.SP.thickness / kappa_sp_av + param.PE.thickness / (3.0 * kappa_pe_av)
-    csn_av = IntV(ce_n_gs, mesh_ne) / param.NE.thickness
-    csp_av = IntV(ce_p_gs, mesh_pe) / param.PE.thickness
-    dphi_e = 2.0 * T * (1 - param.EL.tplus) * (csp_av - csn_av) / param.EL.ce0 - I_app * R_EL - dphi_S
-
-    u_n = param.NE.U(cn_surf) .+ (T .- case.param.cell.T0) .* param.NE.dUdT(cn_surf)
-    u_p = param.PE.U(cp_surf) .+ (T .- case.param.cell.T0) .* param.PE.dUdT(cp_surf)
+    dphi_e = 2.0 * T * (1 - tplus) * (ce_p_av - ce_n_av) / param.EL.ce0 - I_app * R_EL - dphi_S
     V_cell = u_p - u_n + eta_p - eta_n + dphi_e
     variables["negative particle surface lithium concentration"] = cn_surf
     variables["positive particle surface lithium concentration"] = cp_surf
     variables["cell voltage"] = V_cell[1]
-    variables["negative electrode exchange current density"] = j0_n_av
-    variables["positive electrode exchange current density"] = j0_p_av
+    variables["negative electrode exchange current density"] = j0_n
+    variables["positive electrode exchange current density"] = j0_p
     variables["negative electrode interfacial current density"] = j_n
     variables["positive electrode interfacial current density"] = j_p
     variables["negative electrode overpotential"] = eta_n
     variables["positive electrode overpotential"] = eta_p
     variables["negative electrode open circuit potential"] = u_n
     variables["positive electrode open circuit potential"] = u_p
-    variables["electrolyte lithium concentration at negative electrode Gauss point"] = ce_n_gs
-    variables["electrolyte lithium concentration at positive electrode Gauss point"] = ce_p_gs
-    variables["electrolyte lithium concentration at separator Gauss point"] = ce_sp_gs
+    variables["electrolyte lithium concentration at negative electrode Gauss point"] = ce_gs[1]
+    variables["electrolyte lithium concentration at separator Gauss point"] = ce_gs[2]
+    variables["electrolyte lithium concentration at positive electrode Gauss point"] = ce_gs[3]
     variables["time"] = t
     variables["temperature"] = T
     variables["cell current"] = case.opt.Current(t * case.param.scale.t0) / case.param_dim.cell.I1C

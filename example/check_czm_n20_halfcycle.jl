@@ -1,9 +1,9 @@
 # Observer diagnostics are retired; retain production phase results, accepted states and configured snapshots.
 #= Case 2 of czm_cycling_n20: one discharge/rest half-cycle, no charge phase.
 
-Usage: julia -t1 --startup-file=no --project=. example/check_czm_n20_halfcycle.jl RUN_ID [--source-metadata-only]
-Original setup/default parameters are shared; this entry only chooses two phases
-and saves their real states/results. It neither calibrates nor repairs the solver.
+Usage: julia -t1 --startup-file=no --project=. example/check_czm_n20_halfcycle.jl RUN_ID [--source-metadata-only] [--mix-heat] [--damage-onset]
+Uses Jellyroll_pyecn parameters for both the tab setup and the two-phase solve.
+Particle mixing heat is enabled with --mix-heat; the CZM model is unchanged.
 =#
 using Dates, SHA, Serialization, TOML, Statistics
 include(joinpath(@__DIR__, "czm_cycling_n20.jl"))
@@ -76,7 +76,7 @@ function phase_metrics(case,label,r)
     first_valid===nothing && error("No committed stress history")
     all(isnan,@view vm[1:first_valid-1]) || error("Invalid leading stress history")
     all(isfinite,@view vm[first_valid:end]) || error("Nonfinite committed stress history")
-    return (label,r.t_start,r.t_end,r.duration,r.V_start,r.V_end,r.capacity,
+    return (label,r.t_start,r.t_end,r.duration,r.V_start,r.V_end,isfinite(r.V_start),isfinite(r.V_end),r.capacity,
         sr["termination_reason"],r.T_max,r.T_mean_end,r.D_max,r.D_mean,
         maximum(s.D for s in gp),maximum(s.D_visc for s in gp),count(s->s.fractured,gp),
         minimum(hoop),maximum(hoop),minimum(shear),maximum(shear),maximum(@view vm[first_valid:end]),length(sr["time [s]"]))
@@ -84,8 +84,10 @@ end
 
 function main()
     metadata_only="--source-metadata-only" in ARGS
-    run_ids=filter(!=("--source-metadata-only"),ARGS)
-    length(run_ids)==1 || error("Supply one unique RUN_ID and optional --source-metadata-only")
+    mixing_heat="--mix-heat" in ARGS
+    pcc_strength_Pa="--damage-onset" in ARGS ? 6.60e6 : 6.97e6
+    run_ids=filter(arg->arg ∉ ("--source-metadata-only","--mix-heat","--damage-onset"),ARGS)
+    length(run_ids)==1 || error("Supply one unique RUN_ID and optional --source-metadata-only / --mix-heat / --damage-onset")
     outdir=normpath(joinpath(@__DIR__,"..","output","check_czm_n20_halfcycle",only(run_ids)))
     mkpath(outdir)
     # Enumerate and remove external JUBAT overrides. The shared setup then uses
@@ -95,10 +97,12 @@ function main()
         delete!(ENV,key)
     end
     head=source_identity(outdir;metadata_only=metadata_only)
-    probe=JuBat.ChooseCell("Jellyroll");tc=TAB_CASES[2]
+    cell_type="Jellyroll_pyecn"
+    probe=JuBat.ChooseCell(cell_type);tc=TAB_CASES[2]
     h_tab=probe.cell.h*probe.cell.cooling_surface/(2*4e-3*L_BASE)
     setup=build_tab_case(tc,theta_pos_for(tc.theta_kind,spiral_theta_range(probe)),h_tab,outdir,nothing;
-        n_theta=20,n_cycles=1,iter_method="gp_basic",tau_seconds="5")
+        n_theta=20,n_cycles=1,iter_method="gp_basic",tau_seconds="5",mixing_heat=mixing_heat,
+        cell_type=cell_type,pcc_strength_Pa=pcc_strength_Pa)
     case=setup.case
     metadata=Dict("head"=>head,"julia_version"=>string(VERSION),
         "julia_threads"=>Threads.nthreads(),"external_JUBAT_removed"=>external,
@@ -106,7 +110,7 @@ function main()
         "phase_order"=>["discharge","rest1"],"requested_seconds"=>[1800.0,600.0],
         "source_evidence_mode"=>metadata_only ? "metadata_only" : "diff_and_parent_script",
         "workspace_diff_path"=>metadata_only ? normpath(joinpath(@__DIR__,"..","docs","validation","task75","candidate_final.diff")) : "",
-        "case"=>2,
+        "case"=>2,"cell_type"=>cell_type,"mixing_heat"=>case.opt.mix,
         "interface_parameters"=>Dict(name=>Dict("sigma_max_Pa"=>ip.σ_max,"tau_max_Pa"=>ip.τ_max,
             "K_n_Pa_per_m"=>ip.K_n,"K_t_Pa_per_m"=>ip.K_t,
             "G_c_J_per_m2"=>ip.G_c,"G_c_t_J_per_m2"=>ip.G_c_t)
@@ -130,7 +134,7 @@ function main()
     snaps=JuBat.CZMSnapshot[]
     current_label=Ref("discharge")
     summary=open(joinpath(outdir,"phase_summary.csv"),"w")
-    println(summary,"phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,capacity_Ah,termination_reason,T_max_K,T_mean_end_K,D_max_element,D_mean_element,D_max_gp,Dv_max_gp,n_fractured_gp,hoop_min_Pa,hoop_max_Pa,shear_min_Pa,shear_max_Pa,recovered_element_vm_max_history_Pa,n_recorded_times")
+    println(summary,"phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,V_start_valid,V_end_valid,capacity_Ah,termination_reason,T_max_K,T_mean_end_K,D_max_element,D_mean_element,D_max_gp,Dv_max_gp,n_fractured_gp,hoop_min_Pa,hoop_max_Pa,shear_min_Pa,shear_max_Pa,recovered_element_vm_max_history_Pa,n_recorded_times")
     try
         state=initial
         for (label,kind,duration) in (("discharge",JuBat.PHASE_DISCHARGE,1800.0),("rest1",JuBat.PHASE_REST,600.0))

@@ -48,24 +48,12 @@ function derivative_centered(t::Vector{Float64}, y::Vector{Float64})
     return dy
 end
 
-function get_outer_edges(mesh, param)
-    # 使用 JuBat 内置的边界节点识别函数
-    is_inner, is_outer = JuBat.identify_boundary_nodes(mesh, param)
-
-    seen = Set{Tuple{Int, Int}}()
-    edges = Tuple{Int, Int}[]
-
-    @inbounds for e in 1:size(mesh.element, 1)
-        n1, n2, n3, n4 = mesh.element[e, :]
-        for (a, b) in ((n1, n2), (n2, n3), (n3, n4), (n4, n1))
-            if is_outer[a] && is_outer[b]
-                key = minmax(a, b)
-                if !(key in seen)
-                    push!(seen, key)
-                    push!(edges, key)
-                end
-            end
-        end
+function get_outer_edges(case)
+    edges = case.mesh["thermal2D boundary edges"].edges
+    is_outer = falses(case.mesh["thermal2D"].nlen)
+    for (a, b) in edges
+        is_outer[a] = true
+        is_outer[b] = true
     end
     return edges, is_outer
 end
@@ -140,7 +128,7 @@ function run_distributed2d_result()
     h = case.param_dim.cell.h
     Tamb = case.param_dim.cell.T_amb
     Rout = case.param_dim.cell.Rout
-    outer_edges, is_outer = get_outer_edges(mesh, case.param)
+    outer_edges, is_outer = get_outer_edges(case)
 
     # 调试输出：检查边界边识别
     r_nodes = sqrt.(mesh.node[:, 1].^2 .+ mesh.node[:, 2].^2)

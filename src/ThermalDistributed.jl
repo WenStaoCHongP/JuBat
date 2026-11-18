@@ -350,8 +350,7 @@ function compute_heat_sources(case::Case, variables::Dict,variables_elems::Vecto
 
     # 材料参数（已无量纲）
     as_n, as_p = param.NE.as, param.PE.as
-    sig_n_eff = param.NE.sig * param.NE.eps_s
-    sig_p_eff = param.PE.sig * param.PE.eps_s
+
 
     q_total = zeros(Float64, ne)
 
@@ -364,25 +363,22 @@ function compute_heat_sources(case::Case, variables::Dict,variables_elems::Vecto
         j_p = vars_e["positive electrode interfacial current density"]
         cn_surf = vars_e["negative particle surface lithium concentration"][1]
         cp_surf = vars_e["positive particle surface lithium concentration"][end]
+        T = T_e[e]
+        I_local = I_e[e]
+        sig_n_eff = param.NE.sig(T) * param.NE.eps_s^param.NE.brugg_s
+        sig_p_eff = param.PE.sig(T) * param.PE.eps_s^param.PE.brugg_s
         ce_n_gs = vars_e["electrolyte lithium concentration at negative electrode Gauss point"]
         ce_p_gs = vars_e["electrolyte lithium concentration at positive electrode Gauss point"]
         ce_sp_gs = vars_e["electrolyte lithium concentration at separator Gauss point"]
         mesh_ne = case.mesh["negative electrode"]
         mesh_pe = case.mesh["positive electrode"]
         mesh_sp = case.mesh["separator"]
-
-        T = T_e[e]
-        I_local = I_e[e]
-
-        # 电导率（温度相关，无量纲）
-        kappa_ne_gs = param.EL.kappa(ce_n_gs, T) * param.NE.eps ^ param.NE.brugg
-        kappa_pe_gs = param.EL.kappa(ce_p_gs, T) * param.PE.eps ^ param.PE.brugg
-        kappa_sp_gs = param.EL.kappa(ce_sp_gs, T) * param.SP.eps ^ param.SP.brugg
+        kappa_ne_gs = param.EL.kappa(ce_n_gs, T) * param.NE.eps^param.NE.brugg
+        kappa_pe_gs = param.EL.kappa(ce_p_gs, T) * param.PE.eps^param.PE.brugg
+        kappa_sp_gs = param.EL.kappa(ce_sp_gs, T) * param.SP.eps^param.SP.brugg
         kappa_ne_av = IntV(kappa_ne_gs, mesh_ne) / param.NE.thickness
         kappa_pe_av = IntV(kappa_pe_gs, mesh_pe) / param.PE.thickness
         kappa_sp_av = IntV(kappa_sp_gs, mesh_sp) / param.SP.thickness
-        csn_av = IntV(ce_n_gs, mesh_ne) / param.NE.thickness
-        csp_av = IntV(ce_p_gs, mesh_pe) / param.PE.thickness
         # 计算各层热源分量（无量纲）
         # 负极层
         Q_rxn_NE = as_n * abs(j_n) * abs(eta_n)
@@ -405,7 +401,11 @@ function compute_heat_sources(case::Case, variables::Dict,variables_elems::Vecto
         Q_ncc = collector_power_n[e] / (V_th * fks[e,5])
 
         #电解液修正
-        Q_EL = -I_local * 2.0 * T * (1 - param.EL.tplus) * (csp_av - csn_av) / param.EL.ce0
+        ce_n_av = IntV(ce_n_gs, mesh_ne) / param.NE.thickness
+        ce_p_av = IntV(ce_p_gs, mesh_pe) / param.PE.thickness
+        tplus = param.EL.tplus(param.EL.ce0, T)
+        Vconc = 2.0 * T * (1 - tplus) * (ce_p_av - ce_n_av) / param.EL.ce0
+        Q_EL = -I_local * Vconc
 
         # 按层权重分配并存储（无量纲）
         q_rxn_ne[e] = fks[e,1] * Q_rxn_NE
@@ -471,17 +471,16 @@ function compute_heat_sources(case::Case, variables::Dict,variables_elems::Vecto
     return variables
 end
 
-# Gibbs-form mixing term in the existing source stage. SetCase restricts ON to the none diffusion operator.
+# Gibbs-form particle mixing uses base diffusivity at the existing source stage.
 function particle_mixing_heat_source(electrode::Electrode, mesh::Mesh, c::AbstractVector{Float64}, T::Float64, T0::Float64)
     c_local = c[mesh.element[mesh.gs.ele,:]]
     c_gp = vec(sum(mesh.gs.Ni .* c_local; dims=2))
     gradient = vec(sum(mesh.gs.dNidx .* c_local; dims=2))
-    # PyBaMM form uses the OCP derivative at the actual source temperature: U_ref'+(T-T0)*alpha'.
-    dUdx_T = electrode.dUdx.(c_gp) .+ (T-T0) .* electrode.d2UdxdT.(c_gp)
-    Ds = electrode.Ds * Arrhenius(electrode.Eac_D, 1.0) # Same frozen none cache as SPMe.
-    integral = sum(dUdx_T .* gradient.^2 .* vec(mesh.gs.x).^2 .* mesh.gs.weight .* mesh.gs.detJ)
+    dUdx_T = electrode.dUdx.(c_gp) .+ (T - T0) .* electrode.d2UdxdT.(c_gp)
+    Ds = electrode.Ds(c_gp, T) * Arrhenius(electrode.Eac_D, T)
+    integral = sum(Ds .* dUdx_T .* gradient.^2 .* vec(mesh.gs.x).^2 .* mesh.gs.weight .* mesh.gs.detJ)
     # Raw electrochemical heat scale; fks and L^2/Acell are applied once by the caller.
-    heat = -3electrode.eps_s * Ds / electrode.rs^3 * integral
+    heat = -3 * electrode.eps_s / electrode.rs^3 * integral
     isfinite(heat) || error("non-finite particle mixing Gibbs heat source")
     return heat
 end

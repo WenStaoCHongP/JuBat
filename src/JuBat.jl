@@ -1,5 +1,5 @@
 module JuBat
-using LinearAlgebra, SparseArrays, Plots, Parameters, CSV, Infiltrator, Statistics, Printf, Serialization
+using LinearAlgebra, SparseArrays, Parameters, CSV, Infiltrator, Statistics, Printf, Serialization
 
 include("Option.jl")
 include("SetMesh.jl")
@@ -35,7 +35,7 @@ include("Mechanical.jl")
 include("Jellyrollmodel.jl")
 include("ring.jl")
 include("CycleSolver.jl")  # 充放电循环求解器
-include("CyclePostProcess.jl")  # 循环结果汇总、终止判据与绘图
+include("CyclePostProcess.jl")  # 循环结果汇总与终止判据
 
 
 export Assemble, ElectrodeDiffusion, ElectrolyteDiffusion, PostProcessing, SetCase, SetMesh, ChooseCell
@@ -76,7 +76,7 @@ export map_czm_damage_to_thermal
 # Cycle solver exports
 export CycleOption, PhaseType, PHASE_CHARGE, PHASE_REST, PHASE_DISCHARGE
 export PhaseResult, CycleResult, CyclingResult
-export solve_phase, solve_cycling, plot_cycling_results
+export solve_phase, solve_cycling
 export compute_cs0_from_soc
 # Mechanical snapshots used by the cycling examples' CSV writers
 export CZMSnapshot

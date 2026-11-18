@@ -1,4 +1,4 @@
-# Cycle-specific result aggregation, termination reporting, and plots.
+# Cycle-specific result aggregation and termination reporting.
 
 
 function phase_termination_symbol(phase_type::PhaseType, reason::String)
@@ -203,46 +203,4 @@ function print_cycling_summary(result, initial_capacity::Float64, soh_terminated
         end
     end
     return nothing
-end
-
-function plot_cycling_results(result; save_path::String="output/")
-    isdir(save_path) || mkdir(save_path)
-
-    cycles = result.cycle_idx
-
-    p1 = plot(cycles, result.capacity_discharge,
-              xlabel="Cycle Number", ylabel="Discharge Capacity (Ah)",
-              label="Discharge", linewidth=2, marker=:circle,
-              title="Capacity Fade")
-    plot!(p1, cycles, result.capacity_charge,
-          label="Charge", linewidth=2, marker=:square, linestyle=:dash)
-    savefig(p1, joinpath(save_path, "cycling_capacity.png"))
-
-    p2 = plot(cycles, result.D_max .* 100,
-              xlabel="Cycle Number", ylabel="Damage (%)",
-              label="D_max", linewidth=2, color=:red,
-              title="Damage Evolution")
-    plot!(p2, cycles, result.D_mean .* 100,
-          label="D_mean", linewidth=2, color=:blue, linestyle=:dash)
-    savefig(p2, joinpath(save_path, "cycling_damage.png"))
-
-    p3 = plot(cycles, result.coulombic_efficiency,
-              xlabel="Cycle Number", ylabel="Coulombic Efficiency (%)",
-              label="CE", linewidth=2, marker=:circle,
-              title="Coulombic Efficiency",
-              ylims=(95, 105))
-    savefig(p3, joinpath(save_path, "cycling_efficiency.png"))
-
-    p4 = plot(cycles, result.T_max,
-              xlabel="Cycle Number", ylabel="T_max (K)",
-              label="Max Temperature", linewidth=2, marker=:circle,
-              title="Temperature History")
-    savefig(p4, joinpath(save_path, "cycling_temperature.png"))
-
-    p_all = plot(p1, p2, p3, p4, layout=(2, 2), size=(1200, 900))
-    savefig(p_all, joinpath(save_path, "cycling_summary.png"))
-
-    println("✓ 循环结果图已保存至 $save_path")
-
-    return p_all
 end

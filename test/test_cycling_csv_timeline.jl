@@ -89,7 +89,7 @@ end
     @test length(rows("element_map.csv")) == length(case.mesh["czm"].cohesive_elements)
     if mode == "czm_cycling"
         for (filename,key,id,value) in (("node_temperature.csv","thermal2D temperature at nodes [K]",:node_id,:T_K),
-                                        ("element_currents.csv","thermal2D element current",:elem_id,:I_e))
+                                        ("element_currents.csv","thermal2D branch current ratio",:elem_id,:q_e))
             actual=rows(filename); offset=0
             for (label,ph) in zip(phases,phase_results)
                 raw=ph.solve_result[key]; ts=vec(ph.solve_result["time [s]"])
@@ -146,7 +146,7 @@ end
         ts=ph.t_start .+ vec(ph.solve_result["time [s]"])
         k=argmin(abs.(ts.-expected_time[sel]))
         @test all(near(r.T_K,v) for (r,v) in zip(rows("cloud_temperature.csv"),ph.solve_result["thermal2D temperature at nodes [K]"][:,k]))
-        @test all(near(r.I_e,v) for (r,v) in zip(rows("cloud_current.csv"),ph.solve_result["thermal2D element current"][:,k]))
+        @test all(near(r.q_e,v) for (r,v) in zip(rows("cloud_current.csv"),ph.solve_result["thermal2D branch current ratio"][:,k]))
         @test length(rows("mesh_nodes.csv"))==case.mesh["thermal2D"].nlen
         @test length(rows("mesh_elements.csv"))==size(case.mesh["thermal2D"].element,1)
         @test !isempty(rows("tab_nodes.csv"))

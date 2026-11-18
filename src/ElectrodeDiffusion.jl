@@ -20,7 +20,7 @@ function electrode_diffusion_mass(mesh::Mesh, mlen::Int64)
 end
 
 function electrode_diffusion_stiffness(electrode::Electrode, mesh::Mesh, mlen::Int64, c::Matrix{Float64}, theta::Float64, T::Float64=1.0)
-    Ds_eff =  electrode.Ds * Arrhenius(electrode.Eac_D, T).* (1 .+ (theta.*c))
+    Ds_eff = electrode.Ds(c, T) * Arrhenius(electrode.Eac_D, T) .* (1 .+ theta .* c)
     return electrode_diffusion_stiffness(mesh, mlen, Ds_eff)
 end
 

@@ -65,7 +65,16 @@ function P2D_mass_BC(case::Case, variables::Dict{String, Union{Array{Float64},Fl
     j_n_gs = variables["negative electrode interfacial current at Gauss point"]
     j_p_gs = variables["positive electrode interfacial current at Gauss point"]
     aj_el_gs = [j_n_gs * param.NE.as ; zeros(n_sp_gs, 1); j_p_gs * param.PE.as] 
-    coeff_el = mesh_el.gs.weight .* mesh_el.gs.detJ .* aj_el_gs .* (1 - param.EL.tplus)
+    tplus = param.EL.tplus
+    if tplus isa Returns
+        tplus = tplus()
+    else
+        ce_gs = vcat(variables["electrolyte lithium concentration at negative electrode Gauss point"],
+            variables["electrolyte lithium concentration at separator Gauss point"],
+            variables["electrolyte lithium concentration at positive electrode Gauss point"])
+        tplus = tplus(ce_gs, variables["temperature"])
+    end
+    coeff_el = mesh_el.gs.weight .* mesh_el.gs.detJ .* aj_el_gs .* (1 .- tplus)
     Vi_el = mesh_el.element[mesh_el.gs.ele,:]
     flux_el = Assemble1D(Vi_el, mesh_el.gs.Ni, coeff_el, mesh_el.nlen)
 
@@ -111,7 +120,8 @@ function P2D_charge_BC(case::Case, variables::Dict{String, Union{Array{Float64},
     tau_pe = param.PE.eps ^ param.PE.brugg * ones(size(j_p_gs))
     tau_sp = param.SP.eps ^ param.SP.brugg * ones(n_sp_gs, 1)
     tau_el = [tau_ne; tau_sp; tau_pe]
-    kappa_D_eff .*= 2 * T * (1 - param.EL.tplus) .* param.EL.dlnf_dlnc(ce_gs) .* tau_el ./ ce_gs .* dcedx_gs
+    tplus = param.EL.tplus(ce_gs, T)
+    kappa_D_eff .*= 2 * T * (1 .- tplus) .* param.EL.dlnf_dlnc(ce_gs, T) .* tau_el ./ ce_gs .* dcedx_gs
     flux_elc += Assemble1D(Vi_el, mesh_el.gs.dNidx, kappa_D_eff, mesh_el.nlen)
     # assemble all fluxes
     return flux_ne, flux_pe, flux_elc
@@ -234,8 +244,8 @@ function P2D_variables(case::Case, yt::Array{Float64}, t::Float64)
     ce_n = variables["electrolyte lithium concentration in negative electrode"]
     ce_p = variables["electrolyte lithium concentration in positive electrode"]
     ce_sp = variables["electrolyte lithium concentration in separator"]
-    u_n = param.NE.U(csn_surf) .+ (T .- case.param.cell.T0) .* param.NE.dUdT(csn_surf)
-    u_p = param.PE.U(csp_surf) .+ (T .- case.param.cell.T0) .* param.PE.dUdT(csp_surf)
+    u_n = param.NE.U(csn_surf) .+ (T .- param.cell.T0) .* param.NE.dUdT(csn_surf)
+    u_p = param.PE.U(csp_surf) .+ (T .- param.cell.T0) .* param.PE.dUdT(csp_surf)
     csn_surf_gs = sum(gs_ne.Ni .* csn_surf[element_ne[gs_ne.ele,:]], dims=2)
     csp_surf_gs = sum(gs_pe.Ni .* csp_surf[element_pe[gs_pe.ele,:]], dims=2)
     phis_n_gs = sum(gs_ne.Ni .* phis_n[element_ne[gs_ne.ele,:]], dims=2)
@@ -245,16 +255,16 @@ function P2D_variables(case::Case, yt::Array{Float64}, t::Float64)
     ce_n_gs = sum(gs_ne.Ni .* ce_n[element_ne[gs_ne.ele,:]], dims=2)
     ce_p_gs = sum(gs_pe.Ni .* ce_p[element_pe[gs_pe.ele,:]], dims=2)
     ce_sp_gs = sum(gs_sp.Ni .* ce_sp[element_sp[gs_sp.ele, :]], dims = 2)
-    u_n_gs = param.NE.U(csn_surf_gs) + (T .- case.param.cell.T0) .* param.NE.dUdT(csn_surf_gs)
-    u_p_gs = param.PE.U(csp_surf_gs) + (T .- case.param.cell.T0) .* param.PE.dUdT(csp_surf_gs)
+    u_n_gs = param.NE.U(csn_surf_gs) + (T .- param.cell.T0) .* param.NE.dUdT(csn_surf_gs)
+    u_p_gs = param.PE.U(csp_surf_gs) + (T .- param.cell.T0) .* param.PE.dUdT(csp_surf_gs)
     eta_p = phis_p - phie_p - u_p 
     eta_n = phis_n - phie_n - u_n  
-    j0_n =  param.NE.k * Arrhenius(param.NE.Eac_k, T) .* (csn_surf .* abs.(1.0 .- csn_surf) .* ce_n) .^ 0.5
-    j0_p =  param.PE.k * Arrhenius(param.PE.Eac_k, T) .* (csp_surf .* abs.(1.0 .- csp_surf) .* ce_p) .^ 0.5
+    j0_n =  param.NE.k * Arrhenius(param.NE.Eac_k, T, param.cell.T0) .* (csn_surf .* abs.(1.0 .- csn_surf) .* ce_n) .^ 0.5
+    j0_p =  param.PE.k * Arrhenius(param.PE.Eac_k, T, param.cell.T0) .* (csp_surf .* abs.(1.0 .- csp_surf) .* ce_p) .^ 0.5
     j_n = j0_n .* sinh.(0.5 .* eta_n ./ T) * 2.0
     j_p = j0_p .* sinh.(0.5 .* eta_p ./ T) * 2.0
-    j0_n_gs =  param.NE.k * Arrhenius(param.NE.Eac_k, T) .* abs.(csn_surf_gs .* (1.0 .- csn_surf_gs) .* ce_n_gs) .^ 0.5
-    j0_p_gs =  param.PE.k * Arrhenius(param.PE.Eac_k, T) .* abs.(csp_surf_gs .* (1.0 .- csp_surf_gs) .* ce_p_gs) .^ 0.5
+    j0_n_gs =  param.NE.k * Arrhenius(param.NE.Eac_k, T, param.cell.T0) .* abs.(csn_surf_gs .* (1.0 .- csn_surf_gs) .* ce_n_gs) .^ 0.5
+    j0_p_gs =  param.PE.k * Arrhenius(param.PE.Eac_k, T, param.cell.T0) .* abs.(csp_surf_gs .* (1.0 .- csp_surf_gs) .* ce_p_gs) .^ 0.5
     eta_p_gs = phis_p_gs - phie_p_gs - u_p_gs 
     eta_n_gs = phis_n_gs - phie_n_gs - u_n_gs
     j_n_gs = j0_n_gs .* sinh.(0.5 * eta_n_gs ./ T) * 2.0

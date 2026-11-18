@@ -2,78 +2,65 @@
 # solve_branch_currents - 辅助函数
 # ========================================================================
 
-# 电化学计算函数
-"""标量化：将数组转为标量（取第一个元素）"""
-scalarize(x) = if isa(x, Number)
-	Float64(x)
-else
-	Float64(x[1])
-end
+"""Branch voltage coefficients evaluated on the same state as the local SPMe."""
+function compute_element_coefficients(case::Case, yt, T)
+    param = case.param
+    isfinite(T) && T > 0.0 || throw(DomainError(T, "invalid SPMe absolute temperature"))
+    ne, pe = param.NE, param.PE
+    mesh_ne = case.mesh["negative electrode"]
+    mesh_sp = case.mesh["separator"]
+    mesh_pe = case.mesh["positive electrode"]
+    meshes = (mesh_ne, mesh_sp, mesh_pe)
+    cn = yt[case.index["negative particle surface lithium concentration"]]
+    cp = yt[case.index["positive particle surface lithium concentration"]]
+    ce = (yt[case.index["electrolyte lithium concentration in negative electrode"]],
+        yt[case.index["electrolyte lithium concentration in separator"]],
+        yt[case.index["electrolyte lithium concentration in positive electrode"]])
+    ce_gs = map((mesh, c) -> sum(mesh.gs.Ni .* c[mesh.element[mesh.gs.ele, :]], dims=2), meshes, ce)
+    ce_n_gs = ce_gs[1]
+    all(x -> isfinite(x) && x > 0.0, ce_n_gs) ||
+        throw(DomainError(ce_n_gs, "exchange current requires positive electrolyte concentration"))
+    all(x -> 0.0 < x < 1.0, cn) ||
+        throw(DomainError(cn, "inverse Butler–Volmer requires interior surface stoichiometry"))
+    j0_n_gs = if ne.i0 === nothing
+        ne.k * Arrhenius(ne.Eac_k, T, param.cell.T0) .* sqrt.(cn .* (1 .- cn) .* ce_n_gs)
+    else
+        ne.i0(ce_n_gs, cn, T)
+    end
+    j0_n = IntV(j0_n_gs, meshes[1]) / ne.thickness
 
-"""计算电化学预因子"""
-function compute_prefactors(variables, param, mesh_ne, mesh_pe, mesh_sp)
-	cn_surf = variables["negative particle surface lithium concentration"]
-	cp_surf = variables["positive particle surface lithium concentration"]
-	ce_n_gs = variables["electrolyte lithium concentration at negative electrode Gauss point"]
-	ce_p_gs = variables["electrolyte lithium concentration at positive electrode Gauss point"]
-	ce_sp_gs = variables["electrolyte lithium concentration at separator Gauss point"]
-    
-	# 预因子计算
-	prefactor_n = IntV(abs.(cn_surf .* (1.0 .- cn_surf) .* ce_n_gs) .^ 0.5, mesh_ne) / param.NE.thickness
-	prefactor_p = IntV(abs.(cp_surf .* (1.0 .- cp_surf) .* ce_p_gs) .^ 0.5, mesh_pe) / param.PE.thickness
-	csn_av = IntV(ce_n_gs, mesh_ne) / param.NE.thickness
-	csp_av = IntV(ce_p_gs, mesh_pe) / param.PE.thickness
-    
-	# 开路电位
-	u_n_ref = param.NE.U(cn_surf)
-	u_p_ref = param.PE.U(cp_surf)
-	du_n_dT = param.NE.dUdT(cn_surf)
-	du_p_dT = param.PE.dUdT(cp_surf)
-    
-	# 标量化
-	u_n_ref_val = scalarize(u_n_ref)
-	u_p_ref_val = scalarize(u_p_ref)
-	du_n_dT_val = scalarize(du_n_dT)
-	du_p_dT_val = scalarize(du_p_dT)
-    
-	# 固相电导
-	c_sigma = (param.NE.thickness / (param.NE.sig * param.NE.eps_s) + param.PE.thickness / (param.PE.sig * param.PE.eps_s)) / 3.0
-    
-	return (prefactor_n=prefactor_n, prefactor_p=prefactor_p,
-			csn_av=csn_av, csp_av=csp_av,
-			u_n_ref_val=u_n_ref_val, u_p_ref_val=u_p_ref_val,
-			du_n_dT_val=du_n_dT_val, du_p_dT_val=du_p_dT_val,
-			c_sigma=c_sigma,
-			cn_surf=cn_surf, cp_surf=cp_surf, ce_n_gs=ce_n_gs, ce_p_gs=ce_p_gs,
-			ce_sp_gs=ce_sp_gs, mesh_ne=mesh_ne, mesh_pe=mesh_pe, mesh_sp=mesh_sp)
-end
-
-"""计算单个单元的电化学系数"""
-function compute_element_coefficients(T_e, param, prefactors, T_ref)
-	# 交换电流密度
-	arr_n = Arrhenius(param.NE.Eac_k, T_e)
-	arr_p = Arrhenius(param.PE.Eac_k, T_e)
-	j0_n = param.NE.k * arr_n * prefactors.prefactor_n
-	j0_p = param.PE.k * arr_p * prefactors.prefactor_p
-    
-	# 与局部 SPMe 一致：在当前 Gauss 浓度和支路温度上评价后积分平均。
-	kappa_ne = IntV(param.EL.kappa(prefactors.ce_n_gs, T_e) * param.NE.eps^param.NE.brugg, prefactors.mesh_ne) / param.NE.thickness
-	kappa_pe = IntV(param.EL.kappa(prefactors.ce_p_gs, T_e) * param.PE.eps^param.PE.brugg, prefactors.mesh_pe) / param.PE.thickness
-	kappa_sp = IntV(param.EL.kappa(prefactors.ce_sp_gs, T_e) * param.SP.eps^param.SP.brugg, prefactors.mesh_sp) / param.SP.thickness
-	R_EL = param.NE.thickness / (3.0 * kappa_ne) + param.SP.thickness / kappa_sp + param.PE.thickness / (3.0 * kappa_pe)
-    
-	# 开路电位（温度相关）
-	u_n = prefactors.u_n_ref_val + (T_e - T_ref) * prefactors.du_n_dT_val
-	u_p = prefactors.u_p_ref_val + (T_e - T_ref) * prefactors.du_p_dT_val
-    
-	# 计算系数
-	C1 = (u_p - u_n) + 2.0 * T_e * (1.0 - param.EL.tplus) * (prefactors.csp_av - prefactors.csn_av) / param.EL.ce0
-	C2 = 2.0 * T_e
-	alpha_p = -1.0 / (2.0 * j0_p * param.PE.as * param.PE.thickness)
-	alpha_n = 1.0 / (2.0 * j0_n * param.NE.as * param.NE.thickness)
-	C5 = R_EL + prefactors.c_sigma
-
-	return (C1=C1, C2=C2, alpha_p=alpha_p, alpha_n=alpha_n, C5=C5)
+    ce_p_gs = ce_gs[3]
+    all(x -> isfinite(x) && x > 0.0, ce_p_gs) ||
+        throw(DomainError(ce_p_gs, "exchange current requires positive electrolyte concentration"))
+    all(x -> 0.0 < x < 1.0, cp) ||
+        throw(DomainError(cp, "inverse Butler–Volmer requires interior surface stoichiometry"))
+    j0_p_gs = if pe.i0 === nothing
+        pe.k * Arrhenius(pe.Eac_k, T, param.cell.T0) .* sqrt.(cp .* (1 .- cp) .* ce_p_gs)
+    else
+        pe.i0(ce_p_gs, cp, T)
+    end
+    j0_p = IntV(j0_p_gs, meshes[3]) / pe.thickness
+    all(x -> isfinite(x) && x > 0.0, (j0_n, j0_p)) ||
+        throw(DomainError((j0_n, j0_p), "invalid electrode-average exchange current density"))
+    u_n = ne.U(cn) + (T - param.cell.T0) * ne.dUdT(cn)
+    u_p = pe.U(cp) + (T - param.cell.T0) * pe.dUdT(cp)
+    layers = (ne, param.SP, pe)
+    kappa_ne_av, kappa_sp_av, kappa_pe_av = map(layers, meshes, ce_gs) do layer, mesh, c
+        kappa_gs = param.EL.kappa(c, T) * layer.eps^layer.brugg
+        IntV(kappa_gs, mesh) / layer.thickness
+    end
+    ce_n_av = IntV(ce_n_gs, mesh_ne) / ne.thickness
+    ce_p_av = IntV(ce_p_gs, mesh_pe) / pe.thickness
+    tplus = param.EL.tplus(param.EL.ce0, T)
+    C1 = u_p - u_n + 2.0 * T * (1 - tplus) * (ce_p_av - ce_n_av) / param.EL.ce0
+    C2 = 2T
+    alpha_p = -1.0 / (2.0 * j0_p * param.PE.as * param.PE.thickness)
+    alpha_n = 1.0 / (2.0 * j0_n * param.NE.as * param.NE.thickness)
+    C5 = ne.thickness / (3.0 * kappa_ne_av) + param.SP.thickness / kappa_sp_av +
+        pe.thickness / (3.0 * kappa_pe_av) +
+        (ne.thickness / (ne.sig(T) * ne.eps_s^ne.brugg_s) +
+        pe.thickness / (pe.sig(T) * pe.eps_s^pe.brugg_s)) / 3
+    return (; C1, C2, alpha_p, alpha_n, C5)
 end
 
 # 分支电压模型
@@ -308,22 +295,11 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 	V_MIN, V_MAX = case.param.cell.v_l / phi_scale, case.param.cell.v_h / phi_scale
 
 	# 沿用现有系数函数；生产路径逐支路消费与 SPMe 分布式单元装配相同的状态、温度。
-	mesh_ne, mesh_pe, mesh_sp = case.mesh["negative electrode"], case.mesh["positive electrode"], case.mesh["separator"]
 	length(yt_chem) == ne || throw(DimensionMismatch("local chemistry branch count"))
 	coeffs = Vector{NamedTuple{(:C1,:C2,:alpha_p,:alpha_n,:C5)}}(undef, ne)
-	local_concentrations = Dict{String,Union{Array{Float64},Float64}}()
 	for e in 1:ne
 		yt_e = yt_chem[e]
-		local_concentrations["negative particle surface lithium concentration"] = yt_e[case.index["negative particle surface lithium concentration"]]
-		local_concentrations["positive particle surface lithium concentration"] = yt_e[case.index["positive particle surface lithium concentration"]]
-		ce_n = yt_e[case.index["electrolyte lithium concentration in negative electrode"]]
-		ce_p = yt_e[case.index["electrolyte lithium concentration in positive electrode"]]
-		ce_sp = yt_e[case.index["electrolyte lithium concentration in separator"]]
-		local_concentrations["electrolyte lithium concentration at negative electrode Gauss point"] = sum(mesh_ne.gs.Ni .* ce_n[mesh_ne.element[mesh_ne.gs.ele, :]], dims = 2)
-		local_concentrations["electrolyte lithium concentration at positive electrode Gauss point"] = sum(mesh_pe.gs.Ni .* ce_p[mesh_pe.element[mesh_pe.gs.ele, :]], dims = 2)
-		local_concentrations["electrolyte lithium concentration at separator Gauss point"] = sum(mesh_sp.gs.Ni .* ce_sp[mesh_sp.element[mesh_sp.gs.ele, :]], dims = 2)
-		prefactors = compute_prefactors(local_concentrations, case.param, mesh_ne, mesh_pe, mesh_sp)
-		coeffs[e] = compute_element_coefficients(Te_prev[e], case.param, prefactors, case.param.cell.T0)
+		coeffs[e] = compute_element_coefficients(case, yt_e, Te_prev[e])
 		if case.opt.mechanicalmodel == "full"
 			# Same fixed-state particle-stress voltage as Mechanicaloutput.
 			# It is independent of trial current, so dV/dI is unchanged.

@@ -13,7 +13,7 @@ function  ElectrodePotential(electrode::Electrode, mesh::Mesh, mlen::Int64, T::F
     Vi = mesh.element[mesh.gs.ele,:]
     Vj = mesh.element[mesh.gs.ele,:]
 
-    sig_eff = electrode.sig * electrode.eps_s
+    sig_eff = electrode.sig(T) * electrode.eps_s^electrode.brugg_s
     coeff = sig_eff .* mesh.gs.weight .* mesh.gs.detJ
     K = Assemble(Vi, Vj, mesh.gs.dNidx, mesh.gs.dNidx, coeff , mlen)
     return M, K

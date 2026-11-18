@@ -7,7 +7,7 @@ PE.theta_100 = 0.435 #
 PE.theta_0 = 0.9651 #
 PE.thickness = 6.8e-5 # 
 PE.lambda = 1.58 #
-PE.Ds = 5.387e-15 #
+PE.Ds = (x, T) -> 5.387e-15 #
 PE.rho = 2470 #
 PE.heat_Q = 1080.2 #
 PE.eps =  0.32 #
@@ -17,7 +17,7 @@ PE.k = 1e-11 * 96485.33289 #
 PE.cs_max = 49943 #
 PE.cs0 = 21725 #
 PE.rs = 3e-6 #
-PE.sig = 10. #
+PE.sig = T -> 10. #
 PE.Eac_D = 5000 #
 PE.Eac_k = 5000 #
 PE.alpha = 0.5 #
@@ -49,7 +49,7 @@ NE.theta_100 = 0.84 #
 NE.theta_0 = 0.0065 #
 NE.thickness = 7.65e-5 # 
 NE.lambda = 1.04 #
-NE.Ds = 3.9e-14 #
+NE.Ds = (x, T) -> 3.9e-14 #
 NE.rho = 2470 #
 NE.heat_Q = 1080.2 #
 NE.eps = 0.33
@@ -59,7 +59,7 @@ NE.k = 1e-11 * 96485.33289 #
 NE.cs_max = 29700 #
 NE.cs0 = 24108 #
 NE.rs = 5e-6
-NE.sig = 100. #
+NE.sig = T -> 100. #
 NE.Eac_D = 5000. #
 NE.Eac_k = 5000. #
 NE.alpha = 0.5 #
@@ -108,10 +108,10 @@ EL.kappa = (x, y=0)-> 1e-4* (x).* (
    .+ (0.074 .- 1.78 * 1e-5 .* (x) .- 8.86 * 1e-10 .* (x).^2) * 298.15
    .+ (-6.96 * 1e-5 .+ 2.8 * 1e-8 .* (x)) * 298.15.^2
 ).^ 2
-EL.dlnf_dlnc = x-> 1
+EL.dlnf_dlnc = (ce, T) -> 1.0
 EL.rho = 1290 #？
 EL.heat_Q = 0 #
-EL.tplus = 0.38 #
+EL.tplus = Returns(0.38) #
 EL.ce0 = 1000 #
 
 # Separator

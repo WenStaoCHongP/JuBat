@@ -38,8 +38,8 @@ rng/2 只变 n（Δθ=rng/8）；尺寸组固定 n/θ/面积 29.7 mm² 只变长
     冷却导纳仅 ~6e-4 W/K，1C 产热下热失控，不可用）。
 
 已知简化（单 tab 结构限制）：tab.width/length 为正负极共享字段，数量/尺寸
-工况中负极耳几何随正极耳联动（负耳 I²R 为二阶小量，~8 mW）；theta_neg 恒为
-默认 [44π]（最外节点线），单因素设计只动正极耳。
+工况中负极耳几何随正极耳联动（负耳 I²R 为二阶小量，~8 mW）；本研究显式设定
+theta_neg=[42π]（当前 nθ=20 几何的外链末端，非通用终角），单因素设计只动正极耳。
 
 界面参数直接以物理量赋给 param_dim.PCC（PE-PCC）和 param_dim.NCC（NE-NCC）：
 σ_max/τ_max 为 6.97/7.82 MPa，K_n/K_t 为 2.4e16/1.2e16 Pa/m，
@@ -57,7 +57,7 @@ case<k>/ 子目录（cycle_summary / phase_summary / element_map / 循环 1 全�
 damage / sep_n / sep_t / traction_n / traction_t / 云图契约 mesh_nodes /
 mesh_elements / tab_nodes / cloud_damage / cloud_temperature / cloud_current /
 case_manifest：损伤最大时刻瞬态 + 损伤起始时刻/位置，供
-postprocess/plot_tab_study_clouds.py 绘图）。
+postprocess/plot/plot_tab_study_clouds.py 绘图）。
 
 日期：2026-10-12
 """
@@ -110,6 +110,8 @@ end
 function apply_tab_design!(param_dim, tc::TabCase, thetas::Vector{Float64}, h_tab::Float64)
     t = param_dim.tab
     t.theta_pos = thetas
+    # 本研究原 44π 折返后的外链位置改为显式累计角；其他设计位置可直接修改此参数。
+    t.theta_neg = [42π]
     t.width = tc.W
     t.length = tc.L                       # 每耳长度（R 逐耳用）
     t.area = 2.0 * tc.W * tc.L * tc.n_pos # 总极耳面积恒定 59.4 mm²（正负合计口径）
@@ -211,7 +213,7 @@ struct TabCaseSummary
 end
 
 function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
-        outdir::String, mesh_data; n_theta, n_cycles, iter_method, tau_seconds,
+        outdir::String, mesh_data; n_theta, n_cycles, iter_method, tau_seconds, mixing_heat=false, cell_type="Jellyroll", pcc_strength_Pa=6.97e6,
         phase_times=(discharge=1800.0, rest1=600.0, charge=1800.0, rest2=600.0), dt_cycle=[1.0, 10.0])
     casedir = joinpath(outdir, "case$(tc.id)")
     mkpath(casedir)
@@ -221,14 +223,14 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
         tc.W * 1e3, tc.L * 1e3, tc.note)
 
     # 1. 参数：电化学/热/CZM 同调试口径 + 极耳工况设计
-    param_dim = JuBat.ChooseCell("Jellyroll")
+    param_dim = JuBat.ChooseCell(cell_type)
     initial_soc = 0.65
     param_dim.NE.cs0, param_dim.PE.cs0 = JuBat.compute_cs0_from_soc(param_dim, initial_soc)
     param_dim.cell.v_l = 2.5
     param_dim.cell.v_h = 4.2
     # PE-PCC 界面：强度 [Pa]、刚度 [Pa/m]、断裂能 [J/m²]
-    param_dim.PCC.σ_max = 6.97e6
-    param_dim.PCC.τ_max = 6.97e6
+    param_dim.PCC.σ_max = pcc_strength_Pa
+    param_dim.PCC.τ_max = pcc_strength_Pa
     param_dim.PCC.K_n = 2.4e16
     param_dim.PCC.K_t = 2.4e16
     param_dim.PCC.G_c = 50.6
@@ -276,6 +278,7 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
     opt.thermal_dim = "2D"
     opt.cool_method = "tab"          # 极耳体冷却 + I²R 产热（本研究的物理通道）
     opt.per_element_spme = true
+    opt.mix = mixing_heat
 
     opt.debug_coupling = false
     opt.debug_log_path = joinpath(casedir, "simple_coupling_debug.log")
@@ -382,14 +385,14 @@ function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
             end
         end
         open(joinpath(casedir, "phase_summary.csv"), "w") do io
-            println(io, "cycle_idx,phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,capacity_Ah,terminated_by,T_max_K,T_mean_end_K,D_max,D_mean,dD_max")
+            println(io, "cycle_idx,phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,V_start_valid,V_end_valid,capacity_Ah,terminated_by,T_max_K,T_mean_end_K,D_max,D_mean,dD_max")
             for cr in result.cycle_results
                 for (label, ph) in (("discharge", cr.discharge), ("rest1", cr.rest1),
                                     ("charge", cr.charge), ("rest2", cr.rest2))
                     ph === nothing && continue
                     println(io, join((
                         cr.cycle_idx, label, ph.t_start, ph.t_end, ph.duration,
-                        ph.V_start, ph.V_end, ph.capacity, string(ph.terminated_by),
+                        ph.V_start, ph.V_end, isfinite(ph.V_start), isfinite(ph.V_end), ph.capacity, string(ph.terminated_by),
                         ph.T_max, ph.T_mean_end, ph.D_max, ph.D_mean, ph.ΔD_max), ","))
                 end
             end
@@ -450,7 +453,7 @@ function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
             ph = cycling_csv_phases(result)[(selected.cycle, selected.phase)]
             sr = ph.solve_result
             raw_T = sr["thermal2D temperature at nodes [K]"]
-            raw_I = sr["thermal2D element current"]
+            raw_I = sr["thermal2D branch current ratio"]
             size(raw_T, 2) == size(raw_I, 2) || throw(DimensionMismatch("cloud field times differ"))
             tvec = cycling_csv_times(ph, size(raw_T, 2))
             k_sel = argmin(abs.(tvec .- t_sel))
@@ -469,7 +472,7 @@ function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
                 end
             end
             open(joinpath(casedir, "cloud_current.csv"), "w") do io
-                println(io, "elem_id,I_e")
+                println(io, "elem_id,q_e")
                 for e in eachindex(elem_I)
                     println(io, "$e,$(elem_I[e])")
                 end
@@ -478,6 +481,7 @@ function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
                 println(io, "key,value")
                 for (mk, mv) in (("case_id", tc.id), ("group", tc.group), ("n_pos", tc.n_pos),
                                  ("theta_pos_over_pi", join(round.(thetas ./ π, digits = 3), ";")),
+                                  ("theta_neg_over_pi", join(round.(case.param_dim.tab.theta_neg ./ π, digits = 3), ";")),
                                  ("W_mm", tc.W * 1e3), ("L_mm", tc.L * 1e3),
                                  ("t_sel_s", t_sel), ("phase_sel", phase_sel),
                                  ("D_max", maximum(gmax)),

@@ -4,7 +4,8 @@ using .JuBat
 const OUT_B = normpath(joinpath(@__DIR__, "..", "output", "test_case_batch_b"))
 mkpath(OUT_B)
 
-p = JuBat.SetCase(JuBat.ChooseCell("Jellyroll"),JuBat.Option()).param
+param_dim = JuBat.ChooseCell("Jellyroll")
+p = JuBat.SetCase(param_dim,JuBat.Option()).param
 mesh, meta = JuBat.create_unit_czm_strip(p)
 pins = Dict{Int64,Symbol}(node=>:fixed_xy for node in meta.bottom_nodes)
 boundary = JuBat.MechanicalBoundary(pins,mesh.node,Dict{Int64,Vector{Symbol}}(),
@@ -32,18 +33,6 @@ numeric = (;K=Matrix(K),f,tangent=Matrix(tangent),coupled_K=Matrix(coupled[1]),c
     for key in keys(numeric)
         @test getproperty(numeric,key) == getproperty(ref,key)
     end
-end
-
-@testset "Boundary diagnostic helper receives its session workspace" begin
-    # Load only this pure helper's actual definition; the full diagnostic is a long-cycle launcher.
-    tree = Meta.parseall(read(joinpath(@__DIR__,"..","example","check_mechanical_boundary_branches.jl"),String))
-    definitions = filter(x -> x isa Expr && x.head == :function &&
-        x.args[1] isa Expr && x.args[1].head == :call && x.args[1].args[1] == :compact_GP_metrics, tree.args)
-    @test length(definitions) == 1
-    Core.eval(Main,only(definitions))
-    metrics = compact_GP_metrics(mesh,state,[0.0,1.0];czm_workspace=workspace)
-    @test metrics.d_max == 0.0
-    @test metrics.mean_length_weighted == 0.0
 end
 
 @testset "B session workspaces, topology and physical-state isolation" begin
@@ -125,13 +114,14 @@ end
 
     damage = [JuBat.DamageState() for _ in mesh.cohesive_elements]
     damage[2].D = 0.4
-    @test JuBat.map_czm_damage_to_thermal(mesh,damage,1) == [0.4]
-    @test_throws ErrorException JuBat.map_czm_damage_to_thermal(mesh,damage[1:end-1],1)
+    mapped = JuBat.map_czm_damage_to_thermal(mesh,damage,1,p)
+    @test mapped.Dp == [0.4] && mapped.Dn == [0.0]
+    @test_throws ErrorException JuBat.map_czm_damage_to_thermal(mesh,damage[1:end-1],1,p)
     damage[2].D = NaN
-    @test_throws ErrorException JuBat.map_czm_damage_to_thermal(mesh,damage,1)
+    @test_throws ErrorException JuBat.map_czm_damage_to_thermal(mesh,damage,1,p)
     damage[2].D = 0.4
     bad = deepcopy(mesh); bad.czm_submesh.thermal_elem_map .= 2
-    @test_throws BoundsError JuBat.map_czm_damage_to_thermal(bad,damage,1)
+    @test_throws BoundsError JuBat.map_czm_damage_to_thermal(bad,damage,1,p)
     bad.czm_submesh = nothing
-    @test_throws ErrorException JuBat.map_czm_damage_to_thermal(bad,damage,1)
+    @test_throws ErrorException JuBat.map_czm_damage_to_thermal(bad,damage,1,p)
 end

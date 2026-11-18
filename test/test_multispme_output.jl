@@ -1,6 +1,9 @@
 using Test, LinearAlgebra, Statistics, Serialization
 
-# The runner supplies an immutable HEAD source snapshot for the reference run.
+# Historical parent-equality gate: exact physical equality belongs to its original batch.
+# The new collector/contact physics invalidates that old equality reference; do not regenerate
+# it to hide differences. Independent output assertions below remain useful for the F10 driver.
+# The runner supplies an immutable source snapshot for the reference run.
 mode, source_root, reference_file = ARGS
 mode in ("reference", "candidate") || error("expected reference or candidate")
 include(joinpath(source_root, "src", "JuBat.jl"))
@@ -13,7 +16,7 @@ function output_case(; multi, mechanics)
     opt.Current = t -> 0.5
     opt.time = [0.0, 0.03]; opt.dt = [0.01, 0.01]; opt.dtType = "constant"
     opt.jacobi = "update"; opt.cool_method = "surface"
-    opt.czm.enabled = false; opt.czm.area_loss_enabled = false
+    opt.czm.enabled = false
     c = JuBat.SetCase(JuBat.ChooseCell("Jellyroll"), opt)
     if multi
         md = JuBat.jellyroll_collector_seed_mesh(c.param; nθ=8, gsorder=2)
@@ -43,8 +46,8 @@ function scientific_result(result)
     Dict(k => v for (k,v) in result if !startswith(k, "timing ") || k == "timing CallModel calls")
 end
 
-const GLOBAL_KEYS = ("cell voltage", "cell current", "temperature", "thermal2D element current",
-    "thermal2D element branch current [A]", "thermal2D element voltages",
+const GLOBAL_KEYS = ("cell voltage", "cell current", "temperature", "thermal2D branch current ratio",
+    "thermal2D element branch current", "thermal2D electrochemical voltage",
     "thermal2D temperature at nodes", "heat_source_fields", "total heat source",
     "thermal2D element soc_n", "thermal2D element soc_p")
 
@@ -56,7 +59,7 @@ function check_element_outputs(c, y, vars, hist, column)
     for e in 1:ne
         local_y = JuBat.extract_element_state(y,e,c)
         _,_,_,local_vars = JuBat.SPMe(c, local_y, 0.0; e=e,
-            I_e=vars["thermal2D element current"][e], T_e=temperatures[e],
+            I_e=vars["thermal2D branch current ratio"][e], T_e=temperatures[e],
             workspace=JuBat.create_element_workspace(c))
         # Compare actual per-branch results, including full-mode stress correction.
         for electrode in ("negative", "positive")

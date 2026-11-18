@@ -7,8 +7,8 @@ function SetCase(param_dim::Params, opt::Option, y0::Array=[])
 
     if opt.mix
         opt.model == "SPMe" && opt.per_element_spme && opt.thermal_enabled &&
-            opt.thermalmodel == "distributed2D" && opt.mechanicalmodel == "none" ||
-            throw(ArgumentError("mix requires multi-SPMe, enabled distributed2D thermal model and mechanicalmodel=none"))
+            opt.thermalmodel == "distributed2D" ||
+            throw(ArgumentError("mix requires multi-SPMe, enabled distributed2D thermal model"))
         for (name, electrode) in (("NE",param_dim.NE),("PE",param_dim.PE))
             electrode.dUdx !== nothing && electrode.d2UdxdT !== nothing ||
                 throw(ArgumentError("mix requires explicit real-stoichiometry dUdx and d2UdxdT for $name"))
@@ -19,6 +19,10 @@ function SetCase(param_dim::Params, opt::Option, y0::Array=[])
             throw(ArgumentError("electrical contact requires SPMe + per_element_spme + distributed2D"))
         param_dim.PCC.rho_contact !== nothing && param_dim.NCC.rho_contact !== nothing ||
             throw(ArgumentError("electrical contact requires PCC/NCC.rho_contact"))
+    end
+    if opt.model != "SPMe" &&
+        (param_dim.NE.i0 !== nothing || param_dim.PE.i0 !== nothing)
+        throw(ArgumentError("a complete exchange-current law requires SPMe"))
     end
     param = NormaliseParam(param_dim)
 
