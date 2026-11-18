@@ -457,10 +457,7 @@ end
 function assemble_bulk_stiffness(czm_mesh::CohesiveMesh, param::Params)
     nnode = size(czm_mesh.node, 1)
     ndof = 2 * nnode
-    submesh = czm_mesh.czm_submesh
-    submesh === nothing && error(
-        "assemble_bulk_stiffness: czm_submesh is nothing " *
-        "(must be built via jellyroll_collector_seed_mesh with czm_enabled=true)")
+    material_type = czm_mesh.czm_submesh.material_type
 
     # 需要重新计算高斯积分点，因为节点可能已经改变
     element = czm_mesh.bulk_element
@@ -475,7 +472,7 @@ function assemble_bulk_stiffness(czm_mesh::CohesiveMesh, param::Params)
 
     for e in 1:ne
         # 按材料类型查表（PE/NE 用涂层模量，SP/PCC/NCC 用连续层模量）
-        E_e, ν_e = moduli_of(param, submesh.material_type[e])
+        E_e, ν_e = moduli_of(param, material_type[e])
 
         # 弹性矩阵（平面应力）
         D_mat = E_e / (1.0 - ν_e^2) * [1.0 ν_e 0.0;
@@ -982,10 +979,7 @@ function assemble_thermal_chemical_load(
 )
     nnode = size(czm_mesh.node, 1)
     ndof = 2 * nnode
-    submesh = czm_mesh.czm_submesh
-    submesh === nothing && error(
-        "assemble_thermal_chemical_load: czm_submesh is nothing " *
-        "(must be built via jellyroll_collector_seed_mesh with czm_enabled=true)")
+    material_type = czm_mesh.czm_submesh.material_type
     element = czm_mesh.bulk_element
     node = czm_mesh.node
     ne = size(element, 1)
@@ -994,7 +988,7 @@ function assemble_thermal_chemical_load(
     epsilon_0_elem = zeros(Float64, ne)
     @inbounds for e in 1:ne
         epsilon_0_elem[e] = eigenstrain_of(
-            param, submesh.material_type[e], dT_elem[e], Δsoc_n_elem[e], Δsoc_p_elem[e])
+            param, material_type[e], dT_elem[e], Δsoc_n_elem[e], Δsoc_p_elem[e])
     end
 
     gsorder = 2
@@ -1004,7 +998,7 @@ function assemble_thermal_chemical_load(
 
     for e in 1:ne
         # 按材料类型查表（PE/NE 用涂层模量，SP/PCC/NCC 用连续层模量）
-        E_e, ν_e = moduli_of(param, submesh.material_type[e])
+        E_e, ν_e = moduli_of(param, material_type[e])
 
         elem_nodes = element[e, :]
         x_e = node[elem_nodes, 1]
