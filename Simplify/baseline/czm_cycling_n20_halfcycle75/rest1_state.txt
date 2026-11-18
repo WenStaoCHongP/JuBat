@@ -1,7 +1,0 @@
-t_global_s=2400.0
-mechanics_initialized=true
-gp_history_present=true
-temperature_K_extrema=(300.82011599513976, 301.1057593312128)
-element_D_extrema=(0.0, 0.317507803018804)
-element_Dv_extrema=(0.0, 0.31338164528024176)
-element_fractured=0

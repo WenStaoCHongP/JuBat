@@ -1,5 +1,0 @@
-phase,interface,n_elements,n_elements_D_gt0,element_D_max,element_D_mean,element_Dv_max,n_elements_fractured,n_gp,n_gp_D_gt0,gp_D_max,gp_D_mean,gp_Dv_max,n_gp_fractured
-discharge,PE_PCC,840,0,0.0,0.0,0.0,0,1680,0,0.0,0.0,0.0,0
-discharge,NE_NCC,840,0,0.0,0.0,0.0,0,1680,0,0.0,0.0,0.0,0
-rest1,PE_PCC,840,10,0.317507803018804,0.0015301239941733348,0.31338164528024176,0,1680,10,0.635015606037608,0.0015301239941733348,0.6267632905604835,0
-rest1,NE_NCC,840,0,0.0,0.0,0.0,0,1680,0,0.0,0.0,0.0,0

@@ -1,6 +1,0 @@
-original_file = "D:\\OneDrive\\Desktop\\Jubat For Cursor\\JuBat\\example\\testexample.jl"
-replaced_line = "opt.debug_log_path = joinpath(@__DIR__, \"..\", \"output\", \"testexample\", \"simple_coupling_debug.log\")"
-replacement_line = "opt.debug_log_path = \"D:\\\\OneDrive\\\\Desktop\\\\Jubat For Cursor\\\\JuBat\\\\.codex-build\\\\czm_arc_load_unload_fix\\\\baseline\\\\simple_coupling_debug.log\""
-include_filename_preserved = "D:\\OneDrive\\Desktop\\Jubat For Cursor\\JuBat\\example\\testexample.jl"
-physical_configuration_changed = false
-original_sha256 = "51d64e9445675011d2d2f7f405c2c19656edf153ee285189b1963a813c1f8acc"

@@ -1,3 +1,4 @@
-Simplify/baseline/testexample_czm_arcfix_20261025/** -text
-Simplify/baseline/czm_cycling_n20_halfcycle75/** -text
-Simplify/baseline/testexample_20261102_3006e08/** -text
+Simplify/baseline/case2_pyecn_mix_on_20261118/*.csv -text
+Simplify/baseline/case2_pyecn_mix_on_20261118/*.txt -text
+Simplify/baseline/case2_pyecn_mix_on_20261118/*.toml -text
+Simplify/baseline/case2_pyecn_mix_on_20261118/*.log -text

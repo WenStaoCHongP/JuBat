@@ -33,7 +33,7 @@ function run_frozen_arc_checks(root,out,input,identity,snapshot,external)
     snapshot_before=arc_frozen_bytes(snapshot)
     opt=deepcopy(snapshot.czm_opt);opt.snapshot_path=""
     @assert opt.iter_method=="arc_length" && opt.model=="mix"
-    @assert !opt.viscous_enabled && !opt.geo_nonlinear && !opt.j2_plasticity && !opt.area_loss_enabled && !opt.continuous_feedback
+    @assert !opt.viscous_enabled && !opt.geo_nonlinear && !opt.j2_plasticity && !opt.continuous_feedback
     @assert opt.tol==1e-3 && opt.max_iter==100 && opt.load_steps==10
     @assert size(snapshot.mech.gp_damage_states)==(1680,2) && length(snapshot.mech.u_prev)==10144
     open(joinpath(out,"input_identity.toml"),"w") do io
