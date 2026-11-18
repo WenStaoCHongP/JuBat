@@ -404,6 +404,32 @@ function assemble_czm_system(czm_mesh::CohesiveMesh, u, param::Params; czm)
     return K_coh, ws.f_int_coh, ws.separations, ws.tractions
 end
 
+function cohesive_gp_gap_matrix!(B_local, B, geom, g)
+    xi = geom.gauss_pts[g]
+    N1, N2 = 0.5 * (1 - xi), 0.5 * (1 + xi)
+    B[1,1] = B[2,2] = -N1
+    B[1,3] = B[2,4] = -N2
+    B[1,5] = B[2,6] = N2
+    B[1,7] = B[2,8] = N1
+    mul!(B_local, geom.R, B)
+    return B_local
+end
+
+function cohesive_gp_gap!(delta, u_e, B_local, u, dofs, scale)
+    for k in eachindex(u_e)
+        u_e[k] = u[dofs[k]]
+    end
+    mul!(delta, B_local, u_e)
+    return scale * delta[1], scale * delta[2]
+end
+
+"""Prepare a single-GP gap evaluator for repeated trial displacements."""
+function cohesive_gp_gap_map(geom::CohesiveElementGeom, g::Int, scale)
+    B_local = cohesive_gp_gap_matrix!(zeros(2,8), zeros(2,8), geom, g)
+    u_e, delta = zeros(8), zeros(2)
+    return u -> cohesive_gp_gap!(delta, u_e, B_local, u, geom.dofs, scale)
+end
+
 """GP gaps from cached mesh kinematics; independent output/scratch, no assembly-buffer writes."""
 function cohesive_gp_separations(czm_mesh::CohesiveMesh, u, param::Params;
         czm_workspace::CZMWorkspace)
@@ -412,18 +438,9 @@ function cohesive_gp_separations(czm_mesh::CohesiveMesh, u, param::Params;
     n, ng = length(geometry), length(geometry[1].gauss_pts)
     dn, dt = zeros(n, ng), zeros(n, ng)
     B, B_local, u_e, delta = zeros(2,8), zeros(2,8), zeros(8), zeros(2)
-    for (i, geom) in enumerate(geometry), (g, xi) in enumerate(geom.gauss_pts)
-        N1, N2 = 0.5 * (1 - xi), 0.5 * (1 + xi)
-        B[1,1] = B[2,2] = -N1
-        B[1,3] = B[2,4] = -N2
-        B[1,5] = B[2,6] = N2
-        B[1,7] = B[2,8] = N1
-        for k in eachindex(u_e)
-            u_e[k] = u[geom.dofs[k]]
-        end
-        mul!(B_local, geom.R, B)
-        mul!(delta, B_local, u_e)
-        dn[i,g], dt[i,g] = scale * delta[1], scale * delta[2]
+    for (i, geom) in enumerate(geometry), g in eachindex(geom.gauss_pts)
+        cohesive_gp_gap_matrix!(B_local, B, geom, g)
+        dn[i,g], dt[i,g] = cohesive_gp_gap!(delta, u_e, B_local, u, geom.dofs, scale)
     end
     return (separation_n=dn, separation_t=dt)
 end

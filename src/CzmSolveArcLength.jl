@@ -138,10 +138,20 @@ end
             all(arc_component_resolved(lo.u[k],mid.u[k],hi.u[k]) for k in eachindex(lo.u))
     end
 
+    arc_equal_mix_thresholds(mesh, param, model) = model == "mix" &&
+        all(mesh.cohesive_elements) do element
+            ip = collector_params(param, element.interface_type)
+            ip.δ_0 == ip.δ_0_t && ip.δ_c == ip.δ_c_t
+        end
+
     # Events propose steps only; every proposal still needs a real assembly.
     function arc_event_fractions(path, start_gaps, end_gaps, mesh, param,
             history, model, max_fraction, linear_path,
-            wall_started_ns, wall_limit; czm_workspace::CZMWorkspace)
+            wall_started_ns, wall_limit; czm_workspace::CZMWorkspace, split_data=nothing)
+        if split_data !== nothing && arc_equal_mix_thresholds(mesh, param, model)
+            return arc_split_event_fractions(path, start_gaps, mesh, param, history,
+                max_fraction, wall_started_ns, wall_limit; czm_workspace, split_data)
+        end
         roots = Tuple{Float64,CartesianIndex{3}}[]
         samples = 0
         localized_bounds = nothing
@@ -159,6 +169,10 @@ end
                 levels = (ip.δ_0 * ip.δ_c / (ip.δ_c - D * (ip.δ_c - ip.δ_0)), ip.δ_0, ip.δ_c)
                 for (k, level) in enumerate(levels), opening in (false, true)
                     k == 1 && D == 1.0 && continue
+                    if model == "mix"
+                        # Irreversibility hides old onset and saturation surfaces.
+                        (D == 1.0 || (k == 1 && D == 0.0) || (k == 2 && D > 0.0)) && continue
+                    end
                     aa = opening ? nv^2 : 0.0
                     bb = opening ? 2n0*nv : 0.0
                     cc = opening ? n0^2 : 0.0
@@ -175,11 +189,13 @@ end
                         push!(roots,(s,CartesianIndex(i,g,k)))
                     end
                 end
-                for (k, x, v) in ((4,n0,nv),(5,t0,tv))
-                    k == 5 && model != "mix" && continue
-                    v == 0.0 && continue
-                    s = -x/v
-                    0.0 < s < max_fraction && push!(roots,(s,CartesianIndex(i,g,k)))
+                # The equal-threshold mix traction is smooth at t=0.
+                if nv != 0.0
+                    s = -n0/nv
+                    if 0.0 < s < max_fraction &&
+                            !(model == "mix" && D == 0.0 && abs(t0 + s*tv) < ip.δ_0)
+                        push!(roots,(s,CartesianIndex(i,g,4)))
+                    end
                 end
             end
         else
@@ -274,6 +290,138 @@ end
         root_disc == 0.0 && return (-b / (2a),)
         q = -0.5 * (b + copysign(root_disc, b))
         return (q / a, c / q)
+    end
+
+    function arc_first_crossing(crosses, lower, upper)
+        resolution = 64eps(upper)
+        while upper - lower > resolution
+            mid = lower + (upper - lower) / 2
+            if crosses(mid)
+                upper = mid
+            else
+                lower = mid
+            end
+        end
+        return upper
+    end
+
+    function arc_cohesive_endpoint(geom, g)
+        xi = geom.gauss_pts[g]
+        xi == -1.0 && return (geom.nodes_bottom[1], geom.nodes_top[1])
+        xi == 1.0 && return (geom.nodes_bottom[2], geom.nodes_top[2])
+        return nothing
+    end
+
+    # The bulk is linear. Each GP must stay at fixed damage or follow the
+    # selected compressive shear branch, whose traction is affine in |t|.
+    function arc_affine_predictor_cap(mesh, param, history, gaps, u, lambda,
+            predictor, selected_loading, model, bc_dofs, bc_vals,
+            wall_started_ns, wall_limit; czm_workspace)
+        arc_equal_mix_thresholds(mesh, param, model) || return nothing
+        planned = u + predictor.delta_u
+        apply_czm_dirichlet!(planned, bc_dofs, bc_vals)
+        direction = planned - u
+        end_gaps = cohesive_gp_separations(mesh, planned, param; czm_workspace)
+        event_fraction = 1.0
+        event = nothing
+        for k in CartesianIndices(history)
+            arc_wall_expired(wall_started_ns, wall_limit) && return nothing
+            i, _ = Tuple(k)
+            ip = collector_params(param, mesh.cohesive_elements[i].interface_type)
+            h = history[k]
+            n, t = gaps.separation_n[k], gaps.separation_t[k]
+            nv, tv = end_gaps.separation_n[k] - n, end_gaps.separation_t[k] - t
+            env = bilinear_opening_envelope(n, t, ip, model)
+            d = bilinear_envelope_damage(env)
+            d <= h.D || return nothing
+            gamma = max(n, 0.0)*nv + t*tv
+            loading = selected_loading !== nothing && selected_loading[k]
+
+            if h.D > 0.0 && (n < 0.0) != (n + nv < 0.0)
+                f = -n / nv
+                f > 0.0 || return nothing
+                if f <= event_fraction
+                    event_fraction = f
+                    event = (;k, ip, D=h.D, kind=n < 0.0 ? :release : :closure)
+                end
+            end
+            h.D == 1.0 && continue
+            if loading
+                n < 0.0 && gamma >= 0.0 && d == h.D && env.a < env.e < env.c || return nothing
+                gamma == 0.0 && continue
+                f = (copysign(env.c, t) - t) / tv
+                if f <= event_fraction
+                    event_fraction = f
+                    event = (;k, ip, D=h.D, kind=:saturation)
+                end
+            else
+                level = h.D == 0.0 ? env.a : env.a * env.c / (env.c - h.D * (env.c - env.a))
+                # The fixed-damage region is a convex sublevel set of the gap norm.
+                effective(f) = hypot(max(n + f*nv, 0.0), t + f*tv)
+                (nv == 0.0 && tv == 0.0 || effective(event_fraction) < level) && continue
+                if env.e >= level && gamma >= 0.0
+                    return nothing
+                end
+                f = arc_first_crossing(fraction -> effective(fraction) >= level, 0.0, event_fraction)
+                event_fraction = f
+                event = (;k, ip, D=h.D, kind=:damage)
+            end
+        end
+
+        delta_lambda = predictor.delta_lambda
+        target_fraction = (1.0 - lambda) / delta_lambda
+        if delta_lambda > 0.0 && 0.0 < target_fraction <= 1.0 &&
+                (event === nothing || target_fraction < event_fraction)
+            du = target_fraction * direction
+            capped = (delta_u=du, delta_lambda=1.0-lambda, lambda=1.0, radius_sq=dot(du,du))
+            return (;predictor=capped, fraction=target_fraction)
+        end
+        event === nothing && return nothing
+        k, ip, D, kind = event.k, event.ip, event.D, event.kind
+        i, g = Tuple(k)
+        geometry = cohesive_geometry(mesh; czm_workspace)
+        gap_scale = param.scale.L / param.scale.δ_czm
+        gap_at = cohesive_gp_gap_map(geometry[i], g, gap_scale)
+        peer_gaps = typeof(gap_at)[]
+        if kind == :damage && D == 0.0 && gaps.separation_n[k] > 0.0 &&
+                end_gaps.separation_n[k] > 0.0
+            endpoint = arc_cohesive_endpoint(geometry[i], g)
+            if endpoint !== nothing
+                iface = mesh.cohesive_elements[i].interface_type
+                # Equal-threshold opening is the norm of the shared global gap.
+                # Rotated frames can round its onset onto opposite sides.
+                for peer in CartesianIndices(history)
+                    j, h = Tuple(peer)
+                    if peer != k && history[peer].D == 0.0 &&
+                            mesh.cohesive_elements[j].interface_type == iface &&
+                            gaps.separation_n[peer] > 0.0 && end_gaps.separation_n[peer] > 0.0 &&
+                            arc_cohesive_endpoint(geometry[j], h) == endpoint
+                        push!(peer_gaps, cohesive_gp_gap_map(geometry[j], h, gap_scale))
+                    end
+                end
+            end
+        end
+        real_damage(dn, dt) = bilinear_envelope_damage(bilinear_opening_envelope(dn, dt, ip, model))
+        crosses(f) = begin
+            point = u + f*direction
+            apply_czm_dirichlet!(point, bc_dofs, bc_vals)
+            dn, dt = gap_at(point)
+            kind == :closure && return dn < 0.0
+            kind == :release && return dn > 0.0
+            damage = real_damage(dn, dt)
+            kind == :saturation && return damage == 1.0
+            return damage > D && all(peer -> real_damage(peer(point)...) > D, peer_gaps)
+        end
+        # Use the real material switch, including rounding at the history corner.
+        upper = min(1.0, 1.01event_fraction)
+        delta_lambda > 0.0 && target_fraction > event_fraction && (upper = min(upper, target_fraction))
+        crosses(upper) || return nothing
+        lower = 0.99event_fraction
+        crosses(lower) && (lower = 0.0)
+        fraction = arc_first_crossing(crosses, lower, upper)
+        du, dl = fraction*direction, fraction*delta_lambda
+        capped = (delta_u=du, delta_lambda=dl, lambda=lambda+dl, radius_sq=dot(du,du))
+        return (;predictor=capped, fraction)
     end
 
     # The split path exists only on the component containing s=0, eta=0.
@@ -512,6 +660,214 @@ end
         return error
     end
 
+    function arc_shared_opening_interval_clear(mesh, param, history, gaps, direction, group, limit)
+        for i in axes(history, 1), g in axes(history, 2)
+            key = CartesianIndex(i, g)
+            ip = collector_params(param, mesh.cohesive_elements[i].interface_type)
+            n, t = gaps.separation_n[key], gaps.separation_t[key]
+            nv, tv = direction.separation_n[key], direction.separation_t[key]
+            D = history[key].D
+            if D > 0.0
+                n == 0.0 && nv < 0.0 && return false
+                if nv != 0.0
+                    s = -n / nv
+                    0.0 < s <= limit && return false
+                end
+            end
+            key in group && continue # This same positively loading history germ.
+            D == 1.0 && continue
+            if 0.0 < D < 1.0
+                # Predictor-line eligibility only: in the continuous formula the
+                # effective norm is convex, so strict unloading at both endpoints
+                # and no normal switch retain this nonselected fixed-D sector.
+                before = bilinear_opening_envelope(n, t, ip, "mix")
+                after = bilinear_opening_envelope(n + limit * nv, t + limit * tv, ip, "mix")
+                bilinear_envelope_damage(before) < D && bilinear_envelope_damage(after) < D ||
+                    return false
+                continue
+            end
+            D == 0.0 || return false
+            env = bilinear_opening_envelope(n, t, ip, "mix")
+            env.e < env.a || return false
+            for opening in (false, true)
+                roots = arc_real_roots(
+                    tv^2 + (opening ? nv^2 : 0.0),
+                    2t * tv + (opening ? 2n * nv : 0.0),
+                    t^2 + (opening ? n^2 : 0.0) - ip.δ_0^2)
+                roots === nothing && throw(ArgumentError("nonfinite gap-chart event"))
+                any(s -> 0.0 < s <= limit && (n + s * nv > 0.0) == opening, roots) &&
+                    return false
+            end
+        end
+        return true
+    end
+
+    # At the same displacement and load, identical GP tractions give the same
+    # assembled force. The frozen tangent need not equal the trial tangent.
+    function arc_bridge_frozen_force_matches(mesh, param, trial, model)
+        capture = trial.gp_separations
+        history = trial.gp_damage_states
+        step = CohesiveStepData(0.0, false)
+        for k in CartesianIndices(history)
+            ip = collector_params(param, mesh.cohesive_elements[k[1]].interface_type)
+            gap = (capture.separation_n[k], capture.separation_t[k])
+            all(isfinite, gap) || return false
+            state = history[k]
+            traction, _, frozen_state = cohesive_response(BilinearCohesiveLaw(ip, model), gap, state, step)
+            all(isfinite, traction) &&
+                isequal(traction, (capture.traction_n[k], capture.traction_t[k])) || return false
+            for field in fieldnames(DamageState)
+                value = getfield(state, field)
+                isfinite(value) && isequal(value, getfield(frozen_state, field)) || return false
+            end
+        end
+        return true
+    end
+
+    function arc_shared_opening_bridge(mesh, param, u0, lambda0, gaps0, history0,
+            loading, predictor, f_ref, f_delta, f_bc, budget, wall_started_ns, costs; czm)
+        model = czm.options.model
+        loading === nothing && return nothing
+        predictor.delta_lambda < 0.0 && count(loading) == 2 &&
+            arc_equal_mix_thresholds(mesh, param, model) || return nothing
+        first, second = findall(loading)
+        i, g = Tuple(first)
+        j, h = Tuple(second)
+        iface = mesh.cohesive_elements[i].interface_type
+        mesh.cohesive_elements[j].interface_type == iface || return nothing
+        workspace, bc, vals = czm.workspace, czm.bc_dofs, czm.bc_vals
+        geometry = cohesive_geometry(mesh; czm_workspace=workspace)
+        geom = geometry[i]
+        endpoint = arc_cohesive_endpoint(geom, g)
+        endpoint !== nothing && arc_cohesive_endpoint(geometry[j], h) == endpoint || return nothing
+        gaps0.separation_n[first] > 0.0 && gaps0.separation_n[second] > 0.0 || return nothing
+        ip = collector_params(param, iface)
+        scale = param.scale.L / param.scale.δ_czm
+        B = cohesive_gp_gap_matrix!(zeros(2,8), zeros(2,8), geom, g)
+        row = zeros(length(u0))
+
+        function opening_row(gaps)
+            n, t = gaps.separation_n[first], gaps.separation_t[first]
+            e = hypot(n, t)
+            n > 0.0 && gaps.separation_n[second] > 0.0 || return nothing
+            fill!(row, 0.0)
+            for k in eachindex(geom.dofs)
+                row[geom.dofs[k]] += scale*(n*B[1,k] + t*B[2,k])/e
+            end
+            zero_czm_bc_entries!(row, bc)
+            return e
+        end
+
+        e0 = opening_row(gaps0)
+        span = ip.δ_c - e0
+        du = copy(predictor.delta_u)
+        zero_czm_bc_entries!(du, bc)
+        rate = dot(row, du)
+        span > 0.0 && rate > 0.0 || return nothing
+        direction = cohesive_gp_separations(mesh, du, param; czm_workspace=workspace)
+        n, t = gaps0.separation_n[first], gaps0.separation_t[first]
+        nv, tv = direction.separation_n[first], direction.separation_t[first]
+        function radial_crossings(target)
+            roots = arc_real_roots(nv^2 + tv^2, 2n * nv + 2t * tv, n^2 + t^2 - target^2)
+            roots === nothing && throw(ArgumentError("nonfinite opening chart"))
+            return roots
+        end
+        saturation = filter(s -> 0.0 < s <= 1.0 && n + s * nv > 0.0, radial_crossings(ip.δ_c))
+        length(saturation) == 1 || return nothing
+        endpoint_fraction = only(saturation)
+        arc_shared_opening_interval_clear(mesh, param, history0, gaps0, direction,
+            (first, second), endpoint_fraction) || return nothing
+        tol, wall_limit = czm.options.tol, czm.options.wall_time_limit_seconds
+        used = 0
+        function evaluate(u, lambda, history, beta)
+            used < budget && !arc_wall_expired(wall_started_ns, wall_limit) || return nothing
+            czm.gp_damage_states = history
+            czm.visc_beta = beta
+            czm.gp_history_loading = nothing
+            czm.rhs = f_ref + lambda*f_delta
+            used += 1
+            costs[:assemblies] += 1
+            costs[:corrections] += 1
+            return arc_equilibrium_trial(mesh, u, param; czm)
+        end
+
+        function stage(u, lambda, history, anchor_gaps, target, span, saturating)
+            apply_czm_dirichlet!(u, bc, vals)
+            trial = evaluate(u, lambda, history, 1.0)
+            while trial !== nothing && used < budget
+                e = opening_row(trial.gp_separations)
+                e === nothing && return nothing
+                residual = trial.residual_norm
+                defect = e - target
+                K, R = apply_bc_czm(trial.K_total, trial.R; bc_dofs=bc, bc_vals=vals)
+                costs[:linear_solves] += 1
+                correction = cylindrical_arc_bordered_solve(K, f_bc, row, 0.0, 0.0, R,
+                    -2defect; bc_dofs=bc)
+                correction === nothing && return nothing
+                if residual < tol && abs(defect) < tol*span && abs(correction.delta_lambda) < tol &&
+                        arc_gp_correction_error(mesh, correction.delta_u, param; czm_workspace=workspace) < tol
+                    lambda < 1.0 || return nothing
+                    gp = trial.gp_damage_states
+                    if saturating
+                        gp[first].fractured && gp[second].fractured || return nothing
+                    else
+                        all(history[k].D < gp[k].D < 1.0 for k in (first, second)) || return nothing
+                    end
+                    # The bridge may only advance this shared opening. Any other
+                    # damage or damaged contact event belongs to the main path.
+                    all(k == first || k == second || (gp[k].D == history[k].D &&
+                        (gp[k].D == 0.0 || (anchor_gaps.separation_n[k] < 0.0) ==
+                            (trial.gp_separations.separation_n[k] < 0.0))) for k in CartesianIndices(gp)) || return nothing
+                    arc_wall_expired(wall_started_ns, wall_limit) && return nothing
+                    frozen_residual = residual
+                    if !arc_bridge_frozen_force_matches(mesh, param, trial, model)
+                        frozen = evaluate(u, lambda, gp, 0.0)
+                        frozen === nothing && return nothing
+                        frozen_residual = frozen.residual_norm
+                    end
+                    frozen_residual < tol || return nothing
+                    return (;u, lambda, trial, frozen_residual, e)
+                end
+                merit = arc_merit(residual, defect, span, tol)
+                next = nothing
+                for k in 0:10
+                    fraction = 2.0^-k
+                    uc = u + fraction*correction.delta_u
+                    lc = lambda + fraction*correction.delta_lambda
+                    apply_czm_dirichlet!(uc, bc, vals)
+                    candidate = evaluate(uc, lc, history, 1.0)
+                    candidate === nothing && break
+                    ec = opening_row(candidate.gp_separations)
+                    ec === nothing && continue
+                    costs[:candidates] += 1
+                    mc = arc_merit(candidate.residual_norm, ec-target, span, tol)
+                    if mc < merit && mc <= (1.0 - 2e-4*fraction)*merit
+                        u, lambda, next = uc, lc, candidate
+                        break
+                    end
+                end
+                trial = next
+            end
+            return nothing
+        end
+
+        # Open both contributions through an intermediate equilibrium before
+        # leaving the softening law at a finite post-saturation coordinate.
+        middle = e0 + span/2
+        midpoint = filter(s -> 0.0 < s < endpoint_fraction, radial_crossings(middle))
+        length(midpoint) == 1 || return nothing
+        f_mid = only(midpoint)
+        mid = stage(u0 + f_mid * du, lambda0 + f_mid * predictor.delta_lambda,
+            history0, gaps0, middle, middle - e0, false)
+        mid === nothing && return (;used, result=nothing)
+        target = ip.δ_c + tol*span
+        f_end = (target-mid.e)/(mid.e-e0)
+        last = stage(mid.u + f_end*(mid.u-u0), mid.lambda + f_end*(mid.lambda-lambda0),
+            mid.trial.gp_damage_states, mid.trial.gp_separations, target, target-mid.e, true)
+        last === nothing && return (;used, result=nothing)
+        return (;used, result=last, direction=last.u-mid.u)
+    end
+
     function prepare_czm_arc_target_variables(czm_mesh::CohesiveMesh, param::Params,
             ms::MechState, load::MechanicalLoad, options::CzmOptions;
             czm_workspace::CZMWorkspace, visc_beta, boundary, bc_dofs, bc_vals, initial_u=nothing,
@@ -738,12 +1094,17 @@ end
         converged_substep = false
         previous_u_tangent = nothing
         previous_arc_control = nothing
-        last_target_attempt_start = NaN
+        target_seeds = Vector{Float64}[]
+        opening_bridge_attempted = false
         stop_reason = :none
         separations = Vector{Tuple{Float64, Float64}}(undef, n_coh)
         tractions = Vector{Tuple{Float64, Float64}}(undef, n_coh)
 
         function attempt_target_step(u0, damage0, gp0, target_max_iter; initial_u=nothing)
+            seed = copy(initial_u === nothing ? u0 : initial_u)
+            apply_czm_dirichlet!(seed, bc_dofs, bc_vals)
+            any(previous -> isequal(previous, seed), target_seeds) && return nothing
+            push!(target_seeds, seed)
             target_ms = MechState(czm_mesh)
             target_ms.u_prev = copy(u0)
             target_ms.damage_states = clone_damage_states(damage0)
@@ -777,6 +1138,7 @@ end
             # Keep the continuation scale independent of the remaining load;
             # an equilibrated overshoot is handled by the strict target solve.
             delta_nom_current = step_size
+            requested_nominal = step_size
 
             u_start = copy(u)
             damage_start = clone_damage_states(damage_states)   # 子步试探回滚（ms 不受影响）
@@ -786,6 +1148,7 @@ end
             last_residual = Inf
             corrector_mode = arc_bordered_primary_corrector() ? :bordered : :split
             predictor_iterations = 0
+            selected_loading = nothing
 
             F_applied = f_int_ref + load_start * F_delta
             czm.gp_damage_states = gp_start
@@ -916,6 +1279,7 @@ end
                             dl = factor * branch_tangent.delta_lambda
                             predictor = (delta_u=du,delta_lambda=dl,
                                 lambda=load_start+dl,radius_sq=dot(du,du))
+                            selected_loading = loading
                             @debug "arc history predictor" load_start loading_count=count(loading) orientation
                             break
                         end
@@ -941,16 +1305,57 @@ end
                 end
                 continue
             end
-            delta_u_pred = predictor.delta_u
-            arc_target_sq = predictor.radius_sq
-            if !isfinite(arc_target_sq) || arc_target_sq <= 0.0
+            if !isfinite(predictor.radius_sq) || predictor.radius_sq <= 0.0
                 stop_reason = :invalid_arc_radius
                 break
             end
+            if !opening_bridge_attempted
+                bridge = arc_shared_opening_bridge(czm_mesh, param, u_start, load_start,
+                    start_trial.gp_separations, gp_start, selected_loading, predictor,
+                    f_int_ref, F_delta, F_load_bc,
+                    min(max_iter-predictor_iterations, max_total_iter-total_iter), wall_started_ns,
+                    costs; czm)
+                if bridge !== nothing
+                    opening_bridge_attempted = true
+                    total_iter += bridge.used
+                    predictor_iterations += bridge.used
+                    if bridge.result !== nothing
+                        point = bridge.result
+                        u, load_progress = point.u, point.lambda
+                        damage_states = point.trial.damage_states
+                        gp_states = point.trial.gp_damage_states
+                        czm.gp_damage_states = gp_states
+                        empty!(target_seeds)
+                        opening_bridge_attempted = false
+                        previous_u_tangent = bridge.direction
+                        radius = norm(u-u_start)
+                        previous_arc_control = (nominal_increment=delta_nom_current*radius/sqrt(predictor.radius_sq),
+                            radius=radius)
+                        step_size = 1.25 * requested_nominal
+                        @debug "arc shared opening balanced" load_start load_progress work=bridge.used true_residual=point.trial.residual_norm frozen_residual=point.frozen_residual
+                        continue
+                    end
+                end
+            end
+            cap = arc_affine_predictor_cap(czm_mesh, param, gp_start, start_trial.gp_separations,
+                u_start, load_start, predictor, selected_loading, czm_model, bc_dofs, bc_vals,
+                wall_started_ns, wall_time_limit_seconds; czm_workspace)
+            if cap !== nothing
+                predictor = cap.predictor
+                if !isfinite(predictor.radius_sq) || predictor.radius_sq <= 0.0
+                    stop_reason = :invalid_arc_radius
+                    break
+                end
+                delta_nom_current *= cap.fraction
+                step_size = delta_nom_current
+            end
+            delta_u_pred = predictor.delta_u
+            arc_target_sq = predictor.radius_sq
 
             u = u_start + delta_u_pred
             apply_czm_dirichlet!(u, bc_dofs, bc_vals)
             load_progress = predictor.lambda
+            next_trial = nothing
 
             for iter in 1:(max_iter - predictor_iterations)
                 if arc_wall_expired(wall_started_ns, wall_time_limit_seconds)
@@ -969,8 +1374,15 @@ end
                 czm.rhs = F_applied
                 czm.visc_beta = visc_beta
                 czm.gp_history_loading = nothing
-                trial = arc_equilibrium_trial(czm_mesh, u, param; czm)
-                costs[:assemblies] += 1
+                if next_trial === nothing
+                    trial = arc_equilibrium_trial(czm_mesh, u, param; czm)
+                    costs[:assemblies] += 1
+                else
+                    # No assembly or history update intervenes after an accepted
+                    # search point. Consume its full trial once in this substep.
+                    trial = next_trial
+                    next_trial = nothing
+                end
                 K_total, R = trial.K_total, trial.R
                 separations, tractions = trial.separations, trial.tractions
 
@@ -1018,12 +1430,14 @@ end
                         damage_states = trial.damage_states
                         gp_states = trial.gp_damage_states
                         czm.gp_damage_states = gp_states
+                        empty!(target_seeds)
+                        opening_bridge_attempted = false
                         converged_substep = true
                         @debug "arc accepted" load_start load_progress u_norm=norm(u) damage_max=maximum(s.D for s in gp_states)
                         previous_u_tangent = u - u_start
                         previous_arc_control = (nominal_increment=delta_nom_current,
                             radius=sqrt(delta_u_sq))
-                        step_size *= 1.25
+                        step_size = 1.25 * requested_nominal
                         break
                     elseif endpoint_action == :target
                         # The arc point is already equilibrated beyond the
@@ -1046,6 +1460,7 @@ end
                     arc_wall_expired(wall_started_ns, wall_time_limit_seconds) && break
                     correction = nothing
                     split_path = nothing
+                    split_data = nothing
                     if corrector_mode == :split
                         split = try
                             costs[:linear_solves] += 1
@@ -1064,14 +1479,17 @@ end
                             continue
                         end
                         max_fraction = split_path.max_fraction
+                        split_data = (;conic=split_path, q_R=split[1], q_F=split[2],
+                            bc_dofs, bc_vals)
                         path = fraction -> begin
-                            fraction == 0.0 && return (u=copy(u),lambda=load_progress)
+                            fraction == 0.0 && return (u=copy(u),lambda=load_progress,eta=0.0)
                             corr = cylindrical_arc_correction(delta_u, split[1], split[2],
                                 arc_target_sq, direction_u; residual_fraction=fraction, path=split_path)
                             corr === nothing && return nothing
                             candidate = u + corr.delta_u
                             apply_czm_dirichlet!(candidate, bc_dofs, bc_vals)
-                            (u=candidate, lambda=load_progress+corr.delta_lambda)
+                            (u=candidate, lambda=load_progress+corr.delta_lambda,
+                                eta=corr.delta_lambda)
                         end
                     else
                         if precision_correction === nothing
@@ -1121,6 +1539,7 @@ end
                             candidate_phi <= (1.0 - 2e-4*fraction)*phi
                         if candidate_ok
                             u, load_progress = candidate.u, candidate.lambda
+                            next_trial = candidate_trial
                             candidate_accepted = true
                             break
                         end
@@ -1128,7 +1547,7 @@ end
                             events = arc_event_fractions(path, trial.gp_separations,
                                 candidate_trial.gp_separations, czm_mesh, param, gp_start,
                                 czm_model, max_fraction, corrector_mode == :bordered,
-                                wall_started_ns, wall_time_limit_seconds; czm_workspace=czm_workspace)
+                                wall_started_ns, wall_time_limit_seconds; czm_workspace, split_data)
                             costs[:event_samples] += events.samples
                             @debug "arc correction event" attempt=load_step mode=corrector_mode status=events.status key=events.key samples=events.samples
                             if events.status in (:wall_time_limit,:localization_budget,:localization_precision,:nonfinite,:invalid_path,
@@ -1161,20 +1580,19 @@ end
                 end
                 if (target_progress == 1.0 || overshoot_u !== nothing) &&
                    (load_start >= 1.0 - target_neighborhood || overshoot_u !== nothing) &&
-                   load_start != last_target_attempt_start && total_iter < max_total_iter
-                    # The arc constraint could not reach the prescribed load
-                    # from this accepted state. Try its strict fixed-load
-                    # equilibrium once before retrying smaller arc radii.
-                    last_target_attempt_start = load_start
-                    corrected, trial_ms = attempt_target_step(u_start, damage_start, gp_start,
+                   total_iter < max_total_iter
+                    target_attempt = attempt_target_step(u_start, damage_start, gp_start,
                         min(max_iter, max_total_iter - total_iter); initial_u=overshoot_u)
-                    total_iter += corrected.iterations
-                    if corrected.converged
-                        @debug "arc target correction accepted" load_start target_progress u_norm=norm(corrected.displacement) damage_max=maximum(s.D for s in trial_ms.gp_damage_states)
-                        commit_czm_state!(ms,czm_mesh,trial_ms.u_prev,trial_ms.damage_states,
-                            trial_ms.gp_damage_states,mechanical_eigenstrain(load))
-                        corrected.iterations = total_iter
-                        return corrected
+                    if target_attempt !== nothing
+                        corrected, trial_ms = target_attempt
+                        total_iter += corrected.iterations
+                        if corrected.converged
+                            @debug "arc target correction accepted" load_start target_progress u_norm=norm(corrected.displacement) damage_max=maximum(s.D for s in trial_ms.gp_damage_states)
+                            commit_czm_state!(ms,czm_mesh,trial_ms.u_prev,trial_ms.damage_states,
+                                trial_ms.gp_damage_states,mechanical_eigenstrain(load))
+                            corrected.iterations = total_iter
+                            return corrected
+                        end
                     end
                 end
                 if total_iter >= max_total_iter
@@ -1216,21 +1634,23 @@ end
         fill_czm_result!(result, u, damage_states, separations, tractions)
         if load_progress >= 1.0 - target_neighborhood &&
            load_progress <= 1.0 + 1e-12 &&
-           load_progress != last_target_attempt_start &&
            total_iter < max_total_iter &&
            !arc_wall_expired(wall_started_ns, wall_time_limit_seconds)
             # The arc constraint no longer applies at the prescribed final
             # load. A stalled final arc substep may still have reached the
             # target's neighborhood; only the strict fixed-load correction
             # may accept and commit that state.
-            corrected, trial_ms = attempt_target_step(u, damage_states, gp_states,
+            target_attempt = attempt_target_step(u, damage_states, gp_states,
                 min(max_iter, max_total_iter - total_iter))
-            corrected.iterations += total_iter
-            if corrected.converged
-                commit_czm_state!(ms,czm_mesh,trial_ms.u_prev,trial_ms.damage_states,
-                    trial_ms.gp_damage_states,mechanical_eigenstrain(load))
+            if target_attempt !== nothing
+                corrected, trial_ms = target_attempt
+                corrected.iterations += total_iter
+                if corrected.converged
+                    commit_czm_state!(ms,czm_mesh,trial_ms.u_prev,trial_ms.damage_states,
+                        trial_ms.gp_damage_states,mechanical_eigenstrain(load))
+                end
+                return corrected
             end
-            return corrected
         end
         @warn "CZM arc-length path did not reach a balanced target load" reason=stop_reason load_progress=load_progress attempts=load_step corrections=total_iter residual=R_norm
         return result

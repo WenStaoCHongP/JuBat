@@ -1,6 +1,7 @@
 include("CzmSolveCommon.jl")
 include("CzmSolveBasic.jl")
 include("CzmSolveLoadSubstep.jl")
+include("CzmSplitEvents.jl")
 include("CzmSolveArcLength.jl")
 
 """
