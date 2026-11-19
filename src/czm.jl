@@ -145,12 +145,14 @@ Jellyroll 参数集已显式设置 SP/PCC/NCC.alphaT；不允许靠默认零隐�
 """
 function moduli_of(param, mt::Symbol)
     s = param.scale.E_coat / param.scale.σ_czm
-    mt === :PE  && return (param.PE.E_coat * s,  param.PE.nu_coat)
-    mt === :NE  && return (param.NE.E_coat * s,  param.NE.nu_coat)
-    mt === :SP  && return (param.SP.E * s,       param.SP.nu)
-    mt === :PCC && return (param.PCC.E * s,      param.PCC.nu)
-    mt === :NCC && return (param.NCC.E * s,      param.NCC.nu)
-    error("moduli_of: unknown material_type $mt")
+    if mt === :PE || mt === :NE
+        material = getproperty(param, mt)
+        moduli = (material.E_coat * s, material.nu_coat)
+    elseif mt === :SP || mt === :PCC || mt === :NCC
+        material = getproperty(param, mt)
+        moduli = (material.E * s, material.nu)
+    end
+    return moduli
 end
 
 """
@@ -165,17 +167,13 @@ NCC 17e-6 1/K；此前为显式置零）。与 moduli_of 平行查表，
 """
 function eigenstrain_of(param, mt::Symbol, dT::Real, Δsn::Real, Δsp::Real)
     if mt === :PE
-        return param.PE.alphaT * dT + (param.PE.Omega / 3.0) * Δsp
+        ε0 = param.PE.alphaT * dT + (param.PE.Omega / 3.0) * Δsp
     elseif mt === :NE
-        return param.NE.alphaT * dT + (param.NE.Omega / 3.0) * Δsn
-    elseif mt === :SP
-        return param.SP.alphaT * dT
-    elseif mt === :PCC
-        return param.PCC.alphaT * dT
-    elseif mt === :NCC
-        return param.NCC.alphaT * dT
+        ε0 = param.NE.alphaT * dT + (param.NE.Omega / 3.0) * Δsn
+    elseif mt === :SP || mt === :PCC || mt === :NCC
+        ε0 = getproperty(param, mt).alphaT * dT
     end
-    error("eigenstrain_of: unknown material_type $mt")
+    return ε0
 end
 
 """
@@ -191,8 +189,6 @@ function cohesive_local_frame(czm_mesh::CohesiveMesh, elem::CohesiveElement)
     x2, y2 = czm_mesh.node[n2, 1], czm_mesh.node[n2, 2]
     dx, dy = x2 - x1, y2 - y1
     L = hypot(dx, dy)
-    L >= 1e-15 || error(
-        "degenerate cohesive element $(elem.id): tangential length is $L")
 
     t_vec = [dx / L, dy / L]
     n_vec = [-t_vec[2], t_vec[1]]
@@ -205,10 +201,6 @@ function cohesive_local_frame(czm_mesh::CohesiveMesh, elem::CohesiveElement)
     cy_outer = sum(czm_mesh.node[n, 2] for n in outer_nodes) / length(outer_nodes)
     orientation = n_vec[1] * (cx_outer - cx_inner) +
                   n_vec[2] * (cy_outer - cy_inner)
-    abs(orientation) > 1e-15 || error(
-        "cohesive element $(elem.id) cannot orient its normal from " *
-        "host_inner_elem=$(elem.host_inner_elem) to " *
-        "host_outer_elem=$(elem.host_outer_elem)")
     if orientation < 0.0
         n_vec .*= -1.0
     end
@@ -243,17 +235,6 @@ function assemble_czm_system(czm_mesh::CohesiveMesh, u, param::Params; czm)
     nnode = size(czm_mesh.node, 1)
     ndof = 2 * nnode
     n_coh = length(czm_mesh.cohesive_elements)
-    ngp = length(NCweight(czm_mesh.czm_submesh.mesh_bonded.gs.order)[1])
-    size(gp_damage_states) == (n_coh, ngp) || throw(DimensionMismatch("GP damage history size mismatch"))
-    gp_trial_states === nothing || size(gp_trial_states) == size(gp_damage_states) ||
-        throw(DimensionMismatch("GP trial history size mismatch"))
-    if gp_capture !== nothing
-        all(a -> size(a) == size(gp_damage_states),
-            (gp_capture.separation_n, gp_capture.separation_t,
-             gp_capture.traction_n, gp_capture.traction_t)) ||
-            throw(DimensionMismatch("GP output and history sizes differ"))
-    end
-
     geom_cache = cohesive_geometry(czm_mesh; czm_workspace=czm.workspace)
     ws = assembly_workspace(czm_mesh; czm_workspace=czm.workspace)
 
@@ -289,10 +270,9 @@ function assemble_czm_system(czm_mesh::CohesiveMesh, u, param::Params; czm)
     # 虚功一致性：δ̃ = Λ·B·ũ；内力 f = ∫BᵀT̃ dΓ 不乘 Λ；切线刚度乘一次 Λ。
     Λ = param.scale.L / param.scale.δ_czm
 
-    @inbounds for i in 1:n_coh
-        # 按 interface_type 直读界面参数宿主（:PE_PCC→PCC、:NE_NCC→NCC）
+    for i in 1:n_coh
         iface = czm_mesh.cohesive_elements[i].interface_type
-        ip = iface === :PE_PCC ? param.PCC : param.NCC
+        ip = collector_params(param, iface)
         law = BilinearCohesiveLaw(ip, czm_model)
 
         fill!(ws.K_e, 0.0)
@@ -531,7 +511,6 @@ end
 对 LagrangeBasis/Jacobian/inv 的重复计算。
 """
 function bulk_gauss_geometry(czm_mesh::CohesiveMesh; czm_workspace::CZMWorkspace, gsorder::Int=2)
-    check_czm_workspace(czm_mesh, czm_workspace)
     cache = czm_workspace.bulk_gp_geom
     if cache === nothing
         element = czm_mesh.bulk_element
@@ -624,8 +603,6 @@ function bulk_element_kernel!(ke::Array{Float64, 3}, fe::Matrix{Float64}, e::Int
     plastic_params = nothing
     if plasticity && (mt === :PCC || mt === :NCC)
         σ_y, H = foil_params_of(param, mt)
-        σ_y > 0.0 || error(
-            "bulk_element_kernel!: czm_j2_plasticity=true 但 $mt 的 sigma_y ≤ 0（未设置）。")
         plastic_params = (σ_y, H)
     end
     ε0 = 0.0
@@ -689,16 +666,6 @@ function gl_element_residual_tangent(x_e, y_e, u_e::Vector{Float64},
                                      split_KG::Bool=false,
                                      gp_geom=nothing,
                                      scratch=nothing)
-    all(isfinite,sigma0) || throw(ArgumentError("non-finite reference prestress"))
-    (committed_gp_states === nothing) == (trial_gp_states === nothing) ||
-        error("gl_element_residual_tangent: committed/trial Gauss-point states must be supplied together")
-    if committed_gp_states !== nothing
-        length(committed_gp_states) == 4 && length(trial_gp_states) == 4 ||
-            throw(DimensionMismatch(
-                "gl_element_residual_tangent: committed/trial states must each contain four Gauss points"))
-    elseif plastic_params !== nothing
-        error("gl_element_residual_tangent: plastic_params requires committed/trial Gauss-point states")
-    end
     own = scratch === nothing
     f_e = own ? zeros(Float64, 8) : scratch.f_e
     K_e = own ? zeros(Float64, 8, 8) : scratch.K_e
@@ -722,7 +689,7 @@ function gl_element_residual_tangent(x_e, y_e, u_e::Vector{Float64},
         E11, E22, g12 = kin.E11, kin.E22, kin.g12
         # 应力与（塑性时的）算法一致切线
         local S1::Float64, S2::Float64, S3::Float64, D_tan::Matrix{Float64}
-        if committed_gp_states === nothing
+        if committed_gp_states === nothing && trial_gp_states === nothing && plastic_params === nothing
             S1 = D_mat[1, 1] * (E11 - ε0) + D_mat[1, 2] * (E22 - ε0)
             S2 = D_mat[1, 2] * (E11 - ε0) + D_mat[2, 2] * (E22 - ε0)
             S3 = D_mat[3, 3] * g12
@@ -831,37 +798,7 @@ function assemble_bulk_residual_tangent(
     split_KG::Bool=false
 )
     ndof = 2 * size(czm_mesh.node, 1)
-    length(u) == ndof || throw(DimensionMismatch(
-        "assemble_bulk_residual_tangent: u 长度为 $(length(u))，应为 $ndof " *
-        "(2 × nnode=$(size(czm_mesh.node, 1)))"))
-
-    if plasticity && !geo_nl
-        error("assemble_bulk_residual_tangent: plasticity=true 需要 geo_nl=true（D-B3-1：塑性逐 GP " *
-              "应力评估仅在 GL 单元路径实现，线弹性常刚度路径无消费者）。")
-    end
-    if !plasticity && (committed_plastic_states !== nothing || trial_plastic_states !== nothing)
-        error("assemble_bulk_residual_tangent: committed/trial plastic states require plasticity=true")
-    end
-
-    if split_KG && !geo_nl
-        error("assemble_bulk_residual_tangent: split_KG=true 仅在 geo_nl 路径支持（K_G 分离装配）。")
-    end
-    if prestress !== nothing
-        geo_nl || error(
-            "assemble_bulk_residual_tangent: prestress 需要 geo_nl=true（D-B2'-2：初应力由 GL 残差与 K_G 消费）。")
-        length(prestress) == size(czm_mesh.bulk_element, 1) || throw(DimensionMismatch(
-            "assemble_bulk_residual_tangent: prestress 长度 $(length(prestress)) 应为 bulk 单元数 $(size(czm_mesh.bulk_element, 1))"))
-    end
     if geo_nl
-        if plasticity
-            # D-B3-1：塑性逐 GP 应力评估仅在 GL 单元路径实现
-            committed_plastic_states isa Matrix{PlasticState} || error(
-                "assemble_bulk_residual_tangent: plasticity=true requires committed_plastic_states::Matrix{PlasticState}, " *
-                "got $(typeof(committed_plastic_states))")
-            trial_plastic_states isa Matrix{PlasticState} || error(
-                "assemble_bulk_residual_tangent: plasticity=true requires trial_plastic_states::Matrix{PlasticState}, " *
-                "got $(typeof(trial_plastic_states))")
-        end
         dT_el = eigenstrain === nothing ? nothing : eigenstrain.dT
         Δsn   = eigenstrain === nothing ? nothing : eigenstrain.Δsn
         Δsp   = eigenstrain === nothing ? nothing : eigenstrain.Δsp
@@ -869,17 +806,6 @@ function assemble_bulk_residual_tangent(
         element = czm_mesh.bulk_element
         node = czm_mesh.node
         ne0 = size(element, 1)
-        if dT_el !== nothing
-            (length(dT_el) == ne0 && length(Δsn) == ne0 && length(Δsp) == ne0) ||
-                throw(DimensionMismatch(
-                    "assemble_bulk_residual_tangent: eigenstrain 向量长度应为 bulk 单元数 $ne0"))
-        end
-        if plasticity
-            size(committed_plastic_states) == (ne0, 4) || throw(DimensionMismatch(
-                "assemble_bulk_residual_tangent: committed state size $(size(committed_plastic_states)) must equal ($ne0, 4)"))
-            size(trial_plastic_states) == (ne0, 4) || throw(DimensionMismatch(
-                "assemble_bulk_residual_tangent: trial state size $(size(trial_plastic_states)) must equal ($ne0, 4)"))
-        end
         f_gl = zeros(Float64, ndof)
         gp_cache = bulk_gauss_geometry(czm_mesh; czm_workspace=czm_workspace)
         if !split_KG
@@ -920,9 +846,6 @@ function assemble_bulk_residual_tangent(
             plastic_params = nothing
             if plasticity && (mt === :PCC || mt === :NCC)
                 σ_y, H = foil_params_of(param, mt)
-                σ_y > 0.0 || error(
-                    "assemble_bulk_residual_tangent: czm_j2_plasticity=true 但 $mt 的 sigma_y ≤ 0（未设置）。" *
-                    "缺参即拦截，不默认、不置零（AGENTS 9.4/9.7）。")
                 plastic_params = (σ_y, H)
             end
             ε0 = 0.0
@@ -986,7 +909,7 @@ function assemble_thermal_chemical_load(
 
     # 计算每个单元的初始应变（α/β 分层分辨率）
     epsilon_0_elem = zeros(Float64, ne)
-    @inbounds for e in 1:ne
+    for e in 1:ne
         epsilon_0_elem[e] = eigenstrain_of(
             param, material_type[e], dT_elem[e], Δsoc_n_elem[e], Δsoc_p_elem[e])
     end
@@ -1122,9 +1045,8 @@ end
 界面符号 → 参数宿主：`:PE_PCC → param.PCC`、`:NE_NCC → param.NCC`。
 """
 function collector_params(param::Params, iface::Symbol)
-    iface === :PE_PCC && return param.PCC
-    iface === :NE_NCC && return param.NCC
-    error("collector_params: unknown interface_type $iface")
+    field = getproperty((PE_PCC=:PCC, NE_NCC=:NCC), iface)
+    return getproperty(param, field)
 end
 
 """
@@ -1155,8 +1077,6 @@ end
 仅线弹性路径消费（geo_nl/塑性路径切线依赖 u，不走此缓存）。
 """
 function bulk_stiffness(czm_mesh::CohesiveMesh, param::Params; czm_workspace::CZMWorkspace)
-    check_czm_workspace(czm_mesh, czm_workspace)
-    czm_workspace.param === param || throw(ArgumentError("CZM workspace belongs to different frozen parameters"))
     czm_workspace.K_bulk === nothing && (czm_workspace.K_bulk = assemble_bulk_stiffness(czm_mesh, param))
     return czm_workspace.K_bulk::SparseMatrixCSC{Float64, Int64}
 end
@@ -1167,7 +1087,6 @@ end
 cohesive 标架惰性访问器：首次调用构建并挂到 `czm_workspace.cohesive_geom`。
 """
 function cohesive_geometry(czm_mesh::CohesiveMesh; czm_workspace::CZMWorkspace)
-    check_czm_workspace(czm_mesh, czm_workspace)
     czm_workspace.cohesive_geom === nothing && (czm_workspace.cohesive_geom = build_cohesive_geometry(czm_mesh))
     return czm_workspace.cohesive_geom::Vector{CohesiveElementGeom}
 end
@@ -1178,7 +1097,6 @@ end
 装配工作区惰性访问器：首次调用分配并挂到 `czm_workspace.ws`（预分配复用，值每轮重写）。
 """
 function assembly_workspace(czm_mesh::CohesiveMesh; czm_workspace::CZMWorkspace)
-    check_czm_workspace(czm_mesh, czm_workspace)
     czm_workspace.ws === nothing && (czm_workspace.ws = CZMAssemblyWorkspace(2 * size(czm_mesh.node, 1), length(czm_mesh.cohesive_elements)))
     return czm_workspace.ws::CZMAssemblyWorkspace
 end

@@ -9,7 +9,7 @@ param_dim.cell.v_l = 2.5
 opt = JuBat.Option()
 opt.thermalmodel = "lumped"
 colors = [:black, :blue, :red, :green]
-path = pwd() * "/src/data/"
+data_dir = joinpath(@__DIR__, "..", "src", "data")
 opt.dtType = "auto"
 opt.jacobi = "update"
 Crates = 1
@@ -30,7 +30,7 @@ for i in eachindex(Crates)
     result = JuBat.Solve(case1)
     plot!(pV, result["time [s]"]/3600*Crates[i]*5, result["cell voltage [V]"], label=string(Crates[i]) * "C (JuBat)", linecolor=colors[i])
     plot!(pT, result["time [s]"]/3600*Crates[i]*5, result["temperature [K]"], label=string(Crates[i]) * "C (JuBat)", linecolor=colors[i])
-    result1 = CSV.read(path * "pybamm_P2D_" * string(Crates[i]) * "C_T.csv", DataFrame, header = 1)
+    result1 = CSV.read(joinpath(data_dir, "pybamm_P2D_$(Crates[i])C_T.csv"), DataFrame, header = 1)
     result1 = Matrix(result1)
     plot!(pV, result1[:,1]/3600*Crates[i]*5, result1[:,3],label=string(Crates[i]) * "C (PyBaMM)", linestyle =:dot, linecolor=colors[i], lw=2)
     plot!(pT, result1[:,1]/3600*Crates[i]*5, result1[:,4],label=string(Crates[i]) * "C (PyBaMM)", linestyle =:dot, linecolor=colors[i], lw=2)

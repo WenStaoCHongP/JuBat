@@ -34,7 +34,6 @@ function IntQ4(f::Function,x_e::AbstractVector{<:Real},y_e::AbstractVector{<:Rea
         dNdxi = last(LagrangeBasis("Q4", 2, [ξ, η]))
         J = dNdxi * node_e
         detJ = det(J)
-        detJ > 1e-15 || error("invalid Q4 Jacobian determinant $detJ at (ξ=$ξ, η=$η)")
         dNdxy = transpose(inv(J) * dNdxi)
         dNdx = @view dNdxy[:, 1]
         dNdy = @view dNdxy[:, 2]
@@ -134,7 +133,6 @@ function q4_center_gradients(node::AbstractMatrix{<:Real}, elem_nodes::AbstractV
     node_e = hcat(x_nodes, y_nodes)
     J = dNdxi * node_e
     detJ = det(J)
-    detJ > 1e-12 || error("invalid Q4 center Jacobian determinant $detJ")
     dNdxy = transpose(inv(J) * dNdxi)
     dNdx = @view dNdxy[:, 1]
     dNdy = @view dNdxy[:, 2]

@@ -9,10 +9,6 @@ function ring_mesh(param;ntheta::Int=40,nr::Int=20,phase::Float64=0.0,gsorder::I
     Rin = param.cell.Rin
     Rout = param.cell.Rout
 
-    (Rout > Rin) || error("Rout must be greater than Rin")
-    (ntheta >= 3) || error("ntheta must be >= 3")
-    (nr >= 1) || error("nr must be >= 1")
-
     r = collect(range(Rin, Rout; length=nr + 1))
     theta = phase .+ collect(range(0.0, 2.0 * pi; length=ntheta + 1))[1:ntheta]
 

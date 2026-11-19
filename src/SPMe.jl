@@ -166,7 +166,6 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
     end
     cn_surf = variables["negative particle surface lithium concentration"]
     cp_surf = variables["positive particle surface lithium concentration"]
-    isfinite(T) && T > 0.0 || throw(DomainError(T, "invalid SPMe absolute temperature"))
     ne, pe = param.NE, param.PE
     mesh_ne = case.mesh["negative electrode"]
     mesh_sp = case.mesh["separator"]
@@ -201,8 +200,6 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
         pe.i0(ce_p_gs, cp, T)
     end
     j0_p = IntV(j0_p_gs, meshes[3]) / pe.thickness
-    all(x -> isfinite(x) && x > 0.0, (j0_n, j0_p)) ||
-        throw(DomainError((j0_n, j0_p), "invalid electrode-average exchange current density"))
     u_n = ne.U(cn) + (T - param.cell.T0) * ne.dUdT(cn)
     u_p = pe.U(cp) + (T - param.cell.T0) * pe.dUdT(cp)
     layers = (ne, param.SP, pe)

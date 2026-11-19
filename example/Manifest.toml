@@ -2,7 +2,7 @@
 
 julia_version = "1.11.2"
 manifest_format = "2.0"
-project_hash = "86a1c9422b0343c6b427272b4610689ea37e1825"
+project_hash = "9b666031a15a38f2b3d1a63701cbe92c14e06183"
 
 [[deps.Adapt]]
 deps = ["LinearAlgebra", "Requires"]

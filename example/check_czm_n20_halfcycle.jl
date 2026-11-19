@@ -1,7 +1,7 @@
 # Observer diagnostics are retired; retain production phase results, accepted states and configured snapshots.
 #= Case 2 of czm_cycling_n20: one discharge/rest half-cycle, no charge phase.
 
-Usage: julia -t1 --startup-file=no --project=. example/check_czm_n20_halfcycle.jl RUN_ID [--source-metadata-only] [--mix-heat] [--damage-onset]
+Usage: julia -t1 --startup-file=no --project=example example/check_czm_n20_halfcycle.jl RUN_ID [--source-metadata-only] [--mix-heat] [--damage-onset]
 Uses Jellyroll_pyecn parameters for both the tab setup and the two-phase solve.
 Particle mixing heat is enabled with --mix-heat; the CZM model is unchanged.
 =#
@@ -15,7 +15,7 @@ function source_identity(outdir; metadata_only=false)
     for (dir,_,files) in walkdir(joinpath(root,"src")), file in files
         push!(paths,relpath(joinpath(dir,file),root))
     end
-    append!(paths,["Project.toml","Manifest.toml","example/czm_cycling_n20.jl",
+    append!(paths,["example/Project.toml","example/Manifest.toml","example/czm_cycling_n20.jl",
         "example/cycling_csv_time.jl","example/check_czm_n20_halfcycle.jl"])
     open(joinpath(outdir,"source_manifest.csv"),"w") do io
         println(io,"relative_path,sha256")
@@ -25,7 +25,7 @@ function source_identity(outdir; metadata_only=false)
     end
     write(joinpath(outdir,"git_status.txt"),read(`git -C $root status --short`,String))
     if !metadata_only
-        write(joinpath(outdir,"source.diff"),read(`git -C $root diff -- src example`,String))
+        write(joinpath(outdir,"source.diff"),read(`git -C $root diff HEAD -- src example`,String))
         write(joinpath(outdir,"parent_cycling_script.jl"),read(`git -C $root show HEAD:example/czm_cycling_n20.jl`))
     end
     return readchomp(`git -C $root rev-parse HEAD`)
@@ -109,7 +109,7 @@ function main()
         "OPENBLAS_NUM_THREADS"=>ENV["OPENBLAS_NUM_THREADS"],"GKSwstype"=>ENV["GKSwstype"],
         "phase_order"=>["discharge","rest1"],"requested_seconds"=>[1800.0,600.0],
         "source_evidence_mode"=>metadata_only ? "metadata_only" : "diff_and_parent_script",
-        "workspace_diff_path"=>metadata_only ? normpath(joinpath(@__DIR__,"..","docs","validation","task75","candidate_final.diff")) : "",
+        "workspace_diff_path"=>metadata_only ? "" : "source.diff",
         "case"=>2,"cell_type"=>cell_type,"mixing_heat"=>case.opt.mix,
         "interface_parameters"=>Dict(name=>Dict("sigma_max_Pa"=>ip.σ_max,"tau_max_Pa"=>ip.τ_max,
             "K_n_Pa_per_m"=>ip.K_n,"K_t_Pa_per_m"=>ip.K_t,

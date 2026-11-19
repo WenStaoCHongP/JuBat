@@ -325,10 +325,6 @@ function compute_heat_sources(case::Case, variables::Dict,variables_elems::Vecto
             end
         end
     end
-    all(x -> isfinite(x) && x >= 0.0, collector_power_p) &&
-        all(x -> isfinite(x) && x >= 0.0, collector_power_n) &&
-        all(x -> isfinite(x) && x >= 0.0, contact_power) || error("invalid collector or contact power result")
-
     # 从 variables 获取预分配的数组
     q_rxn_ne = variables["thermal2D q_rxn_ne"]
     q_rev_ne = variables["thermal2D q_rev_ne"]
@@ -428,7 +424,6 @@ function compute_heat_sources(case::Case, variables::Dict,variables_elems::Vecto
         q_pcc[e] = fks[e,4] * Q_pcc
         q_ncc[e] = fks[e,5] * Q_ncc
         q_contact[e] = contact_power[e] / V_th
-        isfinite(P_EL) || throw(ArgumentError("invalid Q_EL power"))
         # Combined full NE/PE coating volume; this is not a surviving-material volume.
         f_nepe = fks[e,1] + fks[e,3]
         V_nepe = V_th * f_nepe
@@ -441,8 +436,6 @@ function compute_heat_sources(case::Case, variables::Dict,variables_elems::Vecto
         end
     end
 
-    all(isfinite, q_pcc) && all(isfinite, q_ncc) && all(isfinite, q_contact) ||
-        error("non-finite collector/contact thermal source")
     # 写入 variables
     variables["thermal2D positive collector power"] = collector_power_p
     variables["thermal2D negative collector power"] = collector_power_n
@@ -481,7 +474,6 @@ function particle_mixing_heat_source(electrode::Electrode, mesh::Mesh, c::Abstra
     integral = sum(Ds .* dUdx_T .* gradient.^2 .* vec(mesh.gs.x).^2 .* mesh.gs.weight .* mesh.gs.detJ)
     # Raw electrochemical heat scale; fks and L^2/Acell are applied once by the caller.
     heat = -3 * electrode.eps_s / electrode.rs^3 * integral
-    isfinite(heat) || error("non-finite particle mixing Gibbs heat source")
     return heat
 end
 

@@ -83,8 +83,6 @@ function SetMesh(domain::Any, num::Any, type::String, gsorder::Int64=4)
         mesh = Mesh2D(domain, num, type, gsorder)
     elseif type == "COH2D4"
         mesh = Mesh2D(domain, num, type, gsorder)
-    else
-        error("Error: element type $type has not been implemented!\n")
     end
     return mesh
 end
@@ -96,11 +94,9 @@ function Mesh2D(domain::Vector{Float64}, num::Any, type::String="Q4", gsorder::I
         num = [nx, ny] 或 Tuple(nx, ny)
     """
     dim = 2
-    @assert length(domain) == 4 "domain for Q4 must be [x0,x1,y0,y1]"
     if isa(num, Tuple) || isa(num, NTuple{2,Int})
         nx, ny = num
     else
-        @assert length(num) == 2 "num for Q4 must have length 2"
         nx = Int(num[1]); ny = Int(num[2])
     end
     x0, x1, y0, y1 = domain
@@ -228,17 +224,6 @@ function CombineMesh(meshes::Vector{Mesh})
     type = meshes[1].type
     dimension = meshes[1].dimension
     gsorder = meshes[1].gs.order
-    for i = 2:length(meshes)
-        if type != meshes[i].type
-            error("the types of meshes do not match for combination!")
-        end
-        if dimension != meshes[i].dimension
-            error("the dimensions of meshes do not match for combination!")
-        end
-        if gsorder != meshes[i].gs.order
-            error("the orders of Gaussian quadrature do not match for combination!")
-        end
-    end
 
     n_mesh = length(meshes)
     n_element = zeros(Int64, n_mesh)
@@ -393,8 +378,6 @@ function GetGS(element::Array{Int64}, node::Array{Float64}, order::Int64, type::
         Ni, dNi = ShapeFunction1D(element, type, node, xi, ele)
     elseif type == "Q4"
         Ni, dNi = ShapeFunction2D(element, type, node, xi, ele)
-    else
-        error("Unsupported element type $type for shape functions")
     end
     gs = GaussPoint(x, xi, weight, detJ, ele, Ni, dNi, order)
     return gs
@@ -615,10 +598,6 @@ function GSweight(order::Int64, dimen::Int64)
 end
 
 function NCweight(order::Int64)
-    if order < 2 || order > 5
-        error("Newton-Cotes order $(order) not supported (2-5)")
-    end
-
     if order == 2
         q = [-1.0, 1.0]
         w = [1.0, 1.0]
@@ -628,7 +607,7 @@ function NCweight(order::Int64)
     elseif order == 4
         q = [-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0]
         w = [1.0 / 4.0, 3.0 / 4.0, 3.0 / 4.0, 1.0 / 4.0]
-    else
+    elseif order == 5
         q = [-1.0, -0.5, 0.0, 0.5, 1.0]
         w = [7.0 / 45.0, 32.0 / 45.0, 12.0 / 45.0, 32.0 / 45.0, 7.0 / 45.0]
     end
@@ -667,8 +646,6 @@ function ShapeFunction1D(element::Matrix{Int64}, type::String, node::Matrix{Floa
             dNidX = cat(df1(xi), df2(xi), dims=2)
             dXdx = 2 ./ ele_length * ones(1, 2)
             dNidx = dNidX .* dXdx
-    else
-            error("Error: element type $(type) has not been implemented in ShapeFunction1D!\n")
     end
     return Ni, dNidx 
 end
@@ -707,7 +684,6 @@ function ShapeFunction2D(element::Matrix{Int64}, type::String, node::Matrix{Floa
             dNidx[g, 1:4] = dN_dx[:,1]'
             dNidx[g, 5:8] = dN_dx[:,2]'
         end
-        return Ni, dNidx
     elseif type == "COH2D4"
         total_gs = size(xi,1)
         nnode_ele = 4
@@ -752,8 +728,6 @@ function ShapeFunction2D(element::Matrix{Int64}, type::String, node::Matrix{Floa
             dNidx[g, 1:4] = [dN1_dx, dN2_dx, dN2_dx, dN1_dx]
             dNidx[g, 5:8] = [dN1_dy, dN2_dy, dN2_dy, dN1_dy]
         end
-        return Ni, dNidx
-    else
-        error("Error: element type $type not implemented in ShapeFunction2D!")
     end
+    return Ni, dNidx
 end

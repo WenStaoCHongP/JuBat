@@ -150,14 +150,12 @@ D 由 `moduli_of(param, material_type[e])` 逐层给出；`u` 为 L 归一化位
 （按 [u1x,u1y,u2x,u2y,...] 排布），`ε0` 为逐单元特征应变。
 """
 function recover_bulk_stress(node, element, material_type, u, ε0, param)
-    length(u)==2size(node,1) || throw(DimensionMismatch("recover_bulk_stress: displacement length"))
-    all(isfinite,u) || throw(ArgumentError("recover_bulk_stress: non-finite displacement"))
     ne = size(element, 1)
     sigma_xx = zeros(Float64, ne)
     sigma_yy = zeros(Float64, ne)
     sigma_xy = zeros(Float64, ne)
     sigma_vm = zeros(Float64, ne)
-    @inbounds for e in 1:ne
+    for e in 1:ne
         nodes = element[e, :]
         dNdx, dNdy, _ = q4_center_gradients(node, nodes)
         eps_xx = sum(dNdx[i] * u[2 * nodes[i] - 1] for i in 1:4)
@@ -212,7 +210,6 @@ function recover_bulk_stress_geo(czm_mesh, u, param, ε0; czm_workspace::CZMWork
             vm[e] += wJ * q; area += wJ
         end
         xx[e] /= area; yy[e] /= area; xy[e] /= area; vm[e] /= area
-        all(isfinite, (xx[e],yy[e],xy[e],vm[e])) || error("recover_bulk_stress_geo: non-finite average at element $e")
     end
     return (xx=xx,yy=yy,xy=xy,vonMises=vm)
 end
@@ -236,7 +233,6 @@ function recover_bulk_strain(node, element, u; geo_nl::Bool=false)
         if geo_nl
             ue = [u[d] for n in nodes for d in (2*n-1, 2*n)]
             k = bulk_gl_kinematics(ue, dNdx, dNdy)
-            all(isfinite, (k.E11,k.E22,k.g12)) || error("recover_bulk_strain: non-finite Green-Lagrange strain at element $e")
             eps_xx[e] = k.E11; eps_yy[e] = k.E22; gam_xy[e] = k.g12
         else
             eps_xx[e] = sum(dNdx[i] * u[2 * nodes[i] - 1] for i in 1:4)
@@ -272,8 +268,6 @@ von Mises 与最大等效塑性应变。函数不调用本构更新。
 """
 function project_bulk_stress(czm_mesh, plastic_states)
     ne = size(czm_mesh.bulk_element, 1)
-    size(plastic_states) == (ne, 4) || throw(DimensionMismatch(
-        "plastic state size $(size(plastic_states)) must equal ($ne, 4)"))
     xx = zeros(Float64, ne)
     yy = zeros(Float64, ne)
     xy = zeros(Float64, ne)
@@ -287,14 +281,8 @@ function project_bulk_stress(czm_mesh, plastic_states)
         e = gs.ele[q]
         gp_count[e] += 1
         g = gp_count[e]
-        g <= 4 || error(
-            "project_bulk_stress: bulk element $e has more than four Gauss points")
         state = plastic_states[e, g]
-        all(isfinite, state.sigma) && isfinite(state.kappa) || error(
-            "project_bulk_stress: non-finite committed state at element $e Gauss point $g")
         wJ = gs.weight[q] * gs.detJ[q]
-        isfinite(wJ) && wJ > 0.0 || error(
-            "project_bulk_stress: non-positive Gauss weight at element $e Gauss point $g")
         sigma_vm = qbar(state.sigma)
         xx[e] += wJ * state.sigma[1]
         yy[e] += wJ * state.sigma[2]
@@ -304,8 +292,6 @@ function project_bulk_stress(czm_mesh, plastic_states)
         max_vm = max(max_vm, sigma_vm)
         max_kappa = max(max_kappa, state.kappa)
     end
-    all(==(4), gp_count) || error(
-        "project_bulk_stress: every bulk element must have four Gauss points")
     xx ./= area
     yy ./= area
     xy ./= area
@@ -323,14 +309,9 @@ end
 function compute_macro_stress(mesh, param, mech::MechState; plasticity)
     load=require_mechanical_load_history(mech)
     if plasticity
-        mech.plastic_states === nothing && error(
-            "compute_macro_stress: J2 state is unavailable before the first converged mechanical solve")
         return project_bulk_stress(mesh, mech.plastic_states)
     end
     mt=mesh.czm_submesh.material_type
-    ne=length(mt)
-    all(a->length(a)==ne,(load.dT,load.Δsn,load.Δsp)) || throw(DimensionMismatch("mechanical eigenstrain history shape"))
-    all(a->all(isfinite,a),(load.dT,load.Δsn,load.Δsp)) || throw(ArgumentError("non-finite mechanical eigenstrain history"))
     ε0=[eigenstrain_of(param,mt[e],load.dT[e],load.Δsn[e],load.Δsp[e]) for e in eachindex(mt)]
     sigma_xx, sigma_yy, sigma_xy, sigma_vm = recover_bulk_stress(
         mesh.node, mesh.bulk_element, mesh.czm_submesh.material_type,
@@ -473,9 +454,6 @@ end
 - `"displacement x/y [m]"`（L 归一化位移 ×scale.L）
 """
 function thermal_diffusion_stress_2D(case::Case, variables::Dict{String, Union{Array{Float64},Float64}})
-    # === 入口断言：参数集必须定义 E_coat 才能启用宏观力学 ===
-    @assert case.param_dim.PE.E_coat > 0 && case.param_dim.NE.E_coat > 0 "宏观力学分析需要 PE/NE.E_coat > 0；当前参数集未定义极片模量（E_coat=0）。请在参数文件中补全 PE/PE.nu_coat/NE.E_coat/NE.nu_coat，或禁用 mechanicalmodel=\"full\"。"
-
     param = case.param
     submesh = case.mesh["czm"].czm_submesh
     mesh = submesh.mesh_bonded

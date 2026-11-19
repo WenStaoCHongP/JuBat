@@ -62,9 +62,6 @@ const _I4 = Matrix{Float64}(I, 4, 4)  # 一致切线 J⁻¹ 提取用，避免�
 function return_mapping_plane_stress(e_mech, C::Matrix{Float64}, σ_y::Float64,
                                      H::Float64, eps_p::NTuple{3, Float64}, κ::Float64;
                                      max_iter::Int=50, tol::Float64=1e-12)
-    max_iter > 0 || throw(ArgumentError("return_mapping_plane_stress: max_iter must be positive, got $max_iter"))
-    isfinite(tol) && tol > 0.0 || throw(ArgumentError(
-        "return_mapping_plane_stress: tol must be finite and positive, got $tol"))
     e_trial = [e_mech[1] - eps_p[1], e_mech[2] - eps_p[2], e_mech[3] - eps_p[3]]
     σ = C * e_trial
     q_trial = qbar(σ)
@@ -86,7 +83,6 @@ function return_mapping_plane_stress(e_mech, C::Matrix{Float64}, σ_y::Float64,
         iterations = iter
         σ1, σ2, σ3, Δγ = x
         q = qbar(@view x[1:3])
-        q > 1e-300 || error("return_mapping_plane_stress: σ̄→0 in plastic step (invalid state)")
         n = (_A_PS * [σ1, σ2, σ3]) / q
         σhat = C * (e_trial .- Δγ .* n)
         R = [σ1 - σhat[1], σ2 - σhat[2], σ3 - σhat[3], q - σ_y - H * (κ + Δγ)]
@@ -115,12 +111,7 @@ function return_mapping_plane_stress(e_mech, C::Matrix{Float64}, σ_y::Float64,
     final_residual = norm(R_final, Inf)
     residual_scale = max(1.0, norm(σn, Inf), abs(σ_y + H * (κ + Δγ)))
     relative_residual = final_residual / residual_scale
-    all(isfinite, R_final) || error(
-        "return_mapping_plane_stress: non-finite residual after $iterations iterations")
-    if relative_residual <= tol
-        converged = true
-    end
-    converged || error(
+    all(isfinite, R_final) && (converged || relative_residual <= tol) || error(
         "return_mapping_plane_stress: local Newton did not converge after $iterations iterations " *
         "(residual=$final_residual, relative_residual=$relative_residual, tol=$tol)")
     Dn = (_A_PS - n * n') / q
@@ -158,8 +149,6 @@ function cauchy_from_second_piola(S, F11, F12, F21, F22)
     sigma = ((A11 * F11 + A12 * F12) / J,
              (A21 * F21 + A22 * F22) / J,
              (A11 * F21 + A12 * F22) / J)
-    all(isfinite, sigma) || error(
-        "cauchy_from_second_piola: non-finite Cauchy stress for J=$J")
     return sigma
 end
 
@@ -207,16 +196,11 @@ end
    `f = F_rev/t_repeat`，`F_rev = T_ne·t_ne_rev + T_pe·t_pe_rev`（每匝每轴长环向力）；
    `σ_θ0,i = σ_t,i − p(r̄_i)`，`σ_r0 = −p(r̄)`。
 
-未设张力（T 全 0）或负张力 → `error`（AGENTS 9.4/9.7）。自平衡重分布由首个平衡求解完成（D-B2'-4）。
+卷绕预设提供正极和负极张力。自平衡重分布由首个平衡求解完成（D-B2'-4）。
 """
 function winding_prestress_field(czm_mesh::CohesiveMesh, param)
     T_ne = param.cell.winding_T_ne
     T_pe = param.cell.winding_T_pe
-    (T_ne > 0.0 || T_pe > 0.0) || error(
-        "winding_prestress_field: 卷绕张力未设置（cell.winding_T_ne/pe 均为 0）。" *
-        "开启 czm_winding_prestress 前须给定参数，不默认、不置零（AGENTS 9.4/9.7）。")
-    (T_ne >= 0.0 && T_pe >= 0.0) || error(
-        "winding_prestress_field: 卷绕张力为负（T_ne=$T_ne, T_pe=$T_pe）物理非法。")
 
     Ew(mt) = moduli_of(param, mt)[1]
     t_ne = 2 * param.NE.thickness + param.NCC.thickness

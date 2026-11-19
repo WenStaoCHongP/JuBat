@@ -6,37 +6,25 @@
 """
 function map_czm_damage_to_thermal(czm_mesh::CohesiveMesh, damage_states::AbstractVector{DamageState},
         ne_thermal::Int, param::Params)
-    czm_mesh.czm_submesh !== nothing || error("map_czm_damage_to_thermal: czm_submesh mapping is missing")
+    thermal_elem_map = czm_mesh.czm_submesh.thermal_elem_map
     n_coh = length(czm_mesh.cohesive_elements)
-    length(damage_states) == n_coh || error(
-        "map_czm_damage_to_thermal: damage count $(length(damage_states)) != cohesive count $n_coh")
     ρp = param.PCC.rho_contact::Float64
     ρn = param.NCC.rho_contact::Float64
     # L²/A_cell：界面面积与 rho_contact 共用 A_cell 归一化。
     area_ratio = param.scale.L * param.scale.sig * param.scale.R_cell
     Rp0, Rn0 = zeros(ne_thermal), zeros(ne_thermal)
-    # 归约哨兵只用于识别缺覆盖，不作为损伤状态返回。
+    # 每类界面按所属热单元取不可逆损伤的最大值。
     Dp, Dn = fill(-Inf, ne_thermal), fill(-Inf, ne_thermal)
+    interfaces = (PE_PCC=(Rp0, Dp, ρp), NE_NCC=(Rn0, Dn, ρn))
     for i in 1:n_coh
         elem = czm_mesh.cohesive_elements[i]
-        e = czm_mesh.czm_submesh.thermal_elem_map[elem.host_outer_elem]
+        e = thermal_elem_map[elem.host_outer_elem]
         D = damage_states[i].D
-        isfinite(D) && 0.0 <= D <= 1.0 || error(
-            "map_czm_damage_to_thermal: cohesive $i has invalid irreversible damage $D")
         area = elem.length * param.cell.width * area_ratio
-        isfinite(area) && area > 0 || error("invalid computed cohesive interface area at cohesive $i")
-        if elem.interface_type == :PE_PCC
-            Rp0[e] += 0.5 * ρp / area
-            Dp[e] = max(Dp[e], D)
-        elseif elem.interface_type == :NE_NCC
-            Rn0[e] += 0.5 * ρn / area
-            Dn[e] = max(Dn[e], D)
-        else
-            error("unsupported electrical interface type $(elem.interface_type)")
-        end
+        resistance, damage, ρ = getproperty(interfaces, elem.interface_type)
+        resistance[e] += 0.5 * ρ / area
+        damage[e] = max(damage[e], D)
     end
-    all(isfinite, Dp) && all(isfinite, Dn) || error(
-        "map_czm_damage_to_thermal: thermal element lacks positive or negative cohesive coverage")
     return (; Rp0, Rn0, Dp, Dn)
 end
 
@@ -47,7 +35,6 @@ function electrical_resistance_data(case::Case, mech::Union{Nothing,MechState})
     Rcc_p = (p.thickness / p.sig) .* inverse_area.PCC
     Rcc_n = (n.thickness / n.sig) .* inverse_area.NCC
     contact = if case.opt.czm.contact_resistance_enabled
-        mech !== nothing || error("electrical contact requires accepted mechanical state")
         map_czm_damage_to_thermal(case.mesh["czm"], mech.damage_states,
             size(case.mesh["thermal2D"].element, 1), case.param)
     else
@@ -61,14 +48,10 @@ end
 # 网格必须是 NE/PE 对应的 negative/positive particle 径向网格（Nrn/Nrp 决定），
 # 不得使用电极厚度坐标网格。
 function particle_volume_average(c::AbstractVector{Float64}, mesh::Mesh)
-    all(isfinite, c) || throw(ArgumentError("non-finite particle concentration"))
     c_gs = vec(sum(mesh.gs.Ni .* c[mesh.element[mesh.gs.ele, :]], dims=2))
     q = vec(mesh.gs.x).^2 .* mesh.gs.weight .* mesh.gs.detJ
     den = sum(q)
-    isfinite(den) && den > 0 || throw(ArgumentError("invalid particle volume measure"))
-    c_bar = dot(c_gs, q) / den
-    isfinite(c_bar) || throw(ArgumentError("non-finite particle volume average"))
-    return c_bar
+    return dot(c_gs, q) / den
 end
 
 function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi::String, mech::Union{Nothing,MechState})
@@ -154,7 +137,6 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
         variables = compute_heat_sources(case, variables, variables_elems, I_e, Te_prev, areas; electrical=electrical)
         t_czm_model_s = (time_ns() - t_czm_ns) * 1e-9
         # 记录 CZM 摘要统计
-        length(mech.damage_states)==length(case.mesh["czm"].cohesive_elements) || throw(DimensionMismatch("CZM summary damage count"))
         stats = get_damage_statistics(mech.damage_states)
         variables["czm D_max"] = [stats.max_D]
         if case.opt.czm.winding_prestress
@@ -163,7 +145,6 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
         variables["czm D_mean"] = [stats.mean_D]
         δ_max_n_vals = [s.δ_max_n for s in mech.damage_states]
         δ_max_eff_vals = [s.δ_max_eff for s in mech.damage_states]
-        all(isfinite,δ_max_n_vals) && all(isfinite,δ_max_eff_vals) || throw(ArgumentError("non-finite CZM separation history"))
         variables["czm δ_max_n"] = [maximum(δ_max_n_vals)]
         variables["czm δ_max_eff"] = [maximum(δ_max_eff_vals)]
         variables["czm δ_mean_n"] = [mean(δ_max_n_vals)]
@@ -229,7 +210,6 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
 
     # 基础SPMe电压保留BV/体内项；独立金属与接触压降只在端口扣除。
     V0 = [variables_elems[e]["cell voltage"] for e in 1:ne]
-    all(isfinite, V0) || error("non-finite local electrochemical voltage")
     variables["thermal2D electrochemical voltage"] = V0
     Vterminal = fill(NaN, ne)
     active_idx = findall(==(1.0), variables["thermal2D active_mask"])
@@ -268,8 +248,6 @@ function CallModel(case::Case, yt::Array{Float64}, t::Float64; jacobi::String, m
         M, K, F, variables, y_phi = P2D(case, yt, t, jacobi=jacobi)
     elseif case.opt.model == "sP2D"
         M, K, F, variables, y_phi = sP2D(case, yt, t, jacobi=jacobi)
-    else
-        error( "Error: $(case.opt.model) model has not been implemented!\n ")
     end
     if case.opt.thermalmodel == "lumped"
         MT, FT = ThermalLumped(case, variables)

@@ -1,7 +1,0 @@
-t_global_s=0.0
-mechanics_initialized=false
-gp_history_present=false
-temperature_K_extrema=(298.15, 298.15)
-element_D_extrema=(0.0, 0.0)
-element_Dv_extrema=(0.0, 0.0)
-element_fractured=0

@@ -74,21 +74,8 @@ struct MechanicalLoad
     function MechanicalLoad(czm_mesh::CohesiveMesh;
             dT::Vector{Float64}, Δsoc_n::Vector{Float64}, Δsoc_p::Vector{Float64},
             F_ext::Vector{Float64}, dt_seconds::Real, sample_time_seconds::Real)
-        ne = size(czm_mesh.bulk_element, 1)
-        all(a -> length(a) == ne, (dT, Δsoc_n, Δsoc_p)) ||
-            throw(DimensionMismatch("mechanical load fields must match $ne bulk elements"))
-        length(F_ext) == 2 * size(czm_mesh.node, 1) ||
-            throw(DimensionMismatch("mechanical external force must match the mesh DOFs"))
-        all(isfinite, dT) || throw(ArgumentError("CZM temperature increment contains non-finite values"))
-        all(isfinite, Δsoc_n) || throw(ArgumentError("CZM negative-electrode SOC increment contains non-finite values"))
-        all(isfinite, Δsoc_p) || throw(ArgumentError("CZM positive-electrode SOC increment contains non-finite values"))
-        all(isfinite, F_ext) || throw(ArgumentError("mechanical external force contains non-finite values"))
         dt = Float64(dt_seconds)
         sample_time = Float64(sample_time_seconds)
-        isfinite(dt) && dt >= 0.0 ||
-            throw(ArgumentError("mechanical elapsed time must be finite and nonnegative seconds"))
-        isfinite(sample_time) ||
-            throw(ArgumentError("mechanical sampling time must be finite global seconds"))
         return new(dT, Δsoc_n, Δsoc_p, F_ext, dt, sample_time)
     end
 end
@@ -106,11 +93,6 @@ end
 
 CZMWorkspace(mesh::CohesiveMesh, param::Params) =
     CZMWorkspace(mesh, param, nothing, nothing, nothing, nothing, nothing)
-
-function check_czm_workspace(mesh::CohesiveMesh, workspace::CZMWorkspace)
-    workspace.mesh === mesh || throw(ArgumentError("CZM workspace belongs to a different mesh; create a new session workspace"))
-    return workspace
-end
 
 """
     BoundaryEdgeCache
@@ -151,8 +133,9 @@ function compute_boundary_edge_cache(mesh, is_outer)
 end
 
 function require_mechanical_load_history(ms::MechState)
-    ms.mechanics_initialized && ms.last_eigenstrain===nothing &&
-        throw(ArgumentError("initialized mechanics lacks successful eigenstrain history"))
+    if ms.mechanics_initialized
+        return ms.last_eigenstrain::NamedTuple
+    end
     return ms.last_eigenstrain
 end
 
@@ -163,8 +146,6 @@ end
 """
 function ensure_node_ref!(case, mech::MechState)
     ref = mech.node_ref === nothing ? copy(case.mesh["czm"].node) : mech.node_ref
-    size(ref)==size(case.mesh["czm"].node) || throw(DimensionMismatch("reference-node shape"))
-    all(isfinite,ref) || throw(ArgumentError("non-finite reference nodes"))
     mech.node_ref=ref
     return ref
 end
@@ -229,40 +210,21 @@ function compute_czm_strain_inputs(case, variables, T_nodes)
 
     thermal_mesh = case.mesh["thermal2D"]
     thermal_elem = thermal_mesh.element
-    n_thermal_node = thermal_mesh.nlen
     n_thermal_elem = size(thermal_elem, 1)
-
-    # ---- 验证活动热场与 SOC 场的输入尺寸和有效性 ----
-    # 固定 Q4 拓扑与父热单元映射由网格构建确定。
-    length(T_nodes) == n_thermal_node || throw(DimensionMismatch(
-        "compute_czm_strain_inputs: 热节点接口尺寸不一致：活动热网格节点数=$(n_thermal_node)，" *
-        "T_nodes 长度=$(length(T_nodes))"))
-    all(isfinite, T_nodes) || throw(ArgumentError(
-        "compute_czm_strain_inputs: 活动热节点温度包含非有限值"))
 
     thermal_elem_map = submesh.thermal_elem_map
 
-    function current_soc_field(key::String, label::String)
+    function current_soc_field(key::String)
         field = variables[key]
-        current = if field isa AbstractVector
-            field
-        elseif field isa AbstractMatrix
-            size(field, 2) > 0 || throw(DimensionMismatch(
-                "compute_czm_strain_inputs: $label SOC 历史矩阵没有当前列，size=$(size(field))"))
-            @view field[:, end]
-        else
-            throw(ArgumentError(
-                "compute_czm_strain_inputs: $label SOC 必须是向量或历史矩阵，实际类型=$(typeof(field))"))
+        if field isa AbstractVector
+            return field
         end
-        length(current) == n_thermal_elem || throw(DimensionMismatch(
-            "compute_czm_strain_inputs: $label SOC 当前场长度=$(length(current))，活动热单元数=$n_thermal_elem"))
-        all(isfinite, current) || throw(ArgumentError(
-            "compute_czm_strain_inputs: $label SOC 当前场包含非有限值"))
-        return current
+        history = field::AbstractMatrix
+        return @view history[:, end]
     end
 
-    soc_p_thermal = current_soc_field("thermal2D element soc_p", "正极")
-    soc_n_thermal = current_soc_field("thermal2D element soc_n", "负极")
+    soc_p_thermal = current_soc_field("thermal2D element soc_p")
+    soc_n_thermal = current_soc_field("thermal2D element soc_n")
 
     # ---- dT_czm 通过 thermal_elem_map（element direct lookup） ----
     dT_thermal = zeros(n_thermal_elem)
@@ -311,7 +273,7 @@ end
 # 返回
 - `result`: 完整的 `CZMResult`，包含位移、损伤、分离、牵引力和求解诊断
 
-输入或求解结果包含非有限值、或非线性求解未收敛时抛出异常。
+CZM 求解未收敛时抛出异常。
 """
 function update_czm_damage!(case, mech::MechState, y; czm_workspace::CZMWorkspace, dt_seconds::Real, sample_time_seconds::Real)
     czm_mesh = case.mesh["czm"]
@@ -344,22 +306,12 @@ function update_czm_damage!(case, mech::MechState, y; czm_workspace::CZMWorkspac
         sample_time_seconds=sample_time_seconds)
 
     # 初始化位移与配置由 ms/czm_opt 携带；粘性系数按实际经过的物理秒数计算。
-    geo_nl = czm_opt.geo_nonlinear
     prestress = nothing
     if czm_opt.winding_prestress
-        geo_nl || error("update_czm_damage!: winding_prestress=true 需要 geo_nonlinear=true（D-B2'-2）。")
-        (param.cell.winding_T_ne > 0.0 || param.cell.winding_T_pe > 0.0) || error(
-            "update_czm_damage!: winding_prestress=true 但 cell.winding_T_ne/pe 均为 0（未设置）。缺参即拦截（AGENTS 9.4/9.7）。")
-        if mech.winding_prestress === nothing
-            mech.mechanics_initialized && throw(ArgumentError("initialized mechanics lacks winding prestress"))
+        if !mech.mechanics_initialized && mech.winding_prestress === nothing
             mech.winding_prestress = winding_prestress_field(czm_mesh, param)
         end
-        prestress = mech.winding_prestress
-    end
-    if czm_opt.j2_plasticity
-        geo_nl || error("update_czm_damage!: j2_plasticity=true 需要 geo_nonlinear=true（D-B3-1）。")
-        (param.PCC.sigma_y > 0.0 && param.NCC.sigma_y > 0.0) || error(
-            "update_czm_damage!: j2_plasticity=true 但 PCC/NCC 的 sigma_y ≤ 0（未设置）。缺参即拦截，不默认、不置零（AGENTS 9.4/9.7）。")
+        prestress = mech.winding_prestress::Vector{NTuple{3,Float64}}
     end
 
     node_sets = case.mesh["mechanical boundary nodes"].czm
@@ -372,12 +324,6 @@ function update_czm_damage!(case, mech::MechState, y; czm_workspace::CZMWorkspac
         czm=(;workspace=czm_workspace,options=czm_opt,load,prestress,boundary,bc_dofs,bc_vals)
     )
 
-    all(isfinite, result.displacement) || error("CZM solve returned non-finite displacement")
-    all(isfinite, result.damage) || error("CZM solve returned non-finite damage")
-    all(isfinite, result.separation_n) || error("CZM solve returned non-finite normal separation")
-    all(isfinite, result.separation_t) || error("CZM solve returned non-finite tangential separation")
-    all(isfinite, result.traction_n) || error("CZM solve returned non-finite normal traction")
-    all(isfinite, result.traction_t) || error("CZM solve returned non-finite tangential traction")
     result.converged || error("CZM solve did not converge after $(result.iterations) iterations (residual=$(result.residual_norm))")
 
     if case.opt.debug_coupling

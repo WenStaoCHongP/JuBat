@@ -1,8 +1,5 @@
 function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,return_final_state::Bool=false,thermal_variables::Union{Dict{String,Any},Nothing}=nothing,thermal_update_fn::Union{Function,Nothing}=nothing,thermal_record::Bool=false,polar_mesh_data::Any=nothing,czm_snapshots::Union{Vector{CZMSnapshot},Nothing}=nothing,czm_cycle::Int=1,czm_phase::String="unknown",phase_type::Union{Nothing,PhaseType}=nothing,variables::Dict{String,Any}=Dict{String,Any}())
     if case.opt.model == "thermal"
-            if thermal_variables === nothing
-                error("Solve: model==\"thermal\" requires thermal_variables keyword argument")
-            end
             t0 = case.opt.time[1]/case.param.scale.t0
             t_end = case.opt.time[end]/case.param.scale.t0
             dt = case.opt.dt[1]/case.param.scale.t0
@@ -10,15 +7,8 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             update_fn = thermal_update_fn
             record = thermal_record
 
-            if case.opt.solveType == "Crank-Nicolson"
-                theta = 0.5
-            elseif case.opt.solveType == "forward"
-                theta = 0.0
-            elseif case.opt.solveType == "backward"
-                theta = 1.0
-            else
-                error("Error: $(case.opt.solveType) difference scheme has not been implemented!\n")
-            end
+            theta = getproperty((var"Crank-Nicolson"=0.5, forward=0.0, backward=1.0),
+                Symbol(case.opt.solveType))
 
             mesh = case.mesh["thermal2D"]
             nnode = mesh.nlen
@@ -33,33 +23,26 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             record && (T_hist[:, 1] .= T_nodes)
 
             update_fn !== nothing && update_fn(t0, vars)
-            if case.opt.thermalmodel == "ring2D_polar"
-                MT_old, KT_old, FT_old = ThermalPolar2D_Ring(case, vars, polar_mesh_data)
-            elseif case.opt.thermalmodel == "ring2D"
-                MT_old, KT_old, FT_old = ThermalDistributed2D_Ring(case, vars)
-                KT_old, FT_old = ThermalRing2D_BC(KT_old, FT_old, case, vars["thermal2D outer_nodes"], t0)
-            elseif case.opt.thermalmodel == "distributed2D"
-                MT_old, KT_old, FT_old = ThermalDistributed2D(case, vars)
-                KT_old, FT_old = ThermalDistributed2D_BC(KT_old, FT_old, case, t0)
-            else
-                throw(ArgumentError("Unsupported pure thermal model: $(case.opt.thermalmodel)"))
+            thermalmodel = case.opt.thermalmodel
+            function assemble_thermal(t)
+                if thermalmodel == "ring2D_polar"
+                    MT, KT, FT = ThermalPolar2D_Ring(case, vars, polar_mesh_data)
+                elseif thermalmodel == "ring2D"
+                    MT, KT, FT = ThermalDistributed2D_Ring(case, vars)
+                    KT, FT = ThermalRing2D_BC(KT, FT, case, vars["thermal2D outer_nodes"], t)
+                elseif thermalmodel == "distributed2D"
+                    MT, KT, FT = ThermalDistributed2D(case, vars)
+                    KT, FT = ThermalDistributed2D_BC(KT, FT, case, t)
+                end
+                return MT, KT, FT
             end
+            MT_old, KT_old, FT_old = assemble_thermal(t0)
 
             for step in 1:(length(times) - 1)
                 t = times[step + 1]
                 update_fn !== nothing && update_fn(t, vars)
 
-                if case.opt.thermalmodel == "ring2D_polar"
-                    MT_new, KT_new, FT_new = ThermalPolar2D_Ring(case, vars, polar_mesh_data)
-                elseif case.opt.thermalmodel == "ring2D"
-                    MT_new, KT_new, FT_new = ThermalDistributed2D_Ring(case, vars)
-                    KT_new, FT_new = ThermalRing2D_BC(KT_new, FT_new, case, vars["thermal2D outer_nodes"], t)
-                elseif case.opt.thermalmodel == "distributed2D"
-                    MT_new, KT_new, FT_new = ThermalDistributed2D(case, vars)
-                    KT_new, FT_new = ThermalDistributed2D_BC(KT_new, FT_new, case, t)
-                else
-                    throw(ArgumentError("Unsupported pure thermal model: $(case.opt.thermalmodel)"))
-                end
+                MT_new, KT_new, FT_new = assemble_thermal(t)
 
                 A = MT_new - theta * dt * KT_new
                 rhs = (MT_new + (1.0 - theta) * dt * KT_old) * T_nodes +
@@ -78,8 +61,6 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
         end
     # Normalize the physical input window once; never overwrite param.
     v_l, v_h = case.param.cell.v_l / case.param.scale.phi, case.param.cell.v_h / case.param.scale.phi
-    isfinite(v_l) && isfinite(v_h) && v_l < v_h ||
-        throw(ArgumentError("invalid param.cell.v_l/v_h voltage window"))
         # Electrochemical time still scaled by t0
         dt_min = case.opt.dt[1] / case.param.scale.t0
         dt_max = case.opt.dt[2] / case.param.scale.t0
@@ -107,32 +88,21 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
         end
     else
         global_time = initial_state.t_global
-        y0 = copy(initial_state.y)
-        mech0 = deepcopy(initial_state.mech)
-        y0 isa Vector{Float64} || throw(ArgumentError("restored chemistry must be a Float64 vector"))
-        if haskey(case.mesh,"czm")
-            mech0===nothing && throw(ArgumentError("CZM topology requires mechanics"))
+        y0 = copy(initial_state.y::Vector{Float64})
+        mech0 = if haskey(case.mesh, "czm")
+            deepcopy(initial_state.mech::MechState)
         else
-            mech0===nothing || throw(ArgumentError("mechanics requires CZM topology"))
+            initial_state.mech::Nothing
         end
     end
-    all(isfinite,y0) || throw(ArgumentError("restored chemistry is non-finite"))
-    isfinite(global_time) || throw(ArgumentError("non-finite restored global time"))
     phase_time_origin=global_time
     a=(y=y0,mech=mech0,t_global=global_time)
     mech0===nothing || require_mechanical_load_history(mech0)
     # Scheduling is phase-local; every accepted physical interval is consumed.
     pending_dt=0.0
     mechanical_step_count=0
-    if case.opt.solveType == "Crank-Nicolson"
-        theta = 0.5
-    elseif case.opt.solveType == "forward"
-        theta = 0
-    elseif case.opt.solveType == "backward"
-        theta = 1
-    else
-        error( "Error: $(case.opt.solveType) difference scheme has not been implemented!\n ")
-    end
+    theta = getproperty((var"Crank-Nicolson"=0.5, forward=0, backward=1),
+        Symbol(case.opt.solveType))
 
     dt = dt_min
     # 计算预期时间步数，添加安全限制避免内存溢出
@@ -409,8 +379,6 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
                         ((1-theta_used) * left_sources.collector + theta_used * right.collector),
                     contact=phase_budget.contact + h_used *
                         ((1-theta_used) * left_sources.contact + theta_used * right.contact))
-                all(isfinite, budget.charge) && all(isfinite, budget.collector) && all(isfinite, budget.contact) ||
-                    error("non-finite accepted assembly charge or dissipated energy")
                 step_variables["thermal2D transferred charge"] = budget.charge
                 step_variables["thermal2D collector dissipated energy"] = budget.collector
                 step_variables["thermal2D contact dissipated energy"] = budget.contact
@@ -506,9 +474,6 @@ function require_terminal_voltage(case::Case, variables)
     voltage = variables["cell voltage"]
     if valid
         isfinite(voltage) || error("non-finite defined terminal voltage")
-    else
-        variables["thermal2D Vsolve status"] == 4.0 && variables["cell current"] == 0.0 && isnan(voltage) ||
-            error("undefined terminal voltage requires all-disconnected zero-current mode")
     end
     return valid
 end

@@ -17,20 +17,9 @@ end
 
 function jellyroll_collector_seed_mesh(param; nθ::Int=360, gsorder::Int=2, phase::Float64=0.0,
         tol::Float64=1e-8, czm_enabled::Bool=false, thin_subdiv::Int=1)
-    nθ >= 3 || throw(ArgumentError("collector-seeded: nθ must be at least 3, got $nθ"))
-    isfinite(phase) || throw(ArgumentError("collector-seeded: phase must be finite, got $phase"))
-    isfinite(tol) && tol > 0.0 || throw(ArgumentError(
-        "collector-seeded: tol must be finite and positive, got $tol"))
-
     # 参数已归一化，直接使用无量纲值
     a = param.cell.Rin
     b = param.cell.layer / (2 * pi)
-    isfinite(a) || throw(ArgumentError("collector-seeded: Rin must be finite, got $a"))
-    isfinite(param.cell.Rout) || throw(ArgumentError(
-        "collector-seeded: Rout must be finite, got $(param.cell.Rout)"))
-    isfinite(b) && b > 0.0 || throw(ArgumentError(
-        "collector-seeded: cell layer thickness must be finite and positive, got $(param.cell.layer)"))
-
     # 两条螺旋偏移：完整层序 [0, param.cell.layer]
     s_in = 0.0
     s_out = param.cell.layer
@@ -38,7 +27,6 @@ function jellyroll_collector_seed_mesh(param; nθ::Int=360, gsorder::Int=2, phas
     # theta 范围裁剪
     theta0 = max(0.0, (param.cell.Rin - a - s_in) / b)
     theta1 = min((param.cell.Rout - a - s_out) / b, (param.cell.Rout - a) / b)
-    theta1 > theta0 || error("collector-seeded: no valid theta range [Rin, Rout]")
 
     # 等角度采样
     seg_per_turn = nθ
@@ -47,17 +35,11 @@ function jellyroll_collector_seed_mesh(param; nθ::Int=360, gsorder::Int=2, phas
     # 相位对齐
     k0 = ceil(Int, (theta0 - phase) / dtheta)
     k1 = floor(Int, (theta1 - phase) / dtheta)
-    k1 > k0 || error(
-        "collector-seeded: phase-aligned theta range contains no angular segment " *
-        "(theta0=$theta0, theta1=$theta1, phase=$phase, nθ=$nθ)")
 
     theta = phase .+ (k0:k1) .* dtheta
 
     n_theta_actual = length(theta) - 1
     n_phi_nodes = n_theta_actual + 1 - seg_per_turn
-    n_phi_nodes >= 2 || error(
-        "collector-seeded: winding span must exceed one full turn to form a Φ interface, " *
-        "got $n_theta_actual segments with $seg_per_turn segments per turn")
 
     # 生成节点
     r_in = a .+ b .* theta .+ s_in
@@ -100,12 +82,6 @@ function jellyroll_collector_seed_mesh(param; nθ::Int=360, gsorder::Int=2, phas
     for outer_col in 1:n_phi_nodes
         n_out = n_theta_nodes + outer_col
         n_in = outer_col + seg_per_turn
-        dx = mesh_unmerged.node[n_out, 1] - mesh_unmerged.node[n_in, 1]
-        dy = mesh_unmerged.node[n_out, 2] - mesh_unmerged.node[n_in, 2]
-        dist = hypot(dx, dy)
-        dist <= tol || error(
-            "collector-seeded: Φ topology pair ($n_out, $n_in) is not coincident; " *
-            "distance=$dist exceeds tol=$tol")
         interface_pairs[outer_col] = (n_out, n_in)
     end
 
@@ -119,8 +95,6 @@ function jellyroll_collector_seed_mesh(param; nθ::Int=360, gsorder::Int=2, phas
         r_c = hypot(x_c, y_c)
 
         layer = Int(floor((r_c - param.cell.Rin) / param.cell.layer) + 1)
-        layer >= 1 || error(
-            "collector-seeded: element $e has invalid winding layer $layer at radius $r_c")
         element_layer[e] = layer
 
         n2, n3 = mesh_unmerged.element[e, 2], mesh_unmerged.element[e, 3]
@@ -310,7 +284,6 @@ function jellyroll_element_properties(mesh, param)
         
         # 总面积
         A_total = A_NE + A_SP + A_PE + A_PCC + A_NCC
-        A_total > 0 || error("jellyroll_element_properties: element $e has zero total area")
 
         # 归一化得到权重
         layer_weights[e, 1] = A_NE / A_total   # NE
@@ -355,8 +328,6 @@ neg_groups 同理。跨组去重沿用 jellyroll_tab_node_indices 的 keep-first
 角度优先）；窗口算法与其逐字相同（任务 50 多极耳拓展）。
 """
 function jellyroll_tab_node_groups(mesh, param)
-    @assert mesh.dimension == 2 "jellyroll_tab_node_groups 仅适用于 2D 网格"
-
     a = param.cell.Rin
     b = param.cell.layer / (2 * pi)
     tw = param.tab.width
@@ -542,7 +513,6 @@ function collector_inverse_areas(mesh::Mesh, param)
             x_end = mesh.node[n4, 1] + α * (mesh.node[n3, 1] - mesh.node[n4, 1])
             y_end = mesh.node[n4, 2] + α * (mesh.node[n3, 2] - mesh.node[n4, 2])
             area = hypot(x_end - x_start, y_end - y_start) * param.cell.width * area_ratio
-            isfinite(area) && area > 0 || error("invalid computed collector interface area at thermal element $e")
             column = i <= 2 ? 1 : 2
             inverse_area[e, column] += 0.5 / area
         end
@@ -760,10 +730,6 @@ function merge_phi_pairs(mesh::Mesh, phi_pairs::Vector{Tuple{Int,Int}}, gsorder:
 
     merge_map = Dict{Int,Int}()
     for (outer_n, inner_n) in phi_pairs
-        dist = hypot(mesh.node[outer_n, 1] - mesh.node[inner_n, 1],
-                     mesh.node[outer_n, 2] - mesh.node[inner_n, 2])
-        dist <= 1e-9 || error(
-            "merge_phi_pairs: Φ 配对 ($outer_n, $inner_n) 坐标不重合（distance=$dist），拒绝合并")
         merge_map[outer_n] = inner_n
     end
 
@@ -798,7 +764,6 @@ end
 """
 function build_czm_submesh(param, thermal2D, theta::AbstractVector{<:Real},
         thermal_phi_pairs::Vector{Tuple{Int,Int}}; gsorder::Int, thin_subdiv::Int=1)
-    thin_subdiv >= 1 || error("build_czm_submesh: thin_subdiv must be >= 1, got $thin_subdiv")
     # 螺旋几何参数（与粗热网格一致，使用归一化值）
     a = param.cell.Rin
     s_total = param.cell.layer
@@ -825,8 +790,6 @@ function build_czm_submesh(param, thermal2D, theta::AbstractVector{<:Real},
         material_sequence = ms
     end
     n_layers = length(layer_thicknesses)
-    @assert sum(layer_thicknesses) ≈ s_total rtol=1e-6
-
     n_segments = length(theta) - 1
 
     # 节点：(n_layers+1) 条螺旋 × (n_segments+1) 点

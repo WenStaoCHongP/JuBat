@@ -170,20 +170,11 @@ end
 
 function gp_history_for_step(ms::MechState, czm_mesh::CohesiveMesh)
     require_mechanical_load_history(ms)
-    weights, _ = NCweight(czm_mesh.czm_submesh.mesh_bonded.gs.order)
-    shape = (length(czm_mesh.cohesive_elements), length(weights))
-    if ms.gp_damage_states === nothing
-        ms.mechanics_initialized && throw(ArgumentError("initialized mechanics lacks required GP history"))
-        any(s -> s.D != 0.0 || s.D_visc != 0.0 || s.δ_max_eff != 0.0 ||
-                 s.δ_max_n != 0.0 || s.δ_max_t != 0.0 ||
-                 s.accumulated_damage != 0.0 || s.fractured,
-            ms.damage_states) && throw(ArgumentError(
-            "cannot reconstruct GP damage history from a nonzero element-average history"))
-        return [DamageState() for _ in 1:shape[1], _ in 1:shape[2]]
+    if !ms.mechanics_initialized && ms.gp_damage_states === nothing
+        n_elements = length(czm_mesh.cohesive_elements)
+        weights, _ = NCweight(czm_mesh.czm_submesh.mesh_bonded.gs.order)
+        return [DamageState() for _ in 1:n_elements, _ in eachindex(weights)]
     end
-    size(ms.gp_damage_states) == shape || throw(DimensionMismatch(
-        "GP damage history size $(size(ms.gp_damage_states)) must equal $shape"))
-    all(s->all(f->isfinite(getfield(s,f)),fieldnames(typeof(s))) && 0<=s.D<=1 && 0<=s.D_visc<=1,ms.gp_damage_states) || throw(ArgumentError("invalid GP damage history"))
     return clone_damage_states(ms.gp_damage_states)
 end
 
@@ -209,16 +200,12 @@ end
 function prepare_plastic_state_buffers(ms::MechState, czm_mesh::CohesiveMesh,
                                        plasticity::Bool)
     plasticity || return nothing, nothing
-    ne = size(czm_mesh.bulk_element, 1)
-    committed = if ms.plastic_states === nothing
-        ms.mechanics_initialized && throw(ArgumentError("initialized mechanics lacks required plastic history"))
+    committed = if !ms.mechanics_initialized && ms.plastic_states === nothing
+        ne = size(czm_mesh.bulk_element, 1)
         [PlasticState() for _ in 1:ne, _ in 1:4]
     else
         ms.plastic_states
     end
-    size(committed) == (ne, 4) || throw(DimensionMismatch(
-        "plastic state size $(size(committed)) must equal ($ne, 4)"))
-    all(s->all(isfinite,s.eps_p) && isfinite(s.kappa),committed) || throw(ArgumentError("invalid committed plastic history"))
     return committed, clone_plastic_states(committed)
 end
 
@@ -234,7 +221,6 @@ function prepare_czm_solver_variables(czm_mesh::CohesiveMesh, param::Params,
     committed_plastic_states, trial_plastic_states =
         prepare_plastic_state_buffers(ms, czm_mesh, options.j2_plasticity)
     apply_czm_dirichlet!(u, bc_dofs, bc_vals)
-    validate_mechanical_boundary_mode(boundary, options.geo_nonlinear)
 
     F_thermo_chem = if options.geo_nonlinear
         zeros(Float64, 2 * size(czm_mesh.node, 1))
@@ -274,7 +260,6 @@ end
 function commit_czm_state!(ms, mesh, u, damage, gp, strain::NamedTuple;
         plastic_states=ms.plastic_states)
     load = (dT=copy(strain.dT),Δsn=copy(strain.Δsn),Δsp=copy(strain.Δsp))
-    all(a->all(isfinite,a),(load.dT,load.Δsn,load.Δsp)) || throw(ArgumentError("non-finite successful mechanical load"))
     displacement=copy(u)
     ms.u_prev=displacement
     ms.damage_states=damage

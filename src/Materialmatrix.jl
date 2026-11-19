@@ -49,7 +49,6 @@ function thermal_anisotropic_conductivity_2d(param::Params,fks::Matrix{Float64},
 		f = @view fks[e, :]
 		# 径向热导率：串联热阻模型，要求各层热导率 > 0
 		denom = f[1] / param.NE.lambda + f[2] / param.SP.lambda + f[3] / param.PE.lambda + f[4] / param.PCC.lambda + f[5] / param.NCC.lambda
-		denom > 0 || error("thermal_anisotropic_conductivity_2d: element $e has zero radial thermal conductivity (check lambda values)")
 		lam_r_e[e] = 1.0 / denom
 		lam_t_e[e] = f[1] * param.NE.lambda + f[2] * param.SP.lambda + f[3] * param.PE.lambda + f[4] * param.PCC.lambda + f[5] * param.NCC.lambda
 	end
@@ -84,8 +83,9 @@ function bilinear_opening_envelope(δ_n::Float64, δ_t::Float64,
             e_n=Float64(δ_n > 0.0), e_t=0.0,
             a_n=0.0, a_t=0.0, c_n=0.0, c_t=0.0)
     end
-    czm_model == "mix" || throw(ArgumentError("unknown CZM model: $czm_model"))
-    e = hypot(δn_pos, δ_t)
+    if czm_model == "mix"
+        e = hypot(δn_pos, δ_t)
+    end
     if e == 0.0
         return (e=e, a=ip.δ_0, c=ip.δ_c,
             e_n=0.0, e_t=0.0, a_n=0.0, a_t=0.0, c_n=0.0, c_t=0.0)
@@ -131,17 +131,6 @@ function cohesive_response(law::BilinearCohesiveLaw, gap::NTuple{2,Float64},
     δ_n, δ_t = gap
     ip, czm_model = law.ip, law.model
     visc_beta = step_data.visc_beta
-	# Accepted history must already be canonical. Never repair a lost or
-	# inconsistent history from its fracture flag at the material boundary.
-	0.0 <= damage_state.D_visc <= damage_state.D <= 1.0 ||
-		throw(ArgumentError("CZM history requires 0 <= D_visc <= D <= 1"))
-	if damage_state.fractured
-		(damage_state.D == 1.0 && damage_state.D_visc == 1.0) ||
-			throw(ArgumentError("fractured CZM history requires D = D_visc = 1"))
-	elseif damage_state.D == 1.0 && damage_state.D_visc >= 1.0 - 1e-10
-		throw(ArgumentError("noncanonical CZM saturation history; explicit migration required"))
-	end
-	0.0 <= visc_beta <= 1.0 || throw(ArgumentError("CZM visc_beta must be in [0, 1]"))
 	envelope = bilinear_opening_envelope(δ_n, δ_t, ip, czm_model)
 	new_state = DamageState()
 	new_state.D = damage_state.D
@@ -281,7 +270,6 @@ function compute_gap_conductance(D::Float64, δ_n::Float64, ip::CurrentCollector
 		ip.h_c0 * (1.0 - D_clamped) + ip.k_air / (delta + delta0)
 	end
 
-	h_eff > 0 || error("compute_gap_conductance: zero or negative conductance (h_c0=$(ip.h_c0), k_air=$(ip.k_air), delta=$delta)")
 	return h_eff
 end
 

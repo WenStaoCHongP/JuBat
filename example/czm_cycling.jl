@@ -19,14 +19,12 @@ geo/J2 成对关闭（D-B3-1）。
   JUBAT_EXPORT_FIELD_DATA=1   同时导出温度/位移/电流/损伤/牵引/应力/应变场数据长表（需 save_detailed）
   JUBAT_RUN_TAG=<name>        输出目录子目录名（默认 debug_a0.9_gc2）
 
-网格信息（节点坐标/单元连接 CSV）不随本脚本导出——网格静态，需时用
-`tools/check_collector_mesh.jl`（KB 恢复后运行）单独生成到
-`output/网格信息/theta<N>/`（见 KB jubat-czm-dev-playbook 网格工具节）。
+本脚本输出循环与场数据。静态网格导出工具保留在开发树。
 
 推荐运行（100 循环 + 全历史导出）：
   JUBAT_CYCLES=100 JUBAT_CZM_METHOD=gp_basic JUBAT_CZM_TAU_SECONDS=5 \
   JUBAT_SNAPSHOT_CYCLES=1,5,10,30,50,100 JUBAT_EXPORT_FIELD_DATA=1 \
-  JUBAT_RUN_TAG=long_run julia -t8 example/czm_cycling.jl
+  JUBAT_RUN_TAG=long_run julia -t8 --project=example example/czm_cycling.jl
 
 日期：2026-09-14（2026-09-27 合并场数据导出、改为自由循环次数）
 """

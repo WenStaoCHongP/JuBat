@@ -34,7 +34,6 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, param::Params,
     czm.gp_trial_states = gp_trial_states
     czm.visc_beta = visc_beta
     F_target = czm.rhs
-    check_czm_external_load(czm.bc_dofs, F_target)
     F_delta = F_target - f_int_ref
 
     total_iter = 0

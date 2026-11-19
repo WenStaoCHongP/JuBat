@@ -243,23 +243,9 @@ function ChooseCell(CellType::String="LG M50")
     Output - param_dim::Params for all param_dim parameters
 """
     params_dir = joinpath(@__DIR__, "parameters")
-    if CellType == "LG M50"
-        include(joinpath(params_dir, "LGM50.jl"))
-    elseif CellType == "Northrop"
-        include(joinpath(params_dir, "Northrop.jl"))
-    elseif CellType == "Enertech"
-        include(joinpath(params_dir, "Enertech.jl"))
-    elseif CellType == "Jellyroll"
-        include(joinpath(params_dir, "Jellyroll.jl"))
-    elseif CellType == "Jellyroll_pyecn"
-        include(joinpath(params_dir, "Jellyroll_pyecn.jl"))
-    elseif CellType == "Ring"
-        include(joinpath(params_dir, "Ring.jl"))
-    else
-        throw(ArgumentError(
-            "Unsupported cell type $(repr(CellType)); supported cell types are \"LG M50\", \"Northrop\", \"Enertech\", \"Jellyroll\", \"Jellyroll_pyecn\", and \"Ring\""
-        ))
-    end
+    files = (var"LG M50"="LGM50.jl", Northrop="Northrop.jl", Enertech="Enertech.jl",
+        Jellyroll="Jellyroll.jl", Jellyroll_pyecn="Jellyroll_pyecn.jl", Ring="Ring.jl")
+    include(joinpath(params_dir, getproperty(files, Symbol(CellType))))
     param_dim.PE.eps_s = 1 - param_dim.PE.eps - param_dim.PE.eps_fi
     param_dim.NE.eps_s = 1 - param_dim.NE.eps - param_dim.NE.eps_fi
     param_dim.PE.as = 3 * param_dim.PE.eps_s / param_dim.PE.rs
@@ -593,11 +579,6 @@ param_dim.PE.cs0 = cs0_PE
 ```
 """
 function compute_cs0_from_soc(param_dim, soc::Float64)
-    # 验证SOC范围
-    if soc < 0.0 || soc > 1.0
-        error("SOC must be in [0, 1], got $soc")
-    end
-
     # 负极：SOC↑ → θ_n↑ → cs_n↑
     # θ_n = θ_0_n + SOC × (θ_100_n - θ_0_n)
     theta_n = param_dim.NE.theta_0 + soc * (param_dim.NE.theta_100 - param_dim.NE.theta_0)

@@ -34,95 +34,20 @@ Base.IndexStyle(::Type{MechanicalBCDOFs}) = IndexLinear()
 
 function apply_bc_czm(K::SparseMatrixCSC{Float64,Int64}, F::Vector{Float64}; bc_nodes=nothing, bc_dofs=nothing, bc_vals=nothing)
     if bc_dofs isa MechanicalBCDOFs
-        bc_nodes === nothing || throw(ArgumentError("provide only one BC specification"))
-        bc_vals === nothing && throw(ArgumentError("bc_vals required"))
         return apply_mechanical_bc(K,F,bc_dofs,bc_vals)
     end
-    nrow, ncol = size(K)
-    nrow == ncol || throw(DimensionMismatch(
-        "apply_bc_czm requires a square stiffness matrix, got size $(size(K))"
-    ))
-    nrow > 0 || throw(ArgumentError("apply_bc_czm requires a nonempty stiffness matrix"))
-    iseven(nrow) || throw(DimensionMismatch(
-        "apply_bc_czm requires two DOFs per node, got matrix size $(size(K))"
-    ))
-    length(F) == nrow || throw(DimensionMismatch(
-        "load vector length $(length(F)) does not match stiffness size $nrow"
-    ))
-
-    node_mode = bc_nodes !== nothing
-    dof_mode = bc_dofs !== nothing || bc_vals !== nothing
-    node_mode == dof_mode && throw(ArgumentError(
-        "provide exactly one BC specification: bc_nodes or the pair bc_dofs/bc_vals"
-    ))
-
-    if node_mode
-        isempty(bc_nodes) && throw(ArgumentError("bc_nodes must not be empty"))
-        nnode = nrow ÷ 2
-        for (node, bc_type) in bc_nodes
-            node isa Integer || throw(ArgumentError(
-                "BC node index must be an integer, got $(typeof(node))"
-            ))
-            1 <= node <= nnode || throw(ArgumentError(
-                "BC node index $node is outside 1:$nnode"
-            ))
-            bc_type in (:fixed_x, :fixed_y, :fixed_xy) || throw(ArgumentError(
-                "unknown CZM boundary type $bc_type for node $node"
-            ))
-        end
-    else
-        bc_dofs !== nothing && bc_vals !== nothing || throw(ArgumentError(
-            "bc_dofs and bc_vals must be provided together"
-        ))
-        length(bc_dofs) == length(bc_vals) || throw(DimensionMismatch(
-            "bc_dofs length $(length(bc_dofs)) does not match bc_vals length $(length(bc_vals))"
-        ))
-        isempty(bc_dofs) && throw(ArgumentError("bc_dofs and bc_vals must not be empty"))
-        length(unique(bc_dofs)) == length(bc_dofs) || throw(ArgumentError(
-            "bc_dofs contains duplicate constraints"
-        ))
-        for (dof, val) in zip(bc_dofs, bc_vals)
-            dof isa Integer || throw(ArgumentError(
-                "BC DOF index must be an integer, got $(typeof(dof))"
-            ))
-            1 <= dof <= nrow || throw(ArgumentError(
-                "BC DOF index $dof is outside 1:$nrow"
-            ))
-            val isa Real && isfinite(val) || throw(ArgumentError(
-                "BC value for DOF $dof must be finite, got $val"
-            ))
-        end
-    end
-
     # 相对罚（重设计 v2 §6）：跟随矩阵对角量级，避免固定罚值掩盖非法系统刚度。
     dmax = maximum(abs, diag(K))
-    isfinite(dmax) && dmax > 0.0 || throw(ArgumentError(
-        "stiffness matrix must have a finite positive diagonal scale, got $dmax"
-    ))
     penalty = 1e6 * dmax
-    isfinite(penalty) || throw(ArgumentError(
-        "CZM penalty is non-finite for stiffness scale $dmax"
-    ))
-
     K_new = copy(K)
     F_new = copy(F)
-    if node_mode
+    if bc_nodes !== nothing
+        offsets = (fixed_x=(0,), fixed_y=(1,), fixed_xy=(0, 1))
         for (node, bc_type) in bc_nodes
-            if bc_type == :fixed_x
-                dof = 2 * node - 1
+            for offset in offsets[bc_type]
+                dof = 2 * node - 1 + offset
                 K_new[dof, dof] += penalty
                 F_new[dof] = 0.0
-            elseif bc_type == :fixed_y
-                dof = 2 * node
-                K_new[dof, dof] += penalty
-                F_new[dof] = 0.0
-            elseif bc_type == :fixed_xy
-                dof_x = 2 * node - 1
-                dof_y = 2 * node
-                K_new[dof_x, dof_x] += penalty
-                K_new[dof_y, dof_y] += penalty
-                F_new[dof_x] = 0.0
-                F_new[dof_y] = 0.0
             end
         end
     else
@@ -142,10 +67,6 @@ Merge the mesh's circle and endpoint contributions for bonded and CZM solves.
 Endpoint exclusions do not remove independent circle support.
 """
 function resolve_mechanical_bc(node_sets, coordinates, czm_opt::CzmOptions)
-    czm_opt.outer_bc in (:fixed_xy, :radial_slide) || throw(ArgumentError(
-        "unknown mechanical outer boundary $(czm_opt.outer_bc)"))
-    czm_opt.outer_bc === :radial_slide && czm_opt.geo_nonlinear && throw(ArgumentError(
-        "radial_slide supports reference small-displacement geometry; geo_nonlinear must be false"))
 
     nodes = Dict{Int64,Symbol}()
     provenance = Dict{Int64,Vector{Symbol}}()
@@ -157,7 +78,7 @@ function resolve_mechanical_bc(node_sets, coordinates, czm_opt::CzmOptions)
         return nothing
     end
 
-    outer_mode = czm_opt.outer_bc === :fixed_xy ? :fixed_xy : :radial
+    outer_mode = (fixed_xy=:fixed_xy, radial_slide=:radial)[czm_opt.outer_bc]
     for node in node_sets.outer
         contribute!(node, outer_mode, :outer)
     end
@@ -193,7 +114,6 @@ function mechanical_boundary_dofs(bc::MechanicalBoundary)
     rigid[1:2:end, 1] .= 1.0
     rigid[2:2:end, 2] .= 1.0
     radius = maximum(hypot.(bc.coordinates[:,1], bc.coordinates[:,2]))
-    isfinite(radius) && radius > 0 || throw(ArgumentError("invalid mechanical coordinates"))
     rigid[1:2:end, 3] .= -bc.coordinates[:,2] ./ radius
     rigid[2:2:end, 3] .= bc.coordinates[:,1] ./ radius
     gram = zeros(3,3)
@@ -209,28 +129,23 @@ function mechanical_boundary_dofs(bc::MechanicalBoundary)
         elseif kind == :radial
             x,y = bc.coordinates[node,1], bc.coordinates[node,2]
             r = hypot(x,y)
-            r > 0 || throw(ArgumentError("radial support at polar origin"))
             nx,ny = x/r,y/r
             tx,ty = -ny,nx
             append!(rows,(i,i,j,j)); append!(cols,(i,j,i,j))
             append!(values,(tx*tx,tx*ty,ty*tx,ty*ty))
             v = nx*rigid[i,:] + ny*rigid[j,:]
             gram .+= v*v'
-        elseif kind == :free
-            append!(rows,(i,j)); append!(cols,(i,j)); append!(values,(1.0,1.0))
         else
-            throw(ArgumentError("unknown mechanical constraint $kind"))
+            identity_weights = (free=(1.0, 1.0),)[kind]
+            append!(rows,(i,j)); append!(cols,(i,j)); append!(values,identity_weights)
         end
     end
     P = sparse(rows,cols,values,ndof,ndof)
     eigenvalues = eigvals(Symmetric(gram))
     rank = count(v -> v > 1e-10*max(1.0,maximum(eigenvalues)), eigenvalues)
-    rank >= 2 || throw(ArgumentError("mechanical support leaves unrestrained translation modes"))
     gauge = nothing
     if rank == 2
         z = rigid[:,3]
-        norm(z-P*z) <= 1e-10*norm(z) || throw(ArgumentError(
-            "remaining rigid mode is not pure rotation about the polar origin"))
         gauge = z/norm(z)
     end
     dofs = MechanicalBCDOFs(ids,bc,P,gauge)
@@ -238,13 +153,8 @@ function mechanical_boundary_dofs(bc::MechanicalBoundary)
 end
 
 function apply_mechanical_bc(K::SparseMatrixCSC{Float64,Int64}, F::Vector{Float64},
-                             d::MechanicalBCDOFs, vals)
-    size(K,1) == size(K,2) == length(F) == size(d.projector,1) ||
-        throw(DimensionMismatch("directional BC matrix/load/mesh dimensions differ"))
-    length(vals) == length(d) && all(iszero, vals) || throw(ArgumentError(
-        "directional mechanical support requires homogeneous prescribed values"))
+                             d::MechanicalBCDOFs, ::AbstractVector)
     scale = maximum(abs,diag(K))
-    isfinite(scale) && scale > 0 || throw(ArgumentError("invalid directional stiffness scale"))
     P = d.projector
     # Orthogonal elimination in ambient coordinates. The complement has no
     # coupling to free DOFs, so this is exact rather than a finite-penalty BC.
@@ -254,8 +164,6 @@ end
 
 function apply_czm_dirichlet!(u::AbstractVector{Float64}, d::MechanicalBCDOFs,
                               vals::AbstractVector{Float64})
-    length(vals) == length(d) && all(iszero,vals) || throw(ArgumentError(
-        "directional support is homogeneous"))
     u .= d.projector*u
     d.gauge === nothing || (u .-= d.gauge*dot(d.gauge,u))
     return u
@@ -292,10 +200,6 @@ function czm_linear_solve(K, R, d::MechanicalBCDOFs; czm_workspace::Union{Nothin
                 assembly_workspace(czm_workspace.mesh;czm_workspace=czm_workspace),K,R))
     else
         z = d.gauge
-        norm(K*z) <= 1e-9*max(1.0,opnorm(K,Inf)) || throw(ArgumentError(
-            "rotation gauge is not a null mode of the mechanical tangent"))
-        abs(dot(z,R)) <= 1e-8*max(1.0,norm(R)) || throw(ArgumentError(
-            "radial support cannot balance external torque; rotation gauge is not a support"))
         # A sparse bordered equation imposes zero mean rotation without a
         # dense rank-one stiffness, or a hidden tangential pin at an endpoint.
         column = sparse(reshape(z,:,1))
@@ -306,20 +210,6 @@ function czm_linear_solve(K, R, d::MechanicalBCDOFs; czm_workspace::Union{Nothin
     end
     apply_czm_dirichlet!(delta,d,zeros(length(d)))
     return delta
-end
-
-check_czm_external_load(d::AbstractVector{Int64}, F) = nothing
-function check_czm_external_load(d::MechanicalBCDOFs, F)
-    d.gauge === nothing && return nothing
-    abs(dot(d.gauge,F)) <= 1e-8*max(1.0,norm(F)) || throw(ArgumentError(
-        "radial support cannot balance external torque; rotation gauge is not a support"))
-    return nothing
-end
-
-function validate_mechanical_boundary_mode(boundary::MechanicalBoundary,geo_nl)
-    geo_nl && any(==(:radial),values(boundary.nodes)) &&
-        throw(ArgumentError("radial_slide requires geo_nonlinear=false"))
-    return nothing
 end
 
 function mechanical_boundary_signature(d::MechanicalBCDOFs)

@@ -1,6 +1,4 @@
 function ModelInitialisation(case::Case)
-    case.opt.model == "SPMe" && case.opt.thermalmodel == "distributed2D" &&
-        throw(ArgumentError("single SPMe with distributed2D is unsupported; set per_element_spme=true and use ModelInitialisation_MultiSPMe"))
     if isempty(case.opt.y0)
         if case.opt.model == "SPM"
             Nrn = case.mesh["negative particle"].nlen
@@ -29,8 +27,6 @@ function ModelInitialisation(case::Case)
             phis_p = fill(1.0 * case.param.PE.U(case.param.PE.cs0), Nn, 1) .+ phie0[1] # guessed values are not used
             phis_n = zeros(Float64, Np, 1)
             y0 = [csn0;  csp0; ce0]
-        else
-            error( "Error: $(case.opt.model) model has not been implemented!\n ")
         end
         if case.opt.thermalmodel == "lumped"
             y0 =[y0; case.param.cell.T0]
@@ -135,18 +131,15 @@ end
 """
 function update_state(y::AbstractVector, case::Case;element_index::Union{Nothing,Int}=nothing,element_state::Union{Nothing,Vector{Float64}}=nothing,thermal_nodes::Union{Nothing,Vector{Float64}}=nothing)
     ne = size(case.mesh["thermal2D"].element, 1)
-    nT = case.mesh["thermal2D"].nlen
     n_chem = case.index["SPMe chemical block length"]
     y_new = copy(y)
     if element_index !== nothing
-        @assert 1 <= element_index <= ne "element_index $element_index out of range [1, $(ne)]"
-        @assert length(element_state) == n_chem "element_state length $(length(element_state)) != n_chem $(n_chem)"
+        chemistry = @view y_new[1:(ne * n_chem)]
         offset = (element_index - 1) * n_chem
-        y_new[(offset + 1):(offset + n_chem)] .= element_state
+        chemistry[(offset + 1):(offset + n_chem)] = element_state
     end
     if thermal_nodes !== nothing
-        @assert length(thermal_nodes) == nT "thermal_nodes length $(length(thermal_nodes)) != nT $(nT)"
-        y_new[case.index["thermal2D temperature"]] .= thermal_nodes
+        y_new[case.index["thermal2D temperature"]] = thermal_nodes
     end
     return y_new
 end

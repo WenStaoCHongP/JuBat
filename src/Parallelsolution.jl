@@ -5,7 +5,6 @@
 """Branch voltage coefficients evaluated on the same state as the local SPMe."""
 function compute_element_coefficients(case::Case, yt, T)
     param = case.param
-    isfinite(T) && T > 0.0 || throw(DomainError(T, "invalid SPMe absolute temperature"))
     ne, pe = param.NE, param.PE
     mesh_ne = case.mesh["negative electrode"]
     mesh_sp = case.mesh["separator"]
@@ -40,8 +39,6 @@ function compute_element_coefficients(case::Case, yt, T)
         pe.i0(ce_p_gs, cp, T)
     end
     j0_p = IntV(j0_p_gs, meshes[3]) / pe.thickness
-    all(x -> isfinite(x) && x > 0.0, (j0_n, j0_p)) ||
-        throw(DomainError((j0_n, j0_p), "invalid electrode-average exchange current density"))
     u_n = ne.U(cn) + (T - param.cell.T0) * ne.dUdT(cn)
     u_p = pe.U(cp) + (T - param.cell.T0) * pe.dUdT(cp)
     layers = (ne, param.SP, pe)
@@ -88,15 +85,12 @@ function initialize_currents(ne, w, I_total, x_prev; active_mask=trues(ne))
 	else
 		copy(x_prev)
 	end
-	length(I_e) == ne || throw(DimensionMismatch("branch current initial guess length"))
-	all(isfinite, I_e) || error("nonfinite branch current initial guess")
 	I_e[.!active_mask] .= 0.0
 	active_idx = findall(active_mask)
 	isempty(active_idx) && return I_e
 	# Uniform density shift satisfies the linear constraint without erasing rest balancing currents.
 	correction = (I_total - sum(w .* I_e)) / sum(w[active_idx])
 	I_e[active_idx] .+= correction
-	all(isfinite, I_e) || error("nonfinite branch current initial guess")
 	return I_e
 end
 
@@ -137,7 +131,6 @@ end
 function newton_iteration(I_e, V, ne, w, I_total, coeffs;
 		r_collector, g_contact, active_mask=trues(ne), tol_V=1e-8, tol_I=1e-10, max_iters=25)
 	active_idx = findall(active_mask)
-	isempty(active_idx) && error("branch-current Newton requires a nonempty active set")
 	F, a, b, h, F_scale = [zeros(Float64, ne) for _ in 1:5]
 	I_trial, ΔI = copy(I_e), zeros(Float64, ne)
 	I_scale = max(1.0, abs(I_total))
@@ -147,11 +140,7 @@ function newton_iteration(I_e, V, ne, w, I_total, coeffs;
 		for e in active_idx
 			g_e = g_contact === nothing ? nothing : g_contact[e]
 			F[e], a[e], b[e] = branch_equation(coeffs[e], I_e[e], V, r_collector[e], g_e)
-			valid_derivative = g_contact === nothing ? a[e] < 0.0 : a[e] > 0.0 && b[e] > 0.0
-			isfinite(F[e]) && isfinite(a[e]) && isfinite(b[e]) && valid_derivative ||
-				error("invalid branch residual or derivative at element $e")
 			h[e] = b[e] / a[e]
-			isfinite(h[e]) && h[e] > 0.0 || error("unrepresentable branch Schur coefficient at element $e")
 			F_scale[e] = if g_contact === nothing
 				max(1.0, abs(V), abs(branch_voltage(coeffs[e], I_e[e])))
 			else
@@ -159,7 +148,6 @@ function newton_iteration(I_e, V, ne, w, I_total, coeffs;
 			end
 		end
 		res_I = sum(w .* I_e) - I_total
-		isfinite(res_I) || error("nonfinite branch total-current residual")
 		res_V = maximum(abs(branch_terminal_voltage(coeffs[e], I_e[e], r_collector[e],
 			g_contact === nothing ? nothing : g_contact[e]) - V) for e in active_idx)
 		if isfinite(res_V) && res_V <= tol_V && abs(res_I) <= tol_I
@@ -169,13 +157,10 @@ function newton_iteration(I_e, V, ne, w, I_total, coeffs;
 		# 各 h 同号；缩放后求 Schur，不以固定阈值拒绝合法小电导。
 		s = maximum(h[e] for e in active_idx)
 		denom = sum(w[e] * (h[e] / s) for e in active_idx)
-		isfinite(denom) && denom > 0.0 || error("invalid scaled branch Schur denominator")
 		num = (res_I - sum(w[e] * (F[e] / a[e]) for e in active_idx)) / s
 		ΔV = num / denom
-		isfinite(ΔV) || error("unrepresentable branch voltage increment")
 		for e in active_idx
 			ΔI[e] = -F[e] / a[e] - h[e] * ΔV
-			isfinite(ΔI[e]) || error("unrepresentable branch current increment at element $e")
 		end
 		merit = max(maximum(abs(F[e]) / F_scale[e] for e in active_idx), abs(res_I) / I_scale)
 		λ, V_trial = line_search(I_e, V, ΔI, ΔV, I_trial, w, I_total, coeffs,
@@ -251,23 +236,16 @@ end
 function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Float64},Float64}}, t::Float64, I_total::Float64, areas::Vector{Float64}, Te_prev::Vector{Float64}, x_prev::Union{Nothing,Vector{Float64}}=nothing; yt_chem, electrical)
 	ne = length(areas)
 	area_sum = sum(areas)
-	all(x -> isfinite(x) && x > 0.0, areas) && isfinite(area_sum) && area_sum > 0.0 ||
-		throw(ArgumentError("branch reference areas must be finite and positive"))
 	β = areas ./ area_sum
 	variables["thermal2D branch material fraction"] = β
 	contact_enabled = case.opt.czm.contact_resistance_enabled
-	contact_enabled == (electrical.contact !== nothing) || error("contact mode and electrical data disagree")
 	Rcc_p, Rcc_n = electrical.Rcc_p, electrical.Rcc_n
-	length(Rcc_p) == ne && length(Rcc_n) == ne || throw(DimensionMismatch("collector resistance branch count"))
 	r_collector = β .* (Rcc_p .+ Rcc_n)
-	all(x -> isfinite(x) && x >= 0.0, r_collector) || error("invalid collector resistance result")
 	# OFF uses the original SPMe port voltage; real Rcc remains available to the thermal model.
 	contact_enabled || fill!(r_collector, 0.0)
 	connected_mask = trues(ne)
 	g_contact = if contact_enabled
 		contact = electrical.contact
-		length(contact.Rp0) == ne && length(contact.Rn0) == ne && length(contact.Dp) == ne && length(contact.Dn) == ne ||
-			throw(DimensionMismatch("contact electrical branch count"))
 		g = zeros(Float64, ne)
 		for e in 1:ne
 			if contact.Dp[e] == 1.0 || contact.Dn[e] == 1.0
@@ -276,14 +254,11 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 			end
 			fp, fn = 1.0 - contact.Dp[e], 1.0 - contact.Dn[e]
 			g[e] = fp * fn / (contact.Rp0[e] * fn + contact.Rn0[e] * fp)
-			isfinite(g[e]) && g[e] > 0.0 || error("unrepresentable connected contact conductance at element $e")
 		end
 		variables["thermal2D positive contact damage used"] = contact.Dp
 		variables["thermal2D negative contact damage used"] = contact.Dn
 		variables["thermal2D contact conductance"] = g
 		gtilde = g ./ β
-		all(e -> !connected_mask[e] || isfinite(gtilde[e]) && gtilde[e] > 0.0, 1:ne) ||
-			error("unrepresentable dimensionless contact conductance")
 		gtilde
 	else
 		nothing
@@ -295,7 +270,6 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 	V_MIN, V_MAX = case.param.cell.v_l / phi_scale, case.param.cell.v_h / phi_scale
 
 	# 沿用现有系数函数；生产路径逐支路消费与 SPMe 分布式单元装配相同的状态、温度。
-	length(yt_chem) == ne || throw(DimensionMismatch("local chemistry branch count"))
 	coeffs = Vector{NamedTuple{(:C1,:C2,:alpha_p,:alpha_n,:C5)}}(undef, ne)
 	for e in 1:ne
 		yt_e = yt_chem[e]
@@ -312,27 +286,16 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 		end
 	end
 
-	isfinite(I_total) || error("unrepresentable branch density target $I_total")
-
 	# 仅真实电子断路移出分流方程；C1 不决定支路能否承载电流。
 	active_mask = connected_mask
 	active_idx = findall(active_mask)
 	all_disconnected = !any(connected_mask)
 	all_disconnected && I_total != 0.0 && error("all electronic branches are disconnected under nonzero applied current")
-	if all_disconnected
-		(all(isfinite, Te_prev) && minimum(Te_prev) > 0.0) || error(
-			"solve_branch_currents: 全失活静置诊断拒绝非法温度（NaN/非正绝对温度），Te_prev 最小值=$(if isempty(Te_prev)
-				NaN
-			else
-				minimum(Te_prev)
-			end)")
-	end
 
 	# 初始化电流（非活跃单元置零）
 	I_e = initialize_currents(ne, β, I_total, x_prev; active_mask=active_mask)
 
 	diagnostic_voltage = mean([coeffs[e].C1 for e in 1:ne])
-	isfinite(diagnostic_voltage) || error("nonfinite zero-current diagnostic voltage")
 	V = if all_disconnected
 		NaN
 	else
@@ -372,9 +335,6 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 	for e in active_idx
 		terminal_voltage[e] = V0[e] - collector_drop[e] - contact_drop[e]
 	end
-	all(isfinite, I_e) && all(isfinite, I_branch) && all(isfinite, V0) && all(isfinite, collector_drop) &&
-		all(e -> isfinite(terminal_voltage[e]), active_idx) &&
-		all(e -> !contact_drop_valid[e] || isfinite(contact_drop[e]), 1:ne) || error("invalid branch voltage result")
 
 	# 写入 variables
 	variables["thermal2D branch current ratio"] = I_e

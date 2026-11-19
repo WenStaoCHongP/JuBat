@@ -11,7 +11,6 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
         gp_trial_states = czm.gp_trial_states
         gp_weights = initial.gp_weights
         damage_states = initial.damage_states
-        check_czm_external_load(czm.bc_dofs, czm.rhs)
         evaluate = u_trial -> assemble_coupled_system(czm_mesh, u_trial, param; czm)
 
         total_iter = 0

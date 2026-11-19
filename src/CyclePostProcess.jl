@@ -2,14 +2,8 @@
 
 
 function phase_termination_symbol(phase_type::PhaseType, reason::String)
-    if reason == "time_limit"
-        return :time
-    elseif reason == "phase_target_low" || reason == "phase_target_high"
-        return :voltage
-    elseif reason == "voltage_cutoff_low" || reason == "voltage_cutoff_high"
-        return Symbol(reason)
-    end
-    error("Unknown phase termination reason: $reason")
+    return getproperty((time_limit=:time, phase_target_low=:voltage, phase_target_high=:voltage,
+        voltage_cutoff_low=:voltage_cutoff_low, voltage_cutoff_high=:voltage_cutoff_high), Symbol(reason))
 end
 
 function state_concentration_variance(case::Case, y_state)
@@ -73,7 +67,6 @@ function postprocess_phase_result(case::Case, phase_type::PhaseType, solve_resul
     capacity=sum((0.5*(abs(current_A[k-1])+abs(current_A[k]))*(time_hist[k]-time_hist[k-1])/3600.0 for k in 2:length(time_hist));init=0.0)
 
     if phase_type == PHASE_REST
-        initial_state === nothing && error("REST post-processing requires an initial state")
         y_start = initial_state.y
         y_end = final_state.y
         cs_n_init_var, cs_p_init_var = state_concentration_variance(case, y_start)
@@ -103,7 +96,6 @@ end
 function postprocess_cycle_result!(cycle_result, charge_result, discharge_result, rest1_result, rest2_result, ms)
     cycle_result.capacity_charge = charge_result.capacity
     cycle_result.capacity_discharge = discharge_result.capacity
-    cycle_result.capacity_charge > 0 || throw(DomainError(cycle_result.capacity_charge, "charge capacity must be positive before computing coulombic efficiency"))
     cycle_result.coulombic_efficiency = 100.0 * cycle_result.capacity_discharge / cycle_result.capacity_charge
 
     if ms !== nothing
