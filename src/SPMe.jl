@@ -20,15 +20,10 @@ function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Noth
     if thermal_distributed
         M_np = case.mesh["SPMe M_np"]
         M_pp = case.mesh["SPMe M_pp"]
-        if case.opt.mechanicalmodel == "none"
-            K_np = case.mesh["SPMe K_np none"]
-            K_pp = case.mesh["SPMe K_pp none"]
-        else
-            csn_gs = sum(mesh_np.gs.Ni .* variables["negative particle lithium concentration"][mesh_np.element[mesh_np.gs.ele,:]], dims=2)
-            csp_gs = sum(mesh_pp.gs.Ni .* variables["positive particle lithium concentration"][mesh_pp.element[mesh_pp.gs.ele,:]], dims=2)
-            K_np = electrode_diffusion_stiffness(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn, T)
-            K_pp = electrode_diffusion_stiffness(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp, T)
-        end
+        csn_gs = sum(mesh_np.gs.Ni .* variables["negative particle lithium concentration"][mesh_np.element[mesh_np.gs.ele,:]], dims=2)
+        csp_gs = sum(mesh_pp.gs.Ni .* variables["positive particle lithium concentration"][mesh_pp.element[mesh_pp.gs.ele,:]], dims=2)
+        K_np = electrode_diffusion_stiffness(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn, T)
+        K_pp = electrode_diffusion_stiffness(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp, T)
     # 单 SPMe 缓存已归一化，直接复用。
     elseif jacobi == "constant" && case.opt.mechanicalmodel != "full" && param.NE.M_d != []
         M_np = param.NE.M_d
@@ -77,12 +72,6 @@ function initialize_spme_matrices!(case::Case)
     shape_sp = (length(case.mesh["separator"].gs.ele), 1)
     shape_pe = (length(case.mesh["positive electrode"].gs.ele), 1)
     case.mesh["SPMe M_el"] = electrolyte_diffusion_mass(param, mesh_el, mesh_el.nlen, shape_ne, shape_sp, shape_pe) .* param.scale.te / case.param_dim.scale.t0
-    # 旧 none 固定扩散矩阵以参数 cs0 为参考，供旧材料的 full→none 对照。
-    # full 路径按当前状态装配，不读取这两项。
-    Ds_n = param.NE.Ds(param.NE.cs0, 1.0) * Arrhenius(param.NE.Eac_D, 1.0)
-    Ds_p = param.PE.Ds(param.PE.cs0, 1.0) * Arrhenius(param.PE.Eac_D, 1.0)
-    case.mesh["SPMe K_np none"] = electrode_diffusion_stiffness(mesh_np, mesh_np.nlen, Ds_n)
-    case.mesh["SPMe K_pp none"] = electrode_diffusion_stiffness(mesh_pp, mesh_pp.nlen, Ds_p)
     return case
 end
 
