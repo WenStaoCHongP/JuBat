@@ -1,19 +1,17 @@
 """
     Jellyroll with O'Regan2022 temperature-dependent electrochemistry.
-    Material functions follow PyBaMM v24.9.0 (DOI 10.1016/j.electacta.2022.140700).
-    Geometry, concentrations, and thermal/mechanical inputs follow Jellyroll.
-
-    from the paper
-
-
-
-    and references therein.
+    Electrochemical parameters follow PyBaMM v24.9.0 ORegan2022
+    (DOI 10.1016/j.electacta.2022.140700). Winding, tabs, and thermal and
+    mechanical properties use the JuBat jellyroll geometry and material inputs.
 """
 # Positive Electrode
 PE = Electrode()
-PE.theta_100 = 0.263849
-PE.theta_0 = 0.853974
-PE.thickness = 75.6e-6   # Chen2020: Positive electrode thickness
+# PyBaMM 24.9.0 lithium_ion.get_min_max_stoichiometries with its default
+# cyclable lithium inventory and 2.5–4.4 V limits defines the SOC endpoints.
+# The native ORegan2022 initial concentrations below define a separate starting SOC.
+PE.theta_100 = 0.252369336459964
+PE.theta_0 = 0.957268994917462
+PE.thickness = 75.6e-6
 PE.lambda = 0.892  # Conductivity_ca (W/m/K, PE.lambda = 1.58)
 # x = c_s/c_s,max, T in K. Diffusivity includes the published model adjustment.
 PE.Ds = (x, T) -> 2.7 .* 10.0 .^(-13.96 .-
@@ -22,13 +20,13 @@ PE.Ds = (x, T) -> 2.7 .* 10.0 .^(-13.96 .-
     0.993  .* exp.(-((x .- 0.8098).^2) ./ 0.09924)) .* exp(1449 * (1 / 298.15 - 1 / T))
 PE.rho = 3216    # Density_ca (kg/m³)
 PE.heat_Q = 983      # Specific_heat_capacity_ca (J/kg/K)
-PE.eps = 0.335           # Chen2020: Positive electrode porosity
+PE.eps = 0.335
 PE.eps_fi = 0
-PE.brugg = 1.5           # Using electrolyte Bruggeman coefficient (Chen2020 electrolyte)
-PE.brugg_s = 0           # Chen2020 effective coating conductivity
-PE.k = 3.42e-6
-PE.cs_max = 63104        # Chen2020 max concentration (already matching)
-PE.cs0 = 17038
+PE.brugg = 1.5
+PE.brugg_s = 0           # The fitted electronic conductivity is effective.
+PE.k = 3.42e-6           # Legacy square-root exchange current prefactor.
+PE.cs_max = 51765
+PE.cs0 = 13975
 PE.rs = 5.22e-6
 PE.sig = T -> 0.8473 * exp((3500 / 8.31446261815324) * (1 / 298.15 - 1 / T))
 # Mechanical/thermal expansion (example values)
@@ -39,7 +37,7 @@ PE.E_coat = 1e9         # Pa 正极片弹性模量 (500 MPa)
 PE.nu_coat = 0.3          # 正极片泊松比
 PE.Omega = 7.88e-7     # m^3/mol 正极偏摩尔体积（嵌锂膨胀；2026-08-29 由负值更正）
 PE.Eac_D = 0
-PE.Eac_k = 17800
+PE.Eac_k = 17800          # Legacy square-root exchange current activation energy.
 # Complete interfacial exchange current in A/m². Concentration exponents are distinct from BV alpha.
 PE.i0 = (ce, x, T) -> 5.028 .* (ce ./ 1000).^0.57 .* x.^0.43 .* (1 .- x).^0.57 .*
     exp((24010 / 8.31446261815324) * (1 / 298.15 - 1 / T))
@@ -56,9 +54,9 @@ PE.d2UdxdT = x-> 1e-3 .* ((-2 * 0.04006 / 0.0009855) .* (x .- 0.2828) .*
 
 # Negative Electrode
 NE = Electrode()
-NE.theta_100 = 0.910612
-NE.theta_0 = 0.0263472
-NE.thickness = 85.2e-6   # Chen2020: Negative electrode thickness
+NE.theta_100 = 0.9999938671070878
+NE.theta_0 = 0.029564596200106725
+NE.thickness = 85.2e-6
 NE.lambda = 4.058     # Conductivity_an (W/m/K, PyECN)
 NE.Ds = (x, T) -> 3.0321 .* 10.0 .^(11.17 .* x .- 15.11 .-
     1.553 .* exp.(-((x .- 0.2031).^2) ./ 0.0006091) .-
@@ -67,14 +65,14 @@ NE.Ds = (x, T) -> 3.0321 .* 10.0 .^(11.17 .* x .- 15.11 .-
     1.85  .* exp.(-((x .- 0.5953).^2) ./ 0.001356)) .* exp(2092 * (1 / 298.15 - 1 / T))
 NE.rho = 2213      # Density_an (kg/m³)
 NE.heat_Q = 809        # Specific_heat_capacity_an (J/kg/K)
-NE.eps = 0.25            # Chen2020: Negative electrode porosity
+NE.eps = 0.25
 NE.eps_fi = 0
-NE.brugg = 1.5           # Electrolyte Bruggeman coefficient
-NE.brugg_s = 0           # Chen2020 effective coating conductivity
-NE.k = 6.48e-7
-NE.cs_max = 33133.0      # Chen2020 max concentration
-NE.cs0 = 29866
-NE.rs = 5.86e-6          # Chen2020 negative particle radius
+NE.brugg = 1.5
+NE.brugg_s = 0           # The electronic conductivity is effective.
+NE.k = 6.48e-7           # Legacy square-root exchange current prefactor.
+NE.cs_max = 29583.0
+NE.cs0 = 28866
+NE.rs = 5.86e-6
 NE.sig = T -> 215.0
 # Mechanical/thermal expansion (example values)
 NE.E = 1.5e10         # Pa颗粒的弹性模量
@@ -84,7 +82,7 @@ NE.E_coat = 1e9         # Pa 负极片弹性模量 (500 MPa)
 NE.nu_coat = 0.25          # 负极片泊松比
 NE.Omega = 3.1e-6    # m^3/mol (placeholder if diffusion-stress needed)
 NE.Eac_D = 0.
-NE.Eac_k = 35000.
+NE.Eac_k = 35000.         # Legacy square-root exchange current activation energy.
 NE.i0 = (ce, x, T) -> 2.668 .* (ce ./ 1000).^0.208 .* x.^0.792 .* (1 .- x).^0.208 .*
     exp((40000 / 8.31446261815324) * (1 / 298.15 - 1 / T))
 NE.alpha = 0.5
@@ -130,13 +128,13 @@ EL.ce0 = 1000
 
 # Separator
 SP = Separator()
-SP.thickness = 1.2e-5    # Chen2020 separator thickness
+SP.thickness = 1.2e-5
 SP.lambda = 0.3344   # 热导率 (W/m/K)
 SP.rho = 1548      # 密度 (kg/m³)
 SP.heat_Q = 1128        # Specific_heat_capacity_sep (J/kg/K)
-SP.eps = 0.47            # Chen2020 separator porosity
+SP.eps = 0.47
 SP.eps_fi = 0.
-SP.brugg = 1.5           # Chen2020 electrolyte Bruggeman for separator
+SP.brugg = 1.5
 SP.E = 750e6         # Pa 隔膜的弹性模量
 SP.nu = 0.35          # 隔膜的泊松比
 SP.alphaT = 30e-6    # 1/K 隔膜热膨胀系数（2026-08-31 用户指定，解除原显式置零）
@@ -147,7 +145,7 @@ PCC.thickness = 16e-6
 PCC.lambda = 237.   # 热导率 (W/m/K)
 PCC.rho = 2702.    # 密度 (kg/m³)
 PCC.heat_Q = 8.76e2      # 比热容 (J/kg/K)
-PCC.sig =3.55e7
+PCC.sig = 36914000.0
 PCC.E = 7e10         # Pa 正极集流体的弹性模量（软等效层，默认路径）
 PCC.nu = 0.33          # 正极集流体的泊松比
 PCC.alphaT = 23e-6   # 1/K Al 箔热膨胀系数（2026-08-31 用户指定，解除原显式置零）
@@ -161,7 +159,7 @@ NCC.thickness = 12.00e-6
 NCC.lambda = 401.   # 热导率 (W/m/K)
 NCC.rho = 8933.    # 密度 (kg/m³)
 NCC.heat_Q = 3.83e2      # 比热容 (J/kg/K)
-NCC.sig = 5.96e7
+NCC.sig = 58411000.0
 NCC.E = 1.1e11         # Pa 负极集流体的弹性模量（软等效层，默认路径）
 NCC.nu = 0.34         # 负极集流体的泊松比
 NCC.alphaT = 17e-6   # 1/K Cu 箔热膨胀系数（2026-08-31 用户指定，解除原显式置零）
@@ -182,8 +180,8 @@ tab.theta_neg = [44π]
 # 参照：Li 2021 实测 LG M50T 极耳 165 µm × 3.5 mm × 11 mm（正 Al/负镀镍铜），
 # 验算 R_pos≈0.54 mΩ、R_neg≈0.32 mΩ（5 A 各 ~13/8 mW）；纯镍负耳应设 sig_neg≈1.43e7
 # 同极性多极耳为并联均分：每耳 (I/N)²·R；多极耳/尺寸扫描工况由 theta 数组+几何参数纯 param 驱动
-tab.sig_pos = 3.55e7   # Al（同 PCC.sig）
-tab.sig_neg = 5.96e7   # 镀镍铜（同 NCC.sig）
+tab.sig_pos = 3.55e7   # Al tab
+tab.sig_neg = 5.96e7   # Nickel-plated copper tab
 tab.thickness = 165e-6
 
 # Cell parameters for thermal model
@@ -192,8 +190,8 @@ cell.Rout = 0.0203/2
 cell.Rin = 1.92e-3
 cell.winding_T_ne = 3.0e6   # Pa 负极侧卷绕张力（文献整理 §10.4.1：1–5 MPa 中值）
 cell.winding_T_pe = 1.0e6   # Pa 正极侧卷绕张力（0.5–2 MPa 中值）
-cell.length = 1.58   # Using outer diameter proxy (not used by scaling below)
-cell.width = 6.5e-2
+cell.length = 1.58   # ORegan2022 electrode width along the foil.
+cell.width = 6.5e-2  # ORegan2022 electrode height along the cell axis.
 cell.layer = 2 * (PE.thickness + NE.thickness + SP.thickness) + PCC.thickness + NCC.thickness
 cell.wrapper = 0
 cell.I1C = 5
@@ -204,7 +202,7 @@ cell.area = cell.width * cell.length * cell.no_layers
 
 # 外表面对流面积（用于团簇热模型）
 cell.cooling_surface = 2π * cell.Rout * cell.width + 2 * π * (cell.Rout^2- cell.Rin^2)
-cell.v_h = 4.3
+cell.v_h = 4.4
 cell.v_l = 2.5
 cell.volume = pi * ( (cell.Rout)^2 - (cell.Rin)^2 ) * cell.width  # π (R_out^2 - R_in^2) * height
 cell.rho = (2 * PE.rho * PE.thickness + 2 * NE.rho * NE.thickness + 2 * SP.rho * SP.thickness + PCC.rho * PCC.thickness + NCC.rho * NCC.thickness) / (2 * PE.thickness + 2 * NE.thickness + 2 * SP.thickness + PCC.thickness + NCC.thickness)
