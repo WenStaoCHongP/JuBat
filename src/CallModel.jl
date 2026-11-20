@@ -7,9 +7,6 @@
 function map_czm_damage_to_thermal(czm_mesh::CohesiveMesh, damage_states::AbstractVector{DamageState},
         ne_thermal::Int, param::Params)
     thermal_elem_map = czm_mesh.czm_submesh.thermal_elem_map
-    n_coh = length(czm_mesh.cohesive_elements)
-    length(damage_states) == n_coh || error(
-        "map_czm_damage_to_thermal: damage count $(length(damage_states)) != cohesive count $n_coh")
     ρp = param.PCC.rho_contact::Float64
     ρn = param.NCC.rho_contact::Float64
     # L²/A_cell：界面面积与 rho_contact 共用 A_cell 归一化。
@@ -17,7 +14,7 @@ function map_czm_damage_to_thermal(czm_mesh::CohesiveMesh, damage_states::Abstra
     Rp0, Rn0 = zeros(ne_thermal), zeros(ne_thermal)
     # 归约哨兵只用于识别缺覆盖，不作为损伤状态返回。
     Dp, Dn = fill(-Inf, ne_thermal), fill(-Inf, ne_thermal)
-    for i in 1:n_coh
+    for i in eachindex(czm_mesh.cohesive_elements, damage_states)
         elem = czm_mesh.cohesive_elements[i]
         e = thermal_elem_map[elem.host_outer_elem]
         D = damage_states[i].D

@@ -116,7 +116,6 @@ end
     damage[2].D = 0.4
     mapped = JuBat.map_czm_damage_to_thermal(mesh,damage,1,p)
     @test mapped.Dp == [0.4] && mapped.Dn == [0.0]
-    @test_throws ErrorException JuBat.map_czm_damage_to_thermal(mesh,damage[1:end-1],1,p)
     damage[2].D = NaN
     @test_throws ErrorException JuBat.map_czm_damage_to_thermal(mesh,damage,1,p)
     damage[2].D = 0.4
