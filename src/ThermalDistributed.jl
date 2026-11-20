@@ -57,7 +57,120 @@ function ThermalDistributed2D(case::Case, variables::Dict{String,<:Any})
     coeff_f = q_gs .* wJ
     FT .+= Assemble1D(Vi, Ni, coeff_f, nnode)
 
+    if case.opt.foil_collection_enabled
+        foil = foil_collection_heat_components(case, variables["thermal2D element branch current"])
+        q_foil = foil.along_s .+ foil.along_z
+        FT .+= Assemble1D(Vi, Ni, q_foil[ele_of_gp] .* wJ, nnode)
+        variables["thermal2D q_foil_collection"] = q_foil
+        if case.opt.cool_method == "tab"
+            variables["thermal2D positive tab currents"] = foil.tab_currents.positive
+            variables["thermal2D negative tab currents"] = foil.tab_currents.negative
+            tab = case.param.tab
+            sheets = case.mesh["thermal2D foil sheets"]
+            all(x -> isfinite(x) && x > 0, (tab.length, tab.thickness, tab.sig_pos, tab.sig_neg)) ||
+                throw(ArgumentError("tab heat requires positive finite tab length, thickness, and conductivities"))
+            for (sheet, current, conductivity) in
+                    ((sheets.positive, foil.tab_currents.positive, tab.sig_pos),
+                     (sheets.negative, foil.tab_currents.negative, tab.sig_neg))
+                sheet.tab_heat_weights === nothing && throw(ArgumentError(
+                    "tab heat requires distinct weld windows on each foil; overlapping or touching windows found"))
+                resistance = tab.length / (conductivity * tab.width * tab.thickness)
+                # I*²R* is P/P_ref. Divide by H/L for a cross-section nodal load.
+                power = (resistance * tab.power_scale) .* abs2.(current)
+                all(x -> isfinite(x) && x >= 0, power) || error("invalid tab Joule heat")
+                FT .+= sheet.tab_heat_weights * power
+            end
+        end
+    end
+
     return MT, KT, FT
+end
+
+function foil_axis_matrices(lengths)
+    stiffness = 1.0 ./ lengths
+    mass = lengths ./ 6
+    return sparse(SymTridiagonal(vcat(stiffness, 0.0) + vcat(0.0, stiffness), -stiffness)),
+        sparse(SymTridiagonal(2 .* (vcat(mass, 0.0) + vcat(0.0, mass)), mass))
+end
+
+function build_foil_sheet(s_lengths, parent_elements, grounded_s, height, nz, conductivity, leading;
+        weld_ranges=(1:length(grounded_s),))
+    all(h -> isfinite(h) && h > 0, s_lengths) || throw(ArgumentError("foil collection: invalid foil segment length"))
+    ns = length(s_lengths) + 1
+    dz = height / nz
+    ks, ms = foil_axis_matrices(s_lengths)
+    kz, mz = foil_axis_matrices(fill(dz, nz))
+    # Tensor-product Q1 on the developed foil. Insulated edges have natural zero flux.
+    operator = conductivity .* (kron(mz, ks) + kron(kz, ms))
+    grounded = leading ? grounded_s .+ ns * nz : grounded_s
+    free = setdiff(1:(ns * (nz + 1)), grounded)
+    factor = cholesky(Symmetric(operator[free, free]))
+
+    ne = last(parent_elements)
+    mother_lengths = zeros(ne)
+    for k in eachindex(s_lengths)
+        mother_lengths[parent_elements[k]] += s_lengths[k]
+    end
+    # Integrate a uniform source on each parent patch against the four Q1 functions.
+    weights = s_lengths ./ (2 .* mother_lengths[parent_elements])
+    injection_s = sparse(vcat(1:ns-1, 2:ns), vcat(parent_elements, parent_elements),
+        vcat(weights, weights), ns, ne)
+    z_fraction = vcat(0.5, ones(nz - 1), 0.5) ./ nz
+    ground_operator = operator[grounded, free]
+    return (; s_lengths, parent_elements, dz, conductivity, grounded, free, factor, injection_s, z_fraction,
+        weld_ranges, ground_operator)
+end
+
+function foil_sheet_potential(sheet, I_branch)
+    injection = (sheet.injection_s * I_branch) .* transpose(sheet.z_fraction)
+    potential = zeros(size(injection))
+    potential[sheet.free] = sheet.factor \ injection[sheet.free]
+    return (; potential, injection)
+end
+
+function foil_sheet_power(sheet, I_branch)
+    (; potential, injection) = foil_sheet_potential(sheet, I_branch)
+    # Grounded potentials vanish. The negative Dirichlet reaction is current into the tab.
+    outflow = injection[sheet.grounded] - sheet.ground_operator * potential[sheet.free]
+    tab_currents = [sum(@view outflow[rows]) for rows in sheet.weld_ranges]
+    all(isfinite, tab_currents) || error("non-finite foil weld current")
+    along_s, along_z = zeros(length(I_branch)), zeros(length(I_branch))
+    for k in eachindex(sheet.s_lengths)
+        e = sheet.parent_elements[k]
+        ds, dz = sheet.s_lengths[k], sheet.dz
+        for j in 1:length(sheet.z_fraction)-1
+            v00, v10 = potential[k, j], potential[k+1, j]
+            v01, v11 = potential[k, j+1], potential[k+1, j+1]
+            s0, s1 = v10 - v00, v11 - v01
+            z0, z1 = v01 - v00, v11 - v10
+            # Exact Q1 integration of each squared in-plane potential gradient.
+            along_s[e] += (sheet.conductivity * dz / (3 * ds)) * (s0^2 + s0 * s1 + s1^2)
+            along_z[e] += (sheet.conductivity * ds / (3 * dz)) * (z0^2 + z0 * z1 + z1^2)
+        end
+    end
+    return (; along_s, along_z, tab_currents)
+end
+
+function foil_collection_heat_components(case::Case, I_branch)
+    sheets = case.mesh["thermal2D foil sheets"]
+    areas = case.mesh["thermal2D element area"]
+    I_branch isa AbstractVector && length(I_branch) == length(areas) ||
+        throw(DimensionMismatch("foil collection requires one current per thermal element"))
+    all(isfinite, I_branch) || throw(ArgumentError("foil collection requires finite branch current"))
+
+    positive = foil_sheet_power(sheets.positive, I_branch)
+    negative = foil_sheet_power(sheets.negative, -I_branch)
+    volume = areas .* case.param.cell.width
+    along_s = (positive.along_s .+ negative.along_s) ./ volume
+    along_z = (positive.along_z .+ negative.along_z) ./ volume
+    all(isfinite, along_s) && all(isfinite, along_z) || error("non-finite foil collection heat source")
+    tab_currents = (positive=positive.tab_currents, negative=negative.tab_currents)
+    return (; along_s, along_z, tab_currents)
+end
+
+function foil_collection_heat(case::Case, I_branch)
+    q = foil_collection_heat_components(case, I_branch)
+    return q.along_s .+ q.along_z
 end
 
 function apply_convection_bc(K, F, mesh, is_outer, case; edge_cache=nothing)
@@ -174,9 +287,9 @@ function apply_cool_method(K, F, mesh, case, t::Float64)
             F[n] += coeff * param.cell.T_amb
         end
 
-        # —— 极耳电阻产热（任务 50）：P_ear = (I*/N)²·R*，逐耳注入自己的节点组 ——
-        # 拓展锚点：几何→电阻在 R* 两行、电流均分在 n_ears、节点分组在 groups；
-        # 异构几何/温度耦合不均分未来只改对应入口
+        case.opt.foil_collection_enabled && return K, F
+
+        # 未启用箔汇流时，沿用每极总电流按极耳数均分的热边界。
         tstar = param.tab.thickness
         I_star = case.opt.Current(t * case.param.scale.t0) / case.param.scale.I_typ
         R_pos = param.tab.length / (param.tab.sig_pos * param.tab.width * tstar)

@@ -144,6 +144,9 @@ function StandardVariables(case::Case, num::Int64)
         nT = case.mesh["thermal2D"].nlen
         variables["thermal2D temperature at nodes"] = zeros(Float64, nT, num)
         variables["heat_source_fields"] = zeros(Float64, ne, num)
+        if case.opt.foil_collection_enabled
+            variables["thermal2D q_foil_collection"] = zeros(Float64, ne, num)
+        end
         variables["thermal2D q_rxn_ne"] = zeros(Float64, ne, num)
         variables["thermal2D q_rev_ne"] = zeros(Float64, ne, num)
         variables["thermal2D q_ohm_s_ne"] = zeros(Float64, ne, num)

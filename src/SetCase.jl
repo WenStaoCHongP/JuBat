@@ -14,6 +14,12 @@ function SetCase(param_dim::Params, opt::Option, y0::Array=[])
                 throw(ArgumentError("mix requires explicit real-stoichiometry dUdx and d2UdxdT for $name"))
         end
     end
+    if opt.foil_collection_enabled
+        opt.model == "SPMe" && opt.per_element_spme && opt.thermal_enabled &&
+            opt.thermalmodel == "distributed2D" ||
+            throw(ArgumentError("foil collection requires multi-SPMe and an enabled distributed2D thermal model"))
+        opt.foil_collection_nz >= 1 || throw(ArgumentError("foil collection requires at least one axial interval"))
+    end
     if opt.czm.contact_resistance_enabled
         opt.model == "SPMe" && opt.per_element_spme && opt.thermalmodel == "distributed2D" ||
             throw(ArgumentError("electrical contact requires SPMe + per_element_spme + distributed2D"))

@@ -8,6 +8,7 @@ struct JellyrollMesh
     is_inner_layer::Vector{Bool}
     inner_nodes::Vector{Int}
     outer_nodes::Vector{Int}
+    theta::Vector{Float64}
     pos_tab_nodes::Vector{Int}
     neg_tab_nodes::Vector{Int}
     ne::Int
@@ -197,7 +198,7 @@ function jellyroll_collector_seed_mesh(param; nθ::Int=360, gsorder::Int=2, phas
     czm_submesh = czm_enabled ?
         build_czm_submesh(param, mesh_unmerged, theta, interface_pairs; gsorder=gsorder, thin_subdiv=thin_subdiv) : nothing
 
-    Jellyroll_Mesh = JellyrollMesh(mesh_unmerged, thermal2D_merged, merge_map, interface_pairs,czm_element_map, element_layer, is_inner_layer,inner_nodes, outer_nodes, pos_tab_nodes, neg_tab_nodes,ne, nnode, czm_submesh)
+    Jellyroll_Mesh = JellyrollMesh(mesh_unmerged, thermal2D_merged, merge_map, interface_pairs,czm_element_map, element_layer, is_inner_layer,inner_nodes, outer_nodes, theta, pos_tab_nodes, neg_tab_nodes,ne, nnode, czm_submesh)
     return Jellyroll_Mesh
 end
 
@@ -503,6 +504,11 @@ function setup_thermal2D_mesh(case, mesh_data; use_merged::Union{Bool,Nothing}=n
     case_new.mesh["thermal2D element area"] = areas
     case_new.mesh["thermal2D layer weights"] = layer_weights
     case_new.mesh["thermal2D collector inverse area"] = collector_inverse_areas(mesh_th, case_new.param)
+    if case_new.opt.foil_collection_enabled
+        case_new.mesh["thermal2D foil sheets"] =
+            jellyroll_foil_sheets(mesh_data, case_new.param, case_new.opt.foil_collection_nz, use_merged,
+                case_new.opt.cool_method == "tab")
+    end
     initialize_thermal_matrices!(case_new)
     case_new.mesh["thermal2D boundary edges"] = boundary_cache
     case_new.mesh["thermal2D interface pairs"] = interface_pairs
@@ -548,6 +554,150 @@ function collector_inverse_areas(mesh::Mesh, param)
         end
     end
     return (PCC=inverse_area[:, 1], NCC=inverse_area[:, 2])
+end
+
+# Difference of the Archimedean spiral arc primitive, evaluated without subtracting
+# large arc coordinates when a tab edge falls close to an existing mesh point.
+function spiral_arc_length(a, b, theta_lo, theta_hi)
+    dtheta = theta_hi - theta_lo
+    r0, r1 = a + b * theta_lo, a + b * theta_hi
+    h0, h1 = hypot(r0, b), hypot(r1, b)
+    return dtheta / 2 * (h0 + r1 * (r0 + r1) / (h0 + h1)) +
+        b * atanh(b * dtheta / (h0 + h1))
+end
+
+function foil_tab_windows(theta, anchors, a, b, width, leading, name)
+    isempty(anchors) && throw(ArgumentError("foil collection requires a $name tab"))
+    windows = Tuple{Float64,Float64}[]
+    for (k, anchor) in enumerate(anchors)
+        first(theta) <= anchor <= last(theta) || throw(ArgumentError(
+            "foil collection: $name tab $k anchor $anchor is outside the seed chain"))
+        edge = leading ? last(theta) : first(theta)
+        lo, hi = minmax(anchor, edge)
+        span = spiral_arc_length(a, b, lo, hi)
+        isfinite(span) && width <= span || throw(ArgumentError(
+            "foil collection: $name tab $k window extends outside the seed chain"))
+        if width == span
+            push!(windows, (lo, hi))
+            continue
+        end
+
+        for _ in 1:60
+            mid = lo + (hi - lo) / 2
+            length_at_mid = leading ? spiral_arc_length(a, b, anchor, mid) :
+                spiral_arc_length(a, b, mid, anchor)
+            if (length_at_mid < width) == leading
+                lo = mid
+            else
+                hi = mid
+            end
+        end
+        tip = lo + (hi - lo) / 2
+        tip != anchor || throw(ArgumentError("foil collection: $name tab $k width is below angular resolution"))
+        push!(windows, minmax(anchor, tip))
+    end
+    return windows
+end
+
+function foil_tab_heat_weights(theta, windows, chain, nnode, a, b)
+    nodes, ears, weights = Int[], Int[], Float64[]
+    for (ear, (lo, hi)) in enumerate(windows)
+        width = spiral_arc_length(a, b, lo, hi)
+        for k in searchsortedlast(theta, lo):(searchsortedfirst(theta, hi)-1)
+            left, right = max(lo, theta[k]), min(hi, theta[k+1])
+            overlap = spiral_arc_length(a, b, left, right)
+            span = spiral_arc_length(a, b, theta[k], theta[k+1])
+            # Mean of the Q4 edge functions over the intersected portion of this chain segment.
+            right_weight = (spiral_arc_length(a, b, theta[k], left) + overlap / 2) / span
+            push!(nodes, chain[k], chain[k+1])
+            push!(ears, ear, ear)
+            push!(weights, (1 - right_weight) * overlap / width, right_weight * overlap / width)
+        end
+    end
+    return sparse(nodes, ears, weights, nnode, length(windows))
+end
+
+function jellyroll_foil_sheets(seed::JellyrollMesh, param, nz, use_merged, require_tab_heat)
+    theta = seed.theta
+    a, b = param.cell.Rin, param.cell.layer / (2pi)
+    height, width = param.cell.width, param.tab.width
+    isfinite(height) && height > 0 || throw(ArgumentError("foil collection requires positive finite foil height"))
+    isfinite(width) && width > 0 || throw(ArgumentError("foil collection requires positive finite tab width"))
+    area_ratio = param.scale.L * param.scale.sig * param.scale.R_cell
+    p, n = param.PCC, param.NCC
+    p_offset = param.PE.thickness + p.thickness / 2
+    n_offset = 2 * param.PE.thickness + p.thickness + param.SP.thickness +
+        param.NE.thickness + n.thickness / 2
+
+    function snap_to_seed(angle)
+        i = min(searchsortedfirst(theta, angle), length(theta))
+        j = max(1, i - 1)
+        nearest = abs(theta[i] - angle) < abs(theta[j] - angle) ? theta[i] : theta[j]
+        return abs(nearest - angle) <= 4eps(Float64) * max(1.0, abs(angle)) ? nearest : angle
+    end
+
+    function build_sheet(anchors, tab_offset, foil_offset, collector, leading, name, chain)
+        conductivity = area_ratio * collector.sig * collector.thickness
+        isfinite(conductivity) && conductivity > 0 || throw(ArgumentError(
+            "foil collection: $name foil requires positive finite sheet conductivity"))
+        windows = foil_tab_windows(theta, anchors, a + tab_offset, b, width, leading, name)
+        windows = [(snap_to_seed(lo), snap_to_seed(hi)) for (lo, hi) in windows]
+        all(w -> w[1] < w[2], windows) ||
+            throw(ArgumentError("foil collection: $name tab width is below seed angular resolution"))
+        order = sortperm(windows)
+        conflict = findfirst(i -> windows[order[i]][2] >= windows[order[i+1]][1], 1:length(order)-1)
+        if conflict !== nothing
+            first_ear, second_ear = order[conflict], order[conflict+1]
+            require_tab_heat && throw(ArgumentError(
+                "foil collection: $name tabs $first_ear and $second_ear have overlapping or touching weld windows"))
+            welds = Tuple{Float64,Float64}[]
+            for (lo, hi) in windows[order]
+                if !isempty(welds) && lo <= last(welds)[2]
+                    welds[end] = (last(welds)[1], max(last(welds)[2], hi))
+                else
+                    push!(welds, (lo, hi))
+                end
+            end
+            windows = welds
+            order = eachindex(windows)
+        end
+        points = copy(theta)
+        for (lo, hi) in windows
+            push!(points, lo, hi)
+        end
+        for i in 1:length(order)-1
+            first_ear, second_ear = order[i], order[i+1]
+            left, right = windows[first_ear][2], windows[second_ear][1]
+            # A free trace node is needed inside an insulated gap between two welds.
+            if theta[searchsortedlast(theta, left)+1] >= right
+                midpoint = left + (right - left) / 2
+                left < midpoint < right || throw(ArgumentError("foil collection: $name tab gap is below angular resolution"))
+                push!(points, midpoint)
+            end
+        end
+        sort!(unique!(points))
+        weld_nodes = [searchsortedfirst(points, lo):searchsortedfirst(points, hi) for (lo, hi) in windows]
+        grounded_s = reduce(vcat, weld_nodes[order])
+        weld_ranges = [searchsortedfirst(grounded_s, first(nodes)):searchsortedlast(grounded_s, last(nodes))
+            for nodes in weld_nodes]
+        parent_elements = [searchsortedlast(theta, points[k]) for k in 1:length(points)-1]
+        s_lengths = [spiral_arc_length(a + foil_offset, b, points[k], points[k+1])
+            for k in eachindex(parent_elements)]
+        sheet = build_foil_sheet(s_lengths, parent_elements, grounded_s, height, nz, conductivity, leading;
+            weld_ranges)
+        if conflict !== nothing
+            return (; sheet..., tab_heat_weights=nothing)
+        end
+        nnode = use_merged ? seed.thermal2D_merged.nlen : seed.thermal2D.nlen
+        if use_merged
+            chain = seed.merge_map[chain]
+        end
+        tab_heat_weights = foil_tab_heat_weights(theta, windows, chain, nnode, a + tab_offset, b)
+        return (; sheet..., tab_heat_weights)
+    end
+
+    return (positive=build_sheet(param.tab.theta_pos, 0.0, p_offset, p, true, "positive", seed.inner_nodes),
+        negative=build_sheet(param.tab.theta_neg, param.cell.layer, n_offset, n, false, "negative", seed.outer_nodes))
 end
 
 # ========================================================================

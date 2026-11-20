@@ -80,6 +80,8 @@ end
     thermalmeshType::String = "L2"    # 1D: L2/L3; 2D: Q4 (default)
     cool_method::String = "tab"      # "none", "tab" or "surface"
     collector_seeded::Bool = false     # use collector-seeded band mesh semantics (layer_weights)
+    foil_collection_enabled::Bool = false # include (s,z) collector foil Joule heat
+    foil_collection_nz::Int = 8         # axial intervals across the foil height
     per_element_spme::Bool = false     # allow passing per-element I_app and T to SPMe
     czm::CzmOptions = CzmOptions()     # CZM (Cohesive Zone Model) 模块选项（嵌套收敛，2026-08-30 重构）
     debug_coupling::Bool = false       # enable coupling diagnostic checks and detailed logs
