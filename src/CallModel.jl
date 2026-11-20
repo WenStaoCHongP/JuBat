@@ -6,7 +6,7 @@
 """
 function map_czm_damage_to_thermal(czm_mesh::CohesiveMesh, damage_states::AbstractVector{DamageState},
         ne_thermal::Int, param::Params)
-    czm_mesh.czm_submesh !== nothing || error("map_czm_damage_to_thermal: czm_submesh mapping is missing")
+    thermal_elem_map = czm_mesh.czm_submesh.thermal_elem_map
     n_coh = length(czm_mesh.cohesive_elements)
     length(damage_states) == n_coh || error(
         "map_czm_damage_to_thermal: damage count $(length(damage_states)) != cohesive count $n_coh")
@@ -19,7 +19,7 @@ function map_czm_damage_to_thermal(czm_mesh::CohesiveMesh, damage_states::Abstra
     Dp, Dn = fill(-Inf, ne_thermal), fill(-Inf, ne_thermal)
     for i in 1:n_coh
         elem = czm_mesh.cohesive_elements[i]
-        e = czm_mesh.czm_submesh.thermal_elem_map[elem.host_outer_elem]
+        e = thermal_elem_map[elem.host_outer_elem]
         D = damage_states[i].D
         isfinite(D) && 0.0 <= D <= 1.0 || error(
             "map_czm_damage_to_thermal: cohesive $i has invalid irreversible damage $D")
@@ -47,7 +47,6 @@ function electrical_resistance_data(case::Case, mech::Union{Nothing,MechState})
     Rcc_p = (p.thickness / p.sig) .* inverse_area.PCC
     Rcc_n = (n.thickness / n.sig) .* inverse_area.NCC
     contact = if case.opt.czm.contact_resistance_enabled
-        mech !== nothing || error("electrical contact requires accepted mechanical state")
         map_czm_damage_to_thermal(case.mesh["czm"], mech.damage_states,
             size(case.mesh["thermal2D"].element, 1), case.param)
     else
