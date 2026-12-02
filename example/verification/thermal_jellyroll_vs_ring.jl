@@ -115,7 +115,7 @@ function run_jellyroll_simulation()
 
     # 提取结果（量纲：t [s]，T [K]，q_nd 无量纲，A_elem 无量纲面积 L²_ref）
     t = result["time [s]"]
-    T_nodes_hist = result["thermal2D T_nodes history [K]"]
+    T_nodes_hist = result["thermal2D temperature at nodes [K]"]
     q_nd_hist = result["heat_source_fields"]
 
     A_elem = compute_element_areas(mesh)
@@ -148,6 +148,15 @@ function run_ring_simulation(jellyroll_result)
     for prop in [:Rin, :Rout, :h, :T0, :T_amb, :lambda_r, :lambda_t]
         setproperty!(param_ring.cell, prop, getproperty(param_dim.cell, prop))
     end
+
+    # 用 Jellyroll 的横截面积加权体积热容校准圆环输入，单位 J/(m³·K)。
+    fks_j = JuBat.jellyroll_element_properties(mesh, case.param)[2]
+    rho_c_layers = [getproperty(case.param_dim, L).rho * getproperty(case.param_dim, L).heat_Q
+        for L in [:NE, :SP, :PE, :PCC, :NCC]]
+    rho_c_target = sum(fks_j * rho_c_layers .* A_elem) / A_total
+    rho_c_ring = param_ring.cell.mass * param_ring.cell.heat_Q / param_ring.cell.volume
+    inertia_scale = rho_c_target / rho_c_ring
+    param_ring.cell.heat_Q *= inertia_scale
 
     opt = JuBat.Option()
     opt.model, opt.thermal_enabled, opt.thermalmodel = "thermal", true, "ring2D_polar"
@@ -202,16 +211,6 @@ function run_ring_simulation(jellyroll_result)
         end
     end
 
-    # 热惯量校准：用 Jellyroll 面积加权有效体积热容
-    jparam = jellyroll_result.case.param
-    fks_j = JuBat.jellyroll_element_properties(mesh, jparam)[2]
-    rho_c_layers = [getproperty(jparam, L).rho * getproperty(jparam, L).heat_Q for L in [:NE, :SP, :PE, :PCC, :NCC]]
-    rho_c_target = sum(fks_j * rho_c_layers .* A_elem) / A_total
-
-    rho_c_ring = case_ring.param.cell.heat_Q / max(case_ring.param.cell.volume, 1e-30)
-    inertia_scale = rho_c_target / max(rho_c_ring, 1e-30)
-    case_ring.param.cell.heat_Q *= inertia_scale
-
     scale_ring = param_ring.scale
     T_ref = scale_ring.T_ref
 
@@ -226,7 +225,7 @@ function run_ring_simulation(jellyroll_result)
 
     # 初始化变量（首时刻径向分布）
     variables = Dict{String,Any}(
-        "T_nodes" => fill(param_ring.cell.T0 / T_ref, mesh_ring.nlen),
+        "thermal2D temperature at nodes" => fill(param_ring.cell.T0 / T_ref, mesh_ring.nlen),
         "thermal2D outer_nodes" => mesh_data.outer_nodes,
         "heat_source_fields" => copy(q_ring_nd[:, 1])
     )

@@ -68,6 +68,7 @@
     dUdT::Function = x-> 0.0
     dUdx::Union{Nothing,Function} = nothing       # real sto -> dU_ref/dx [V]; required only with mix
     d2UdxdT::Union{Nothing,Function} = nothing    # real sto -> d(dU/dT)/dx [V/K]; required only with mix
+    # Retained for serialized parameter compatibility; runtime matrices belong to the case mesh.
     M_d::SparseArrays.SparseMatrixCSC{Float64, Int64} = spzeros(0,0)
     K_d::SparseArrays.SparseMatrixCSC{Float64, Int64} = spzeros(0,0)
     M_p::SparseArrays.SparseMatrixCSC{Float64, Int64} = spzeros(0,0)
@@ -234,6 +235,14 @@ end
     scale::Scale
 end
 
+function thermal_biot(h::Float64, length_scale::Float64, radial_conductivity::Float64)
+    # Bi is undefined in parameter sets without radial thermal conductivity.
+    if !isfinite(radial_conductivity) || radial_conductivity <= 0
+        return NaN
+    end
+    return h * length_scale / radial_conductivity
+end
+
 function ChooseCell(CellType::String="LG M50")
 """
     This is a function choose a cell
@@ -303,10 +312,7 @@ function ChooseCell(CellType::String="LG M50")
     param_dim.scale.E_n = param_dim.NE.cs_max * param_dim.scale.R * param_dim.scale.T_ref
     param_dim.scale.E_p = param_dim.PE.cs_max * param_dim.scale.R * param_dim.scale.T_ref
     # --- 极片模量尺度（全叠合厚度加权平均，避开 0/0 = NaN 静默失败）---
-    if param_dim.PE.E_coat == 0 || param_dim.NE.E_coat == 0
-        @warn "[ChooseCell] PE.E_coat/NE.E_coat 未定义；scale.E_coat 将保持 0，宏观力学分析不可用。请补全 E_coat 字段后再启用 mechanicalmodel=\"full\"。"
-        param_dim.scale.E_coat = 0
-    else
+    if all(x -> isfinite(x) && x > 0, (param_dim.PE.E_coat, param_dim.NE.E_coat))
         param_dim.scale.E_coat = (
             param_dim.PE.E_coat * param_dim.PE.thickness * 2 +
             param_dim.NE.E_coat * param_dim.NE.thickness * 2 +
@@ -322,23 +328,29 @@ function ChooseCell(CellType::String="LG M50")
     param_dim.scale.rho = param_dim.cell.rho
     param_dim.scale.P_ref = param_dim.scale.phi * param_dim.scale.I_typ
     param_dim.scale.lambda = param_dim.scale.P_ref / (param_dim.scale.L * param_dim.scale.T_ref)
-    param_dim.scale.h = param_dim.cell.h * param_dim.scale.L / param_dim.cell.lambda_r  # Biot 数
+    param_dim.scale.h = thermal_biot(param_dim.cell.h, param_dim.scale.L, param_dim.cell.lambda_r)
     param_dim.scale.q = param_dim.scale.P_ref / param_dim.scale.L^3
-    if param_dim.PCC.σ_max == 0 || param_dim.PCC.G_c == 0
-        @warn "[ChooseCell] PCC.σ_max 或 PCC.G_c = 0; scale.σ_czm/δ_czm/G_czm/K_czm 无法锚定，CZM 归一化会产生 Inf/NaN。请补全集流体界面字段后再启用 opt.czm.enabled=true。"
+    # 双线性 PE-PCC 界面提供应力锚点和临界分离尺度。
+    if all(x -> isfinite(x) && x > 0, (param_dim.PCC.σ_max, param_dim.PCC.G_c))
+        scale = param_dim.scale
+        scale.σ_czm = param_dim.PCC.σ_max
+        scale.δ_czm = 2 * param_dim.PCC.G_c / scale.σ_czm
+        scale.G_czm = scale.σ_czm * scale.δ_czm
+        scale.K_czm = scale.σ_czm / scale.δ_czm
     end
-    param_dim.scale.σ_czm = param_dim.PCC.σ_max  # PE-PCC 界面（=PCC）作为归一化锚点
-    # δ 锚点：断裂能定义的临界分离 δ_c = 2G_c/σ_max（双线性），使锚定界面 δ_c* ≡ 1。
-    # 见 docs/planning-with-files/14_力学模块修改/宏观力学模块无量纲化重设计.md §2。
-    # 界面数据缺失时回退到 scale.L（保持非 CZM 参数集的旧行为，Λ = 1）。
-    if param_dim.PCC.σ_max > 0 && param_dim.PCC.G_c > 0
-        param_dim.scale.δ_czm = 2 * param_dim.PCC.G_c / param_dim.PCC.σ_max
-    else
-        param_dim.scale.δ_czm = param_dim.scale.L
-    end
-    param_dim.scale.G_czm = param_dim.scale.σ_czm * param_dim.scale.δ_czm
-    param_dim.scale.K_czm = param_dim.scale.σ_czm / param_dim.scale.δ_czm
     return param_dim
+end
+
+valid_czm_scale(scale::Scale) = all(x -> isfinite(x) && x > 0,
+    (scale.σ_czm, scale.δ_czm, scale.G_czm, scale.K_czm)) &&
+    isapprox(scale.G_czm, scale.σ_czm * scale.δ_czm) &&
+    isapprox(scale.K_czm, scale.σ_czm / scale.δ_czm)
+
+function normalise_optional_mechanical_value(value, reference)
+    iszero(value) && return value
+    # The Float64 slot marks unavailable conversion when a disabled mode has no reference.
+    isfinite(reference) && reference > 0 || return NaN
+    return value / reference
 end
 
 function NormaliseParam(param_dim::Params)
@@ -348,7 +360,10 @@ function NormaliseParam(param_dim::Params)
         Output - param::Params (normalised)
     """
     # normalise the parameters, while thermal parameters are not covered, need revisit
+    # The dimensional material callbacks belong to this normalisation, even if callers later edit their input.
+    param_dim = deepcopy(param_dim)
     param = deepcopy(param_dim)
+    param.scale.h = thermal_biot(param_dim.cell.h, param_dim.scale.L, param_dim.cell.lambda_r)
 
     # posotove electrode
     param.PE.theta_100 = param_dim.PE.theta_100
@@ -363,7 +378,6 @@ function NormaliseParam(param_dim::Params)
     param.PE.rs = param_dim.PE.rs / param.scale.r0
     param.PE.sig = T -> Base.invokelatest(param_dim.PE.sig, T * param.scale.T_ref) / param.scale.sig
     param.PE.E = param_dim.PE.E / param_dim.scale.E_p
-    param.PE.E_coat  = param_dim.PE.E_coat  / param.scale.E_coat
     param.PE.nu_coat = param_dim.PE.nu_coat
     param.PE.nu = param_dim.PE.nu
     param.PE.alphaT = param_dim.PE.alphaT* param.scale.T_ref
@@ -400,7 +414,6 @@ function NormaliseParam(param_dim::Params)
     param.NE.rs = param_dim.NE.rs / param.scale.r0
     param.NE.sig = T -> Base.invokelatest(param_dim.NE.sig, T * param.scale.T_ref) / param.scale.sig
     param.NE.E = param_dim.NE.E / param_dim.scale.E_n
-    param.NE.E_coat  = param_dim.NE.E_coat  / param.scale.E_coat
     param.NE.nu_coat = param_dim.NE.nu_coat
     param.NE.nu = param_dim.NE.nu
     param.NE.alphaT = param_dim.NE.alphaT * param.scale.T_ref
@@ -432,12 +445,13 @@ function NormaliseParam(param_dim::Params)
     param.SP.lambda = param_dim.SP.lambda / param.scale.lambda
     param.SP.rho = param_dim.SP.rho / param.scale.rho
     param.SP.heat_Q = param_dim.SP.heat_Q * param.scale.rho * param.scale.L^3 * param.scale.T_ref / (param.scale.t0 * param.scale.phi * param.scale.I_typ)
-    # 力学模量归一化（统一到 scale.E_coat，供 moduli_of/CZM bulk 装配直读）
-    if param.scale.E_coat > 0
-        param.SP.E = param_dim.SP.E / param.scale.E_coat
-    else
-        param.SP.E = 0.0
-    end
+    # 宏观模量共享涂层参考尺度，颗粒模量独立归一化。
+    E_coat = param.scale.E_coat
+    param.PE.E_coat = normalise_optional_mechanical_value(param_dim.PE.E_coat, E_coat)
+    param.NE.E_coat = normalise_optional_mechanical_value(param_dim.NE.E_coat, E_coat)
+    param.SP.E = normalise_optional_mechanical_value(param_dim.SP.E, E_coat)
+    param.PCC.E = normalise_optional_mechanical_value(param_dim.PCC.E, E_coat)
+    param.NCC.E = normalise_optional_mechanical_value(param_dim.NCC.E, E_coat)
     param.SP.nu = param_dim.SP.nu
     param.SP.alphaT = param_dim.SP.alphaT * param.scale.T_ref
 
@@ -447,30 +461,16 @@ function NormaliseParam(param_dim::Params)
     param.PCC.lambda = param_dim.PCC.lambda / param.scale.lambda
     param.PCC.rho = param_dim.PCC.rho / param.scale.rho
     param.PCC.heat_Q = param_dim.PCC.heat_Q * param.scale.rho * param.scale.L^3 * param.scale.T_ref / (param.scale.t0 * param.scale.phi * param.scale.I_typ)
-    if param.scale.E_coat > 0
-        param.PCC.E = param_dim.PCC.E / param.scale.E_coat
-    else
-        param.PCC.E = 0.0
-    end
     param.PCC.nu = param_dim.PCC.nu
     param.PCC.alphaT = param_dim.PCC.alphaT * param.scale.T_ref
-    param.PCC.sigma_y = param_dim.PCC.sigma_y / param.scale.σ_czm
-    param.PCC.H = param_dim.PCC.H / param.scale.σ_czm
     # negative current colloctor
     param.NCC.thickness = param_dim.NCC.thickness / param.scale.L
     param.NCC.sig = param_dim.NCC.sig / param.scale.sig
     param.NCC.lambda = param_dim.NCC.lambda / param.scale.lambda
     param.NCC.rho = param_dim.NCC.rho / param.scale.rho
     param.NCC.heat_Q = param_dim.NCC.heat_Q * param.scale.rho * param.scale.L^3 * param.scale.T_ref / (param.scale.t0 * param.scale.phi * param.scale.I_typ)
-    if param.scale.E_coat > 0
-        param.NCC.E = param_dim.NCC.E / param.scale.E_coat
-    else
-        param.NCC.E = 0.0
-    end
     param.NCC.nu = param_dim.NCC.nu
     param.NCC.alphaT = param_dim.NCC.alphaT * param.scale.T_ref
-    param.NCC.sigma_y = param_dim.NCC.sigma_y / param.scale.σ_czm
-    param.NCC.H = param_dim.NCC.H / param.scale.σ_czm
 
     # electrolyte (wrap with invokelatest to avoid world-age issues for closures from parameters)
     param.EL.De = (x, y=1)-> Base.invokelatest(param_dim.EL.De, x * param.scale.ce, y * param.scale.T_ref) / param.scale.De
@@ -496,8 +496,6 @@ function NormaliseParam(param_dim::Params)
     param.cell.lambda_r = param_dim.cell.lambda_r / param.scale.lambda
     param.cell.lambda_t = param_dim.cell.lambda_t / param.scale.lambda
     param.cell.Rin = param_dim.cell.Rin / param.scale.L
-    param.cell.winding_T_ne = param_dim.cell.winding_T_ne / param.scale.σ_czm
-    param.cell.winding_T_pe = param_dim.cell.winding_T_pe / param.scale.σ_czm
     param.cell.Rout = param_dim.cell.Rout / param.scale.L
     param.cell.width = param_dim.cell.width / param.scale.L
 
@@ -505,7 +503,7 @@ function NormaliseParam(param_dim::Params)
     param.tab.length = param_dim.tab.length / param.scale.L
     param.tab.width = param_dim.tab.width / param.scale.L
     param.tab.area = param_dim.tab.area / param.scale.L^2
-    param.tab.h = param_dim.tab.h * param_dim.scale.L / param_dim.cell.lambda_r
+    param.tab.h = thermal_biot(param_dim.tab.h, param_dim.scale.L, param_dim.cell.lambda_r)
     # 极耳电阻产热（任务 50）：电阻尺度 R_scale = phi/I_typ ⟹ sig* = σ·L·phi/I_typ
     param.tab.sig_pos = param_dim.tab.sig_pos * param_dim.scale.L * param_dim.scale.phi / param_dim.scale.I_typ
     param.tab.sig_neg = param_dim.tab.sig_neg * param_dim.scale.L * param_dim.scale.phi / param_dim.scale.I_typ
@@ -513,19 +511,25 @@ function NormaliseParam(param_dim::Params)
     # I*²R* 为 P/P_ref；二维截面载荷除以无量纲高度 H/L。
     param.tab.power_scale = param_dim.scale.L / param_dim.cell.width
     
-    # CZM 界面字段归一化（PE-PCC 界面 = PCC，NE-NCC 界面 = NCC；2026-08-30 重构）
-    # PCC（PE-PCC 界面）
-    param.PCC.σ_max = param_dim.PCC.σ_max / param_dim.scale.σ_czm
-    param.PCC.τ_max = param_dim.PCC.τ_max / param_dim.scale.σ_czm
-    param.PCC.K_n = param_dim.PCC.K_n / param_dim.scale.K_czm
-    param.PCC.K_t = param_dim.PCC.K_t / param_dim.scale.K_czm
-    param.PCC.δ_0 = param_dim.PCC.δ_0 / param_dim.scale.δ_czm
-    param.PCC.δ_c = param_dim.PCC.δ_c / param_dim.scale.δ_czm
-    param.PCC.δ_0_t = param_dim.PCC.δ_0_t / param_dim.scale.δ_czm
-    param.PCC.δ_c_t = param_dim.PCC.δ_c_t / param_dim.scale.δ_czm
-    param.PCC.G_c = param_dim.PCC.G_c / param_dim.scale.G_czm
-    param.PCC.G_c_t = param_dim.PCC.G_c_t / param_dim.scale.G_czm
-    param.PCC.eta = param_dim.PCC.eta
+    # 界面律、箔塑性和预应力共享 CZM 应力尺度。
+    scale = param.scale
+    param.cell.winding_T_ne = normalise_optional_mechanical_value(param_dim.cell.winding_T_ne, scale.σ_czm)
+    param.cell.winding_T_pe = normalise_optional_mechanical_value(param_dim.cell.winding_T_pe, scale.σ_czm)
+    for (normalized, dimensional) in ((param.PCC, param_dim.PCC), (param.NCC, param_dim.NCC))
+        normalized.sigma_y = normalise_optional_mechanical_value(dimensional.sigma_y, scale.σ_czm)
+        normalized.H = normalise_optional_mechanical_value(dimensional.H, scale.σ_czm)
+        normalized.σ_max = normalise_optional_mechanical_value(dimensional.σ_max, scale.σ_czm)
+        normalized.τ_max = normalise_optional_mechanical_value(dimensional.τ_max, scale.σ_czm)
+        normalized.K_n = normalise_optional_mechanical_value(dimensional.K_n, scale.K_czm)
+        normalized.K_t = normalise_optional_mechanical_value(dimensional.K_t, scale.K_czm)
+        normalized.δ_0 = normalise_optional_mechanical_value(dimensional.δ_0, scale.δ_czm)
+        normalized.δ_c = normalise_optional_mechanical_value(dimensional.δ_c, scale.δ_czm)
+        normalized.δ_0_t = normalise_optional_mechanical_value(dimensional.δ_0_t, scale.δ_czm)
+        normalized.δ_c_t = normalise_optional_mechanical_value(dimensional.δ_c_t, scale.δ_czm)
+        normalized.G_c = normalise_optional_mechanical_value(dimensional.G_c, scale.G_czm)
+        normalized.G_c_t = normalise_optional_mechanical_value(dimensional.G_c_t, scale.G_czm)
+    end
+
     # 以 j_ref=I_typ/A_cell 作单位转换；参考面积不指定真实接触面积或粗化 R_ref。
     if param_dim.PCC.rho_contact !== nothing
         param.PCC.rho_contact = param_dim.PCC.rho_contact / (param_dim.scale.R_cell * param_dim.cell.area)
@@ -535,18 +539,6 @@ function NormaliseParam(param_dim::Params)
     param.PCC.lambda_m = param_dim.PCC.lambda_m / param_dim.scale.L
     param.PCC.beta = param_dim.PCC.beta
     param.PCC.threshold = param_dim.PCC.threshold / param_dim.scale.L
-    # NCC（NE-NCC 界面）
-    param.NCC.σ_max = param_dim.NCC.σ_max / param_dim.scale.σ_czm
-    param.NCC.τ_max = param_dim.NCC.τ_max / param_dim.scale.σ_czm
-    param.NCC.K_n = param_dim.NCC.K_n / param_dim.scale.K_czm
-    param.NCC.K_t = param_dim.NCC.K_t / param_dim.scale.K_czm
-    param.NCC.δ_0 = param_dim.NCC.δ_0 / param_dim.scale.δ_czm
-    param.NCC.δ_c = param_dim.NCC.δ_c / param_dim.scale.δ_czm
-    param.NCC.δ_0_t = param_dim.NCC.δ_0_t / param_dim.scale.δ_czm
-    param.NCC.δ_c_t = param_dim.NCC.δ_c_t / param_dim.scale.δ_czm
-    param.NCC.G_c = param_dim.NCC.G_c / param_dim.scale.G_czm
-    param.NCC.G_c_t = param_dim.NCC.G_c_t / param_dim.scale.G_czm
-    param.NCC.eta = param_dim.NCC.eta
     if param_dim.NCC.rho_contact !== nothing
         param.NCC.rho_contact = param_dim.NCC.rho_contact / (param_dim.scale.R_cell * param_dim.cell.area)
     end
@@ -555,12 +547,6 @@ function NormaliseParam(param_dim::Params)
     param.NCC.lambda_m = param_dim.NCC.lambda_m / param_dim.scale.L
     param.NCC.beta = param_dim.NCC.beta
     param.NCC.threshold = param_dim.NCC.threshold / param_dim.scale.L
-
-    # K_0 下界判据（重设计 v2 §6）：δ_0* ≤ 0.1（即 K_0* ≥ 10），否则损伤起始点
-    # 贴近临界分离，本构在归一化空间不可分辨。
-    if param.PCC.δ_0 > 0.1 || param.NCC.δ_0 > 0.1
-        @warn "CZM 初始刚度过软：δ_0* > 0.1（PE-PCC=$(round(param.PCC.δ_0; sigdigits=3)), NE-NCC=$(round(param.NCC.δ_0; sigdigits=3))）。建议 K_0 ≥ 10·σ_max/δ_c。" maxlog=1
-    end
 
     return param
 end

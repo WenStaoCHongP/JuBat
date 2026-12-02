@@ -4,9 +4,13 @@ function P2D(case::Case, yt::Array{Float64}, t::Float64; jacobi::String)
         variables = Mechanicaloutput(case,variables)
         theta_Mn = variables["negative particle stress coupling diffusion coefficient"][1]
         theta_Mp = variables["positive particle stress coupling diffusion coefficient"][1]
-        else
+    else
         theta_Mn = 0.0
         theta_Mp = 0.0
+        variables["negative particle concentration at gauss point"] =
+            particle_gauss_concentration(case.mesh["negative particle"], variables["negative particle lithium concentration"])
+        variables["positive particle concentration at gauss point"] =
+            particle_gauss_concentration(case.mesh["positive particle"], variables["positive particle lithium concentration"])
     end
     csn_gs = variables["negative particle concentration at gauss point"]
     csp_gs = variables["positive particle concentration at gauss point"]
@@ -16,23 +20,17 @@ function P2D(case::Case, yt::Array{Float64}, t::Float64; jacobi::String)
     mesh_el = case.mesh["electrolyte"]
     mesh_ne = case.mesh["negative electrode"]
     mesh_pe = case.mesh["positive electrode"]
-    if jacobi == "constant" && param.NE.M_d != [] # no need to update M and K
-        M_ne_d = param.NE.M_d
-        K_ne_d = param.NE.K_d
-        M_pe_d = param.PE.M_d
-        K_pe_d = param.PE.K_d
-        M_ne_p = param.NE.M_p
-        K_ne_p = param.NE.K_p
-        M_pe_p = param.PE.M_p
-        K_pe_p = param.PE.K_p
+    if jacobi == "constant" && case.opt.mechanicalmodel != "full" &&
+        haskey(case.mesh, "particle diffusion matrices")
+        M_ne_d, K_ne_d, M_pe_d, K_pe_d = case.mesh["particle diffusion matrices"]
     else
         M_ne_d, K_ne_d = ElectrodeDiffusion(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn)
         M_pe_d, K_pe_d = ElectrodeDiffusion(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp)
-        M_ne_p, K_ne_p = ElectrodePotential(param.NE, mesh_ne, mesh_ne.nlen)
-        M_pe_p, K_pe_p = ElectrodePotential(param.PE, mesh_pe, mesh_pe.nlen) 
         M_ne_d = M_ne_d .* param.scale.ts_n / param.scale.t0
         M_pe_d = M_pe_d .* param.scale.ts_p / param.scale.t0
     end
+    _, K_ne_p = ElectrodePotential(param.NE, mesh_ne, mesh_ne.nlen)
+    _, K_pe_p = ElectrodePotential(param.PE, mesh_pe, mesh_pe.nlen)
     M_el_d, K_el_d = ElectrolyteDiffusion(param, mesh_el, mesh_el.nlen, variables)   
     M_el_p, K_el_p = ElectrolytePotential(param, mesh_el, mesh_el.nlen, variables) 
     M_el_d = M_el_d .* param.scale.te / param.scale.t0
@@ -40,6 +38,9 @@ function P2D(case::Case, yt::Array{Float64}, t::Float64; jacobi::String)
     # # need to update source term
     K_pot = blockdiag(K_ne_p, K_pe_p, K_el_p)
     phi_new, variables = P2D_potentials(case, yt, t, K_pot, variables)
+    # The potential iteration leaves the particle concentration unchanged.
+    variables["negative particle concentration at gauss point"] = csn_gs
+    variables["positive particle concentration at gauss point"] = csp_gs
     F = P2D_mass_BC(case, variables)
     M = blockdiag(M_ne_d, M_pe_d, M_el_d)
     K = blockdiag(K_ne_d, K_pe_d, K_el_d)

@@ -19,6 +19,10 @@ function electrode_diffusion_mass(mesh::Mesh, mlen::Int64)
     return Assemble(Vi, Vi, mesh.gs.Ni, mesh.gs.Ni, coeff, mlen)
 end
 
+function particle_gauss_concentration(mesh::Mesh, concentration)
+    return sum(mesh.gs.Ni .* concentration[mesh.element[mesh.gs.ele, :]], dims=2)
+end
+
 function electrode_diffusion_stiffness(electrode::Electrode, mesh::Mesh, mlen::Int64, c::Matrix{Float64}, theta::Float64, T::Float64=1.0)
     Ds_eff = electrode.Ds(c, T) * Arrhenius(electrode.Eac_D, T) .* (1 .+ theta .* c)
     return electrode_diffusion_stiffness(mesh, mlen, Ds_eff)

@@ -184,12 +184,12 @@ function foil_collection_heat(case::Case, I_branch)
 end
 
 function apply_convection_bc(K, F, mesh, is_outer, case; edge_cache=nothing)
-    Bi = case.param_dim.scale.h * case.param.cell.lambda_r
+    param = case.param
+    Bi = param.scale.h * param.cell.lambda_r
     if Bi == 0
         return K, F
     end
 
-    param = case.param
     T_amb = param.cell.T_amb
     s_vals = (-0.577350269189626, 0.577350269189626)
     w_vals = (1.0, 1.0)
@@ -251,7 +251,7 @@ function apply_cool_method(K, F, mesh, case, t::Float64)
         return K, F
     elseif cool_method == "surface"
         param = case.param
-        Bi = case.param_dim.scale.h
+        Bi = param.scale.h
         conv_factor = 2.0 * Bi * param.cell.lambda_r / param.cell.width
 
         ngs = length(mesh.gs.detJ)
@@ -284,6 +284,8 @@ function apply_cool_method(K, F, mesh, case, t::Float64)
         end
 
         param = case.param
+        isfinite(param.tab.h) && param.tab.h >= 0 ||
+            throw(ArgumentError("tab cooling requires a nonnegative finite tab.h and tab Biot number"))
         arc_lengths = nodal_arc_weights(mesh, tab_nodes)
 
         total_arc_length = sum(arc_lengths)

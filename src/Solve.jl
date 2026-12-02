@@ -127,7 +127,8 @@ function advance_segment(case::Case, initial_state::Union{NamedTuple,Nothing},
     end
 
     history = StandardVariables(case, num)
-    czm_workspace = if haskey(case.mesh,"czm")
+    czm_active = case.opt.czm.enabled
+    czm_workspace = if czm_active
         CZMWorkspace(case.mesh["czm"],case.param)
     else
         nothing
@@ -187,7 +188,6 @@ function advance_segment(case::Case, initial_state::Union{NamedTuple,Nothing},
     end
 
     # 相位初态的宏观应力仅在已继承有效力学解时输出。
-    czm_active = case.opt.czm.enabled
     macro_stress_active = czm_active && (case.opt.czm.j2_plasticity || !(case.opt.czm.geo_nonlinear || case.opt.czm.winding_prestress))
     initial_macro_stress = if macro_stress_active && a.mech.mechanics_initialized
         compute_macro_stress(case.mesh["czm"], case.param, a.mech;
@@ -573,12 +573,14 @@ function require_terminal_voltage(case::Case, variables)
 end
 
 function RecordMatrix!(case::Case, M::SparseArrays.SparseMatrixCSC{Float64, Int64}, K::SparseArrays.SparseMatrixCSC{Float64, Int64})
-    l_np= case.mesh["negative particle"].nlen
-    l_pp= case.mesh["positive particle"].nlen
-    case.param.NE.M_d = M[1:l_np, 1:l_np]
-    case.param.NE.K_d = K[1:l_np, 1:l_np]
-    case.param.PE.M_d = M[l_np+1:l_np+l_pp, l_np+1:l_np+l_pp]
-    case.param.PE.K_d = K[l_np+1:l_np+l_pp, l_np+1:l_np+l_pp]
+    if !case.opt.per_element_spme && case.opt.mechanicalmodel != "full"
+        # The explicit constant mode freezes only the already-scaled particle diffusion blocks.
+        l_np = case.mesh["negative particle"].nlen
+        l_pp = case.mesh["positive particle"].nlen
+        np = 1:l_np
+        pp = (l_np + 1):(l_np + l_pp)
+        case.mesh["particle diffusion matrices"] = (M[np, np], K[np, np], M[pp, pp], K[pp, pp])
+    end
     return case
 end
 

@@ -30,13 +30,36 @@ function SetCase(param_dim::Params, opt::Option, y0::Array=[])
         (param_dim.NE.i0 !== nothing || param_dim.PE.i0 !== nothing)
         throw(ArgumentError("a complete exchange-current law requires SPMe"))
     end
+    param_dim = deepcopy(param_dim)
     param = NormaliseParam(param_dim)
+    param_dim.scale.h = param.scale.h
+    if opt.thermalmodel in ("distributed2D", "ring2D", "ring2D_polar")
+        isfinite(param_dim.cell.lambda_r) && param_dim.cell.lambda_r > 0 ||
+            throw(ArgumentError("$(opt.thermalmodel) requires positive finite cell.lambda_r"))
+        isfinite(param.scale.h) && param.scale.h >= 0 ||
+            throw(ArgumentError("$(opt.thermalmodel) requires a nonnegative finite cell.h and Biot number"))
+    end
 
     if opt.model == "thermal"
         # The caller installs the selected thermal mesh before solving.
         mesh = Dict{String,Any}()
         index = Dict{String,Union{Array{Int64},Int64}}()
         return Case(param_dim, param, opt, mesh, index)
+    end
+
+    if opt.czm.enabled
+        for (interface, collector) in (("PE-PCC", param.PCC), ("NE-NCC", param.NCC))
+            normal = ("法向", collector.δ_0, collector.δ_c)
+            shear = ("切向", collector.δ_0_t, collector.δ_c_t)
+            # model1 keeps an elastic shear law, so it has no shear softening interval.
+            modes = opt.czm.model == "mix" ? (normal, shear) : (normal,)
+            for (mode, onset, failure) in modes
+                if failure > 0 && onset > 0.1 * failure
+                    ratio = round(onset / failure; sigdigits=3)
+                    @warn "CZM $interface $mode 初始刚度过软：起损开度/失效开度=$ratio > 0.1。"
+                end
+            end
+        end
     end
 
     # |--negative--|--separator--|--positive--|

@@ -59,8 +59,6 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     param_dim.cell.v_l = 2.5
     param_dim.cell.v_h = 4.2
     param_dim.cell.h = 30.0  # 表面对流换热系数 [W/(m²·K)]
-    # ChooseCell 已计算尺度；修改物理 h 后同步热模型实际读取的 Biot 数。
-    param_dim.scale.h = param_dim.cell.h * param_dim.scale.L / param_dim.cell.lambda_r
 
     # PE-PCC 界面：强度 [Pa]、刚度 [Pa/m]、断裂能 [J/m²]
     param_dim.PCC.σ_max = 7.38e6

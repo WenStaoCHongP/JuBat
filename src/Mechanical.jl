@@ -474,9 +474,11 @@ end
 """
 function thermal_diffusion_stress_2D(case::Case, variables::Dict{String, Union{Array{Float64},Float64}})
     # === 入口断言：参数集必须定义 E_coat 才能启用宏观力学 ===
-    @assert case.param_dim.PE.E_coat > 0 && case.param_dim.NE.E_coat > 0 "宏观力学分析需要 PE/NE.E_coat > 0；当前参数集未定义极片模量（E_coat=0）。请在参数文件中补全 PE/PE.nu_coat/NE.E_coat/NE.nu_coat，或禁用 mechanicalmodel=\"full\"。"
+    @assert case.param_dim.PE.E_coat > 0 && case.param_dim.NE.E_coat > 0 "bonded 宏观力学需要 PE/NE.E_coat > 0；请在参数文件中定义两侧涂层模量。"
 
     param = case.param
+    all(x -> isfinite(x) && x > 0, (param.scale.E_coat, param.scale.σ_czm)) ||
+        throw(ArgumentError("bonded stress requires finite positive coating and stress reference scales"))
     submesh = case.mesh["czm"].czm_submesh
     mesh = submesh.mesh_bonded
     T_nodes = variables["T_nodes"]

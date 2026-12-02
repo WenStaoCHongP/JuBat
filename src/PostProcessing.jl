@@ -184,9 +184,9 @@ function PostProcessing(case::Case, variables::Dict{String, Union{Array{Float64}
         result["czm D_max"] = vec(variables["czm D_max"][1, 1:v])
         result["czm D_mean"] = vec(variables["czm D_mean"][1, 1:v])
         # δ_max_n 存储于分离空间（scale.δ_czm 归一，重设计 v2；修正原误用 scale.L）
-        result["czm δ_max_n [m]"] = vec(variables["czm δ_max_n"][1, 1:v]) * case.param_dim.scale.δ_czm
-        result["czm δ_max_eff [m]"] = vec(variables["czm δ_max_eff"][1, 1:v]) * case.param_dim.scale.δ_czm
-        result["czm δ_mean_n [m]"] = vec(variables["czm δ_mean_n"][1, 1:v]) * case.param_dim.scale.δ_czm
+        result["czm δ_max_n [m]"] = vec(variables["czm δ_max_n"][1, 1:v]) * case.param.scale.δ_czm
+        result["czm δ_max_eff [m]"] = vec(variables["czm δ_max_eff"][1, 1:v]) * case.param.scale.δ_czm
+        result["czm δ_mean_n [m]"] = vec(variables["czm δ_mean_n"][1, 1:v]) * case.param.scale.δ_czm
         result["czm n_fractured"] = vec(variables["czm n_fractured"][1, 1:v])
         result["czm damage [0-1]"] = variables["czm damage"][:, 1:v]
         result["czm displacement x [m]"] = variables["czm displacement x"][:, 1:v] * case.param.scale.L

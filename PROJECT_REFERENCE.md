@@ -26,6 +26,10 @@
 
 电化学产热传给热模型，单元温度反馈电化学；化学/热本征应变驱动力学与 CZM。损伤对热阻、有效面积等支路的实际作用须按当前开关和装配路径核实，不能从示意图推断所有支路已开启。
 
+逐单元 SPMe 按本热单元的平均节点温度及两极各自的径向高斯点浓度装配颗粒刚度。`full` 另计颗粒应力。普通单 SPMe 的非 `full` 颗粒扩散保留参考温度近似。颗粒表面浓度、径向积分点浓度和颗粒体平均浓度各有自己的取值位置。
+
+建例前在量纲参数上设置材料及冷却条件。`SetCase` 保留独立的量纲参数副本和归一化材料函数；电芯与极耳的 Bi 数按各自的换热系数和最终径向导热率计算。`Solve` 步内按当前状态装配。直接调用 `CallModel(...; jacobi="constant")` 时，单模型非 `full` 可复用已登记的两极颗粒扩散块，缓存保存在该 case 的 `mesh` 中。
+
 CZM 接口：
 `solve_czm_step(czm_mesh, case.mech, param, F_ext, opt.czm; dT_elem=…, Δsoc_n_elem=…, Δsoc_p_elem=…) -> CZMResult`。
 
@@ -44,7 +48,7 @@ CZM 接口：
 | 热源 | q* = q·L³/P_ref = q/scale.q |
 | 面积 | A_phys = A_mesh·scale.L² |
 
-颗粒应力尺度为 `scale.E_p/E_n`；宏观参考为 `scale.E_coat`。CZM 锚点在量纲阶段定义：`scale.σ_czm=PCC.σ_max`，`scale.δ_czm=2*PCC.G_c/PCC.σ_max`。实际量值与材料参数从当前参数集读取，不用旧表“典型值”替代。
+颗粒应力尺度为 `scale.E_p/E_n`，涂层宏观模量参考为 `scale.E_coat`。建参时由 PE–PCC 界面给出 CZM 参考应力 `σ_ref=PCC.σ_max` 和开度 `δ_ref=2*PCC.G_c/PCC.σ_max`。改材料后可沿用自洽参考，或像 Case 2 那样显式重算整组尺度。几何位移跳量以 `L` 为单位，进入本构时乘 `L/δ_ref`，输出牵引乘 `σ_ref`。刚度诊断分别比较每种界面自身的起损和失效开度。比较不同参考下的自由节点力残差时，按 `σ_ref L` 换算为 N/m。
 
 ## 配置检索提示
 

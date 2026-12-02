@@ -4,17 +4,19 @@ function SPM(case::Case, yt::Array{Float64}, t::Float64; jacobi::String)
         variables = Mechanicaloutput(case,variables)
         theta_Mn = variables["negative particle stress coupling diffusion coefficient"][1]
         theta_Mp = variables["positive particle stress coupling diffusion coefficient"][1]
-        else
+    else
         theta_Mn = 0.0
         theta_Mp = 0.0
+        variables["negative particle concentration at gauss point"] =
+            particle_gauss_concentration(case.mesh["negative particle"], variables["negative particle lithium concentration"])
+        variables["positive particle concentration at gauss point"] =
+            particle_gauss_concentration(case.mesh["positive particle"], variables["positive particle lithium concentration"])
     end
     csn_gs = variables["negative particle concentration at gauss point"]
     csp_gs = variables["positive particle concentration at gauss point"]
-    if jacobi == "constant" && param.NE.M_d != [] # no need to update M and K
-        M_np = param.NE.M_d
-        K_np = param.NE.K_d
-        M_pp = param.PE.M_d
-        K_pp = param.PE.K_d
+    if jacobi == "constant" && case.opt.mechanicalmodel != "full" &&
+        haskey(case.mesh, "particle diffusion matrices")
+        M_np, K_np, M_pp, K_pp = case.mesh["particle diffusion matrices"]
     else
         param = case.param
         mesh_np = case.mesh["negative particle"]

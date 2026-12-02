@@ -5,6 +5,8 @@ function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Noth
     else
         variables = SPMe_variables(case, yt, t)
     end
+    mesh_np = case.mesh["negative particle"]
+    mesh_pp = case.mesh["positive particle"]
     if case.opt.mechanicalmodel == "full"
         variables = Mechanicaloutput(case,variables)
         theta_Mn = variables["negative particle stress coupling diffusion coefficient"][1]
@@ -12,27 +14,24 @@ function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Noth
     else
         theta_Mn = 0.0
         theta_Mp = 0.0
+        variables["negative particle concentration at gauss point"] =
+            particle_gauss_concentration(mesh_np, variables["negative particle lithium concentration"])
+        variables["positive particle concentration at gauss point"] =
+            particle_gauss_concentration(mesh_pp, variables["positive particle lithium concentration"])
     end
     param = case.param
     T = variables["temperature"]
-    mesh_np = case.mesh["negative particle"]
-    mesh_pp = case.mesh["positive particle"]
+    csn_gs = variables["negative particle concentration at gauss point"]
+    csp_gs = variables["positive particle concentration at gauss point"]
     if thermal_distributed
         M_np = case.mesh["SPMe M_np"]
         M_pp = case.mesh["SPMe M_pp"]
-        csn_gs = sum(mesh_np.gs.Ni .* variables["negative particle lithium concentration"][mesh_np.element[mesh_np.gs.ele,:]], dims=2)
-        csp_gs = sum(mesh_pp.gs.Ni .* variables["positive particle lithium concentration"][mesh_pp.element[mesh_pp.gs.ele,:]], dims=2)
         K_np = electrode_diffusion_stiffness(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn, T)
         K_pp = electrode_diffusion_stiffness(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp, T)
-    # 单 SPMe 缓存已归一化，直接复用。
-    elseif jacobi == "constant" && case.opt.mechanicalmodel != "full" && param.NE.M_d != []
-        M_np = param.NE.M_d
-        K_np = param.NE.K_d
-        M_pp = param.PE.M_d
-        K_pp = param.PE.K_d
+    elseif jacobi == "constant" && case.opt.mechanicalmodel != "full" &&
+        haskey(case.mesh, "particle diffusion matrices")
+        M_np, K_np, M_pp, K_pp = case.mesh["particle diffusion matrices"]
     else
-        csn_gs = sum(mesh_np.gs.Ni .* variables["negative particle lithium concentration"][mesh_np.element[mesh_np.gs.ele,:]], dims=2)
-        csp_gs = sum(mesh_pp.gs.Ni .* variables["positive particle lithium concentration"][mesh_pp.element[mesh_pp.gs.ele,:]], dims=2)
         if case.opt.mechanicalmodel == "full"
             M_np, K_np = ElectrodeDiffusion(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn, T)
             M_pp, K_pp = ElectrodeDiffusion(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp, T)

@@ -46,8 +46,9 @@ end
 """
     compute_separation(czm_mesh, elem, u)
 
-计算单个 cohesive 单元的平均法/切向分离 `(δ_n, δ_t)`。法向由 `cohesive_local_frame`
-按 host-inner → host-outer 拓扑定向，避免逆时针边序把物理张开记为负值。
+计算单个 cohesive 单元的平均法/切向几何跳量 `(δ_n, δ_t)`，单位与输入位移 `u` 相同。
+由按 `scale.L` 归一化的位移输入得到的跳量，乘 `scale.L / scale.δ_czm` 后进入界面本构。
+法向由 `cohesive_local_frame` 按 host-inner → host-outer 拓扑定向。
 """
 function compute_separation(
     czm_mesh::CohesiveMesh,

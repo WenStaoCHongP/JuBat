@@ -5,6 +5,8 @@ const SPME_ELEMENT_CHEMICAL_OUTPUT_KEYS = (
     "positive particle lithium concentration",
     "negative particle surface lithium concentration",
     "positive particle surface lithium concentration",
+    "negative particle concentration at gauss point",
+    "positive particle concentration at gauss point",
     "electrolyte lithium concentration",
     "electrolyte lithium concentration in negative electrode",
     "electrolyte lithium concentration in positive electrode",
@@ -31,8 +33,6 @@ const SPME_ELEMENT_MECHANICAL_OUTPUT_KEYS = (
     "positive particle surface displacement",
     "negative particle stress coupling diffusion coefficient",
     "positive particle stress coupling diffusion coefficient",
-    "negative particle concentration at gauss point",
-    "positive particle concentration at gauss point",
 )
 
 function spme_element_output_keys(case::Case)
@@ -86,8 +86,8 @@ function StandardVariables(case::Case, num::Int64)
         "positive particle surface tangential stress" => zeros(Float64, Np * n_spme, num),
         "negative particle surface displacement" => zeros(Float64, Nn * n_spme, num),
         "positive particle surface displacement" => zeros(Float64, Np * n_spme, num),
-        "negative particle concentration at gauss point" => zeros(Float64, Nn * case.opt.Nrn * case.opt.gsorder * n_spme, num),
-        "positive particle concentration at gauss point" => zeros(Float64, Np * case.opt.Nrp * case.opt.gsorder * n_spme, num),
+        "negative particle concentration at gauss point" => zeros(Float64, length(case.mesh["negative particle"].gs.ele) * n_spme, num),
+        "positive particle concentration at gauss point" => zeros(Float64, length(case.mesh["positive particle"].gs.ele) * n_spme, num),
         "negative particle surface tangential stress at gauss point" => zeros(Float64, Ne_ngs, num),
         "positive particle surface tangential stress at gauss point" => zeros(Float64, Ne_pgs, num),
         "negative particle stress coupling diffusion coefficient" => zeros(Float64, Nn * n_spme, num),
@@ -296,11 +296,6 @@ function create_element_workspace(case::Case)
     ws["positive electrode overpotential"] = zeros(Float64, Np, 1)
     ws["negative electrode open circuit potential"] = zeros(Float64, Nn, 1)
     ws["positive electrode open circuit potential"] = zeros(Float64, Np, 1)
-
-    # ── 高斯点浓度键（SPMe 装配无条件读取）──
-    # 注意：用 opt.Nrn/Nrp（单元数）而非 mesh.nlen（节点数）来计算高斯点数
-    ws["negative particle concentration at gauss point"] = zeros(Float64, Nn * case.opt.Nrn * case.opt.gsorder, 1)
-    ws["positive particle concentration at gauss point"] = zeros(Float64, Np * case.opt.Nrp * case.opt.gsorder, 1)
 
     # ── Mechanicaloutput 结果键（条件）──
     if case.opt.mechanicalmodel == "full"
