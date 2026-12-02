@@ -1,38 +1,45 @@
-using Test
-include(joinpath(@__DIR__, "..", "src", "JuBat.jl"))
+using Test, JuBat
 include(joinpath(@__DIR__, "..", "example", "cycling_csv_time.jl"))
 
-# Complete zero-response snapshots keep this test about time/phase mapping.
-function time_contract_snapshot(cycle,phase,time_s)
-    JuBat.CZMSnapshot(time_s,cycle,phase,zeros(8),zeros(1),zeros(1),falses(1),
-        zeros(1),zeros(1),zeros(1),zeros(1),true,0,0.0,"gp_basic",1.0,"mix",
-        [JuBat.DamageState() for _ in 1:1, _ in 1:2],JuBat.NCweight(2)[2],
-        zeros(1,2),zeros(1,2),zeros(1,2),zeros(1,2),false,nothing)
-end
+@testset "CSV step identity across local resets and partial writes" begin
+    mktempdir() do directory
+        steps_path = joinpath(directory, "mechanical_steps.csv")
+        # Equal local times and a skipped rest still have distinct complete keys.
+        write(steps_path, """cycle,phase,step,time_s,phase_time_s,mechanical_dt_s
+            1,discharge,0,0.0,0.0,0.0
+            1,discharge,1,1.0,1.0,1.0
+            1,rest2,2,2.0,1.0,1.0
+            2,discharge,3,3.0,1.0,1.0
+            2,charge,4,4.0,1.0,1.0
+            """ * "2,rest2,5,5.0")
+        steps = completed_mechanical_steps(directory)
+        @test [row.step for row in steps] == 0:4
+        @test [(row.cycle, row.phase) for row in steps] == [(1,"discharge"), (1,"discharge"),
+            (1,"rest2"), (2,"discharge"), (2,"charge")]
+        @test [row.time_s for row in steps] == [0,1,2,3,4]
+        @test [row.phase_time_s for row in steps] == [0,1,1,1,1]
 
-@testset "CSV mapping uses cycle and phase identity, never time resets" begin
-    phase(start, duration) = (; t_start=start, duration,
-        solve_result=Dict("time [s]"=>[0.0, duration]))
-    # Rest1 has no snapshot; cycle 2 has no rest1 at all. Equal local stamps
-    # must still map to their real phase and cumulative cycle origin.
-    c1=(cycle_idx=1,discharge=phase(0.0,1.0),rest1=phase(1.0,1.0),
-        charge=phase(2.0,1.0),rest2=phase(3.0,1.0))
-    c2=(cycle_idx=2,discharge=phase(4.0,1.0),rest1=nothing,
-        charge=phase(5.0,1.0),rest2=phase(6.0,1.0))
-    snaps=[time_contract_snapshot(2,"rest2",1.0),
-        time_contract_snapshot(1,"rest2",1.0),
-        time_contract_snapshot(1,"discharge",1.0),
-        time_contract_snapshot(2,"charge",1.0)]
-    r=(cycle_results=[c1,c2],czm_snapshots=snaps)
-    mapped=cycling_csv_snapshots(r)
-    @test [x.time_s for x in mapped]==[1.0,4.0,6.0,7.0]
-    @test [x.phase for x in mapped]==["discharge","rest2","charge","rest2"]
-    @test mapped[1].snapshot===snaps[3]
-    @test cycling_csv_times(c2.charge,2)==[5.0,6.0]
-    @test_throws DimensionMismatch cycling_csv_times(c2.charge,3)
+        filename = "cohesive_damage.csv"
+        path = joinpath(directory, filename)
+        header = "cycle,phase,step,element,D\n"
+        committed = "1,discharge,0,1,0.1\n1,discharge,1,1,0.2\n1,rest2,2,1,0.25\n" *
+                    "2,discharge,3,1,0.3\n2,charge,4,1,0.4\n"
+        write(path, header * committed * "2,rest2,5,1,0.5\n2,rest2,5,2,")
+        getrows(file) = collect(completed_mechanical_rows(directory, file, steps; fields=(:element => Int, :D => Float64)))
+        @test [r.D for r in getrows(filename)] == [0.1,0.2,0.25,0.3,0.4]
+        for (i, replacement) in enumerate(("1,rest2,2" => "2,rest2,2",
+                "1,rest2,2" => "1,rest1,2", "0.25" => "NaN"))
+            invalid = "invalid_$i.csv"
+            write(joinpath(directory, invalid), header * replace(committed, replacement))
+            @test_throws ErrorException getrows(invalid)
+        end
+        write(steps_path, "cycle,phase,step,time_s\n1,discharge,0,0.0\n1,charge,2,2.0\n")
+        @test_throws ErrorException completed_mechanical_steps(directory)
+        GC.gc() # Release Windows memory maps before mktempdir removes CSV files.
+    end
+
+    phase = (t_start=5.0, solve_result=Dict("time [s]" => [0.0,1.0]))
+    @test cycling_csv_times(phase,2) == [5.0,6.0]
+    @test_throws DimensionMismatch cycling_csv_times(phase,3)
     @test_throws KeyError cycling_csv_times((t_start=0.0,solve_result=Dict()),2)
-    @test_throws KeyError cycling_csv_snapshots((;r...,czm_snapshots=[time_contract_snapshot(2,"rest1",1.0)]))
-    @test_throws KeyError cycling_csv_snapshots((;r...,czm_snapshots=[time_contract_snapshot(1,"PHASE_REST",1.0)]))
-    @test_throws ErrorException cycling_csv_snapshots((;r...,czm_snapshots=[time_contract_snapshot(1,"rest2",2.0)]))
-    @test isempty(cycling_csv_snapshots((;r...,czm_snapshots=snaps[1:0])))
 end

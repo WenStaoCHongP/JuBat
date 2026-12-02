@@ -1,8 +1,9 @@
-using Test, Serialization
+using Test, Serialization, CSV
 include(joinpath(@__DIR__, "..", "tools", "validate_case_batch_c_trace.jl"))
 
 const OUT75 = normpath(joinpath(@__DIR__, "..", "output", "test_coupling_time75"))
 mkpath(OUT75)
+mechanical_steps75(c) = collect(CSV.File(joinpath(c.opt.output_dir,"mechanical_steps.csv")))
 
 function clock_case75(; stop=0.025, adaptive=false,param=JuBat.ChooseCell("Jellyroll"))
     o=JuBat.Option(model="SPMe",Nn=3,Ns=2,Np=3,Nrn=4,Nrp=4,
@@ -78,16 +79,17 @@ end
 
 function mechanical_trace75(stop)
     c=fixture_c("gp"); c.opt.time=[0.0,stop]
-    rt=Dict{String,Any}();shots=JuBat.CZMSnapshot[]
+    rt=Dict{String,Any}()
     r=JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,stop,nothing;
-        dt_range=[0.01,0.01],variables=rt,czm_snapshots=shots)
+        dt_range=[0.01,0.01],variables=rt)
+    mechanical_seconds=[row.mechanical_dt_s for row in mechanical_steps75(c)[2:end]]
     raw=vec(rt["history"]["time"])[1:length(r.solve_result["time [s]"])]
     # A second phase consumes the actual preceding accepted y and displacement.
     before=mech_numbers(r.final_state.mech)
     seam=JuBat.solve_phase(c,JuBat.PHASE_REST,0.0,r.final_state;dt_range=[0.01,0.01])
     stress1=r.solve_result["diffusion stress xx [Pa]"][:,end]
     stress2=seam.solve_result["diffusion stress xx [Pa]"][:,1]
-    (;steps=diff(raw).*c.param.scale.t0,mechanical_seconds=[s.mechanical_dt_s for s in shots],
+    (;steps=diff(raw).*c.param.scale.t0,mechanical_seconds,
         duration=r.duration,final=r.final_state.t_global,
         seam_stress_difference=maximum(abs.(stress2.-stress1)),
         seam_mechanics_unchanged=mech_numbers(seam.final_state.mech)==before)
@@ -111,7 +113,7 @@ traces=Dict{String,Any}()
         trace=mechanical_trace75(stop); traces["mechanical_$(stop)"]=trace
         recorded=sum(trace.mechanical_seconds;init=0.0)
         integrated=sum(trace.steps;init=0.0)
-        println("MECH75 stop=",stop," snapshot_seconds=",recorded," integrated=",integrated,
+        println("MECH75 stop=",stop," csv_seconds=",recorded," integrated=",integrated,
             " duration=",trace.duration," dt=",trace.mechanical_seconds,
             " seam_stress_difference_Pa=",trace.seam_stress_difference,
             " seam_mechanics_unchanged=",trace.seam_mechanics_unchanged)
@@ -151,7 +153,7 @@ end
     @test vec(r["time [s]"])==c.opt.time
 end
 
-@testset "75 accepted cutoff result and snapshot tail" begin
+@testset "75 accepted cutoff result and CSV tail" begin
     p=JuBat.ChooseCell("Jellyroll");p.cell.v_l=4.17;p.cell.v_h=4.3
     c=clock_case75(;adaptive=true,param=p)
     rt=Dict{String,Any}()
@@ -162,33 +164,34 @@ end
     # The first accepted BE interval crosses the same physical cutoff.
     p=JuBat.ChooseCell("Jellyroll");p.cell.v_l=4.17;p.cell.v_h=4.3
     c=fixture_c("gp";param=p)
-    shots=JuBat.CZMSnapshot[]
-    r=JuBat.Solve(c;return_final_state=true,czm_snapshots=shots)
-    dt=[s.mechanical_dt_s for s in shots]
+    r=JuBat.Solve(c;return_final_state=true)
+    records=mechanical_steps75(c)
+    dt=[row.mechanical_dt_s for row in records[2:end]]
     @test r["termination_reason"]=="voltage_cutoff_low"
-    @test length(shots)==1
+    @test [row.step for row in records]==[0,1]
     @test isapprox(only(dt),36e-6;atol=1e-15,rtol=0)
     @test sum(dt)==r["final_state"].t_global==last(r["time [s]"])
 end
 
-@testset "75 one snapshot per accepted mechanical step and valid state history" begin
+@testset "75 one CSV record per accepted mechanical step and valid state history" begin
     for duration in (0.0,1e-5,0.02,0.025)
         c=fixture_c("gp")
-        rt=Dict{String,Any}();snapshots=JuBat.CZMSnapshot[]
+        rt=Dict{String,Any}()
         r=JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,duration,nothing;
-            dt_range=[0.01,0.01],variables=rt,czm_snapshots=snapshots)
+            dt_range=[0.01,0.01],variables=rt)
+        records=mechanical_steps75(c)
         raw=vec(rt["history"]["time"])[1:length(r.solve_result["time [s]"])]
         steps=diff(raw).*c.param.scale.t0
-        recorded=[s.mechanical_dt_s for s in snapshots]
+        recorded=Float64[row.mechanical_dt_s for row in records[2:end]]
         @test isapprox(sum(recorded;init=0.0),duration;atol=1e-15,rtol=0)
         @test isapprox(sum(steps;init=0.0),duration;atol=1e-15,rtol=0)
-        @test length(snapshots)==length(steps)
+        @test [row.step for row in records]==collect(0:length(steps))
         @test recorded ≈ steps rtol=0 atol=1e-15
-        @test [s.time_s for s in snapshots]==vec(r.solve_result["time [s]"])[2:end]
+        @test [row.time_s for row in records]==vec(r.solve_result["time [s]"])
         @test all(isnan,r.solve_result["diffusion stress xx [Pa]"][:,1])
         if duration>0
             @test all(isfinite,r.solve_result["diffusion stress xx [Pa]"][:,end])
-            @test snapshots[end].time_s==duration
+            @test last(records).time_s==duration
             bad=deepcopy(r.final_state);bad.mech.last_eigenstrain=nothing
             @test_throws ArgumentError JuBat.solve_segment(c,bad)
             m=c.mesh["czm"];z=zeros(size(m.bulk_element,1))

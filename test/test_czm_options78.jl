@@ -44,6 +44,10 @@ end
 @testset "Enabled and disabled mechanics" begin
     for enabled in (false,true)
         c=options78_case(;enabled)
+        if enabled
+            @test_throws "case.opt.output_dir" JuBat.Solve(c)
+            c.opt.output_dir=mktempdir()
+        end
         result=JuBat.Solve(c;return_final_state=true)
         @test result["final_state"].t_global == 0.025
         @test all(isfinite,result["final_state"].y)

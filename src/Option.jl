@@ -72,6 +72,7 @@ end
     dtThreshold::Float64 = 0.01
     solveType::String  = "Crank-Nicolson" # forward, backward or Crank-Nicolson
     outputType::String  = "auto" # auto or manual
+    output_dir::String = ""       # required by Solve when CZM is enabled
     jacobi::String = "constant" # constant or update
     thermalmodel::String  = "none" # none, lumped, distributed2D
     mechanicalmodel::String = "none" #none or full

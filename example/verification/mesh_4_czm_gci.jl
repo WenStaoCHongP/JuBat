@@ -10,7 +10,7 @@ Script 4: CZM 网格收敛性分析 (GCI 框架)
 
 using Printf, Plots, Statistics
 
-include(joinpath(@__DIR__, "0_convergence_utils.jl"))
+include(joinpath(@__DIR__, "mesh_0_gci_utils.jl"))
 
 root_dir = abspath(joinpath(@__DIR__, "..", ".."))
 include(joinpath(root_dir, "src", "JuBat.jl"))
@@ -60,6 +60,7 @@ function run_czm_case(param_dim, nθ)
     opt.per_element_spme = true
 
     opt.czm.enabled = true
+    opt.output_dir = joinpath(root_dir, "output", "mesh_4_czm_gci", "theta$nθ")
     opt.mechanicalmodel = "full"
     opt.czm.iter_method = "basic"
     opt.czm.load_steps = 10

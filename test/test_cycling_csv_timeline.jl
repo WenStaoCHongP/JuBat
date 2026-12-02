@@ -1,167 +1,183 @@
-using Test, CSV, DelimitedFiles, Serialization
+using Test, CSV, Serialization
 
 const ROOT = normpath(joinpath(@__DIR__, ".."))
-const OUT = joinpath(ROOT, "output", "test_cycling_csv_timeline")
+const OUT = abspath(get(ENV, "JUBAT_CSV_TIMELINE_OUTDIR", joinpath(ROOT, "output", "test_cycling_csv_timeline")))
 mkpath(OUT)
 mode = ARGS[1]
+mode in ("czm_cycling", "czm_cycling_n20") || error("unknown example: $mode")
 tag = length(ARGS) > 1 ? ARGS[2] : "candidate"
 include(joinpath(ROOT, "example", mode * ".jl"))
 
-# Equal phase durations create repeated local timestamps across phases.
 times = (discharge=0.5, rest1=0.5, charge=0.5, rest2=0.5)
-if length(ARGS) > 2 && ARGS[3] == "unequal"
+if "unequal" in ARGS
     times = (discharge=1.0, rest1=0.5, charge=1.5, rest2=1.0)
 end
-ENV["JUBAT_SNAPSHOT_CYCLES"] = "1"
-if "--reuse" in ARGS
-    saved = deserialize(joinpath(OUT, mode * "_" * tag * "_source.bin"))
-    result, case, dir = saved.result, saved.case, saved.dir
-elseif mode == "czm_cycling"
-    ENV["JUBAT_CYCLES"] = "1"
-    ENV["JUBAT_EXPORT_FIELD_DATA"] = "1"
-    ENV["JUBAT_RUN_TAG"] = "csv_timeline_" * tag
-    run = main(; n_theta=20, phase_times=times, dt_cycle=[0.5, 0.5])
-    result, case, dir = run.result, run.case, run.outdir
-elseif mode == "czm_cycling_n20"
-    p = JuBat.ChooseCell("Jellyroll")
-    tc = TAB_CASES[1]
-    thetas = theta_pos_for(tc.theta_kind, spiral_theta_range(p))
-    run = run_tab_case(tc, thetas, 1000.0, joinpath(OUT, mode, tag), nothing;
-        n_theta=20, n_cycles=1, iter_method="gp_basic", tau_seconds="5",
-        phase_times=times, dt_cycle=[0.5, 0.5])
-    @test run.summary.status == "OK"
-    result, case, dir = run.result, run.case, run.casedir
-else
-    error("unknown example: $mode")
-end
-
-if !("--reuse" in ARGS)
-    # Persist numeric source data so checker-only changes never require another solve.
-    cm=case.mesh["czm"]; th=case.mesh["thermal2D"]; scale=case.param.scale
-    source_case=(param=(scale=(L=scale.L,δ_czm=scale.δ_czm,σ_czm=scale.σ_czm),),
-        mesh=Dict("czm"=>(node=cm.node,bulk_element=cm.bulk_element,cohesive_elements=cm.cohesive_elements),
-                  "thermal2D"=>(nlen=th.nlen,node=th.node,element=th.element)))
-    serialize(joinpath(OUT, mode * "_" * tag * "_source.bin"), (;result,case=source_case,dir))
-end
-
-rows(name) = collect(CSV.File(joinpath(dir, name); stringtype=String))
-near(a, b) = isapprox(a, b; rtol=2e-14, atol=1e-14)
 phases = ("discharge", "rest1", "charge", "rest2")
-cr = only(result.cycle_results)
-phase_results = [getproperty(cr, Symbol(p)) for p in phases]
-snaps = result.czm_snapshots
-# Independent expectation: every mechanical step matches the real accepted
-# output column after the phase start, including a tiny final solver step.
-expected_phase = String[]
-expected_time = Float64[]
-expected_dt = Float64[]
-for (label, ph) in zip(phases, phase_results)
-    @test ph.duration == getproperty(times, Symbol(label))
-    phase_times = vec(ph.solve_result["time [s]"])
-    for (t, dt) in zip(phase_times[2:end], diff(phase_times))
-        push!(expected_phase, label)
-        push!(expected_time, ph.t_start + t)
-        push!(expected_dt, dt)
+evidence = joinpath(OUT, mode * "_stream_" * tag * "_source.bin")
+if "--reuse" in ARGS
+    (; dir, phase_results, cycle_result, mesh, scale) = deserialize(evidence)
+else
+    if mode == "czm_cycling"
+        ENV["JUBAT_CYCLES"] = "1"
+        ENV["JUBAT_EXPORT_FIELD_DATA"] = "1"
+        run = main(; n_theta=20, phase_times=times, dt_cycle=[0.5, 0.5],
+            outdir=joinpath(OUT, mode, "stream_" * tag))
+        result, case, dir = run.result, run.case, run.outdir
+    else
+        p = JuBat.ChooseCell("Jellyroll")
+        tc = TAB_CASES[1]
+        thetas = theta_pos_for(tc.theta_kind, spiral_theta_range(p))
+        run = run_tab_case(tc, thetas, 1000.0, joinpath(OUT, mode, "stream_" * tag), nothing;
+            n_theta=20, n_cycles=1, iter_method="gp_basic", tau_seconds="5",
+            phase_times=times, dt_cycle=[0.5, 0.5])
+        @test run.summary.status == "OK"
+        result, case, dir = run.result, run.case, run.casedir
     end
+    cr = only(result.cycle_results)
+    phase_results = [getproperty(cr, Symbol(p)) for p in phases]
+    cycle_result = (capacity=only(result.capacity_discharge), damage=only(result.D_max), temperature=only(result.T_max))
+    mesh = (mechanical=case.mesh["czm"], thermal=case.mesh["thermal2D"])
+    scale = case.param.scale
+    serialize(evidence, (; dir, phase_results, cycle_result, mesh, scale))
+end
+
+rows(name) = collect(CSV.File(joinpath(dir, name); stringtype=String, strict=true))
+near(a, b) = isapprox(a, b; rtol=2e-14, atol=1e-14)
+function rows_by_step(name)
+    data = rows(name)
+    grouped = Dict{Int,typeof(data)}()
+    issorted((r.step for r in data)) || error("unordered step in $name")
+    for row in data
+        bucket = get!(grouped, row.step) do
+            empty(data)
+        end
+        push!(bucket, row)
+    end
+    return grouped
 end
 
 @testset failfast=true "Real four-phase CSV timeline and values: $mode / $tag" begin
-    @test length(snaps) == length(expected_time)
-    @test [s.phase for s in snaps] == expected_phase
-    @test all(>(0.0), expected_dt)
-    @test all(near.(getproperty.(snaps, :mechanical_dt_s), expected_dt))
-    @test all(diff(expected_time) .>= 0)
+    steps = rows("mechanical_steps.csv")
+    @test getproperty.(steps, :step) == 0:length(steps)-1
+    @test first(steps).phase == first(phases)
+    @test first(steps).time_s == first(steps).phase_time_s == first(steps).mechanical_dt_s == 0.0
+    @test ismissing(first(steps).converged)
     ps = rows("phase_summary.csv")
-    @test [p.phase for p in ps] == collect(phases)
+    @test getproperty.(ps, :phase) == collect(phases)
     @test all(near(p.t_start_s, q.t_start) && near(p.t_end_s, q.t_end) for (p,q) in zip(ps,phase_results))
-    @test [p.t_start_s for p in ps][2:end] == [p.t_end_s for p in ps][1:end-1]
+    @test getproperty.(ps, :t_start_s)[2:end] == getproperty.(ps, :t_end_s)[1:end-1]
     cs = only(rows("cycle_summary.csv"))
-    @test near(cs.capacity_discharge_Ah, only(result.capacity_discharge))
-    @test near(cs.D_max, only(result.D_max))
-    @test near(cs.T_max_K, only(result.T_max))
-    for (filename, values) in (
-        ("damage_history_cyc1.csv", s->s.damage),
-        ("sep_n_history_cyc1.csv", s->s.separation_n .* case.param.scale.δ_czm),
-        ("sep_t_history_cyc1.csv", s->s.separation_t .* case.param.scale.δ_czm),
-        ("traction_n_history_cyc1.csv", s->s.traction_n .* case.param.scale.σ_czm),
-        ("traction_t_history_cyc1.csv", s->s.traction_t .* case.param.scale.σ_czm))
-        data = readdlm(joinpath(dir,filename), ',', Float64; skipstart=1)
-        @test size(data) == (length(snaps), length(snaps[1].damage)+1)
-        @test all(near.(data[:,1], expected_time))
-        @test all(isfinite,data)
-        @test all(near.(data[:,2:end], permutedims(reduce(hcat, values.(snaps)))))
+    @test near(cs.capacity_discharge_Ah, cycle_result.capacity)
+    @test near(cs.D_max, cycle_result.damage)
+    @test near(cs.T_max_K, cycle_result.temperature)
+
+    damage, displacement = rows_by_step("cohesive_damage.csv"), rows_by_step("displacement.csv")
+    stress, gp = rows_by_step("bulk_stress.csv"), rows_by_step("cohesive_gp_history.csv")
+    @test all(ismissing(r.separation_n_m) && r.D == r.D_visc == 0.0 && !r.fractured for r in damage[0])
+    @test all(r.ux_m == r.uy_m == 0.0 for r in displacement[0])
+    @test !haskey(gp, 0) && !haskey(stress, 0)
+    expected_step = 1
+    for (label, ph) in zip(phases, phase_results)
+        @test ph.duration == getproperty(times, Symbol(label))
+        sr = ph.solve_result
+        local_times = vec(sr["time [s]"])
+        for k in 2:length(local_times)
+            step = steps[expected_step+1]
+            t = local_times[k]
+            @test (step.cycle, step.phase) == (1, label)
+            @test step.converged && step.mechanics_initialized
+            @test near(step.phase_time_s, t) && near(step.time_s, ph.t_start+t)
+            @test step.mechanical_dt_s > 0 && near(step.mechanical_dt_s, t-local_times[k-1])
+            for (table, id, mappings) in (
+                    (damage, :element, ((:D,"czm damage [0-1]"),
+                        (:separation_n_m,"czm separation normal [m]"), (:separation_t_m,"czm separation tangent [m]"),
+                        (:traction_n_Pa,"czm traction normal [Pa]"), (:traction_t_Pa,"czm traction tangent [Pa]"))),
+                    (displacement, :node, ((:ux_m,"czm displacement x [m]"), (:uy_m,"czm displacement y [m]"))),
+                    (stress, :element, ((:sigma_xx_Pa,"diffusion stress xx [Pa]"), (:sigma_yy_Pa,"diffusion stress yy [Pa]"),
+                        (:sigma_xy_Pa,"diffusion stress xy [Pa]"), (:von_Mises_Pa,"diffusion stress vonMises [Pa]"))))
+                if table === stress && !haskey(sr, "diffusion stress xx [Pa]")
+                    @test !haskey(stress, step.step)
+                    continue
+                end
+                field = table[step.step]
+                @test length(field) == size(sr[last(first(mappings))],1)
+                for (i,r) in enumerate(field)
+                    @test (r.cycle,r.phase,r.step,r.time_s) == (1,label,step.step,step.time_s)
+                    @test getproperty(r,id) == i
+                    @test all(near(getproperty(r,col), sr[key][i,k]) for (col,key) in mappings)
+                end
+            end
+            @test near(step.D_max, maximum(sr["czm damage [0-1]"][:,k]))
+            expected_step += 1
+        end
+        mech = ph.final_state.mech
+        final_step = expected_step-1
+        @test [(r.element, r.gp) for r in gp[final_step]] ==
+            [(e,g) for e in axes(mech.gp_damage_states,1) for g in axes(mech.gp_damage_states,2)]
+        for r in gp[final_step]
+            state = mech.gp_damage_states[r.element,r.gp]
+            @test (r.D,r.D_visc,r.fractured,r.accumulated_damage) ==
+                (state.D,state.D_visc,state.fractured,state.accumulated_damage)
+            @test near(r.delta_max_n_m,state.δ_max_n*scale.δ_czm)
+            @test near(r.delta_max_t_m,state.δ_max_t*scale.δ_czm)
+            @test near(r.delta_max_eff_m,state.δ_max_eff*scale.δ_czm)
+        end
     end
-    @test length(rows("element_map.csv")) == length(case.mesh["czm"].cohesive_elements)
+    @test expected_step == length(steps)
+    @test sort!(collect(keys(damage))) == 0:expected_step-1
+    @test sort!(collect(keys(displacement))) == 0:expected_step-1
+    @test sort!(collect(keys(gp))) == 1:expected_step-1
+    @test length(rows("element_map.csv")) == length(mesh.mechanical.cohesive_elements)
+
     if mode == "czm_cycling"
         for (filename,key,id,value) in (("node_temperature.csv","thermal2D temperature at nodes [K]",:node_id,:T_K),
                                         ("element_currents.csv","thermal2D branch current ratio",:elem_id,:q_e))
-            actual=rows(filename); offset=0
+            actual = rows(filename)
+            offset = 0
             for (label,ph) in zip(phases,phase_results)
-                raw=ph.solve_result[key]; ts=vec(ph.solve_result["time [s]"])
+                raw = ph.solve_result[key]
+                ts = vec(ph.solve_result["time [s]"])
                 for k in axes(raw,2), j in axes(raw,1)
-                    offset+=1; row=actual[offset]
-                    @test row.cycle==1 && row.phase==label && getproperty(row,id)==j
-                    @test near(row.time_s,ph.t_start+ts[k])
-                    @test near(getproperty(row,value),raw[j,k])
+                    offset += 1
+                    row = actual[offset]
+                    @test row.cycle == 1 && row.phase == label && getproperty(row,id) == j
+                    @test near(row.time_s, ph.t_start+ts[k]) && near(getproperty(row,value),raw[j,k])
                 end
             end
-            @test offset==length(actual)
+            @test offset == length(actual)
         end
-        for (filename,n,check) in (
-            ("node_displacement.csv",size(case.mesh["czm"].node,1),(r,s,j)->near(r.ux,s.displacement[2j-1]*case.param.scale.L) && near(r.uy,s.displacement[2j]*case.param.scale.L)),
-            ("cohesive_damage.csv",length(snaps[1].damage),(r,s,j)->near(r.D,s.damage[j]) && near(r.sep_n_m,s.separation_n[j]*case.param.scale.δ_czm) && near(r.sep_t_m,s.separation_t[j]*case.param.scale.δ_czm) && near(r.traction_n_Pa,s.traction_n[j]*case.param.scale.σ_czm) && near(r.traction_t_Pa,s.traction_t[j]*case.param.scale.σ_czm)))
-            actual=rows(filename)
-            @test length(actual)==length(snaps)*n
-            for (i,s) in enumerate(snaps), j in 1:n
-                r=actual[(i-1)*n+j]
-                @test r.phase==expected_phase[i] && near(r.time_s,expected_time[i])
-                @test check(r,s,j)
-            end
-        end
-        actual=rows("element_strain.csv"); cm=case.mesh["czm"]; n=size(cm.bulk_element,1)
-        @test length(actual)==length(snaps)*n
-        for (i,s) in enumerate(snaps)
-            xx,yy,xy=JuBat.recover_bulk_strain(cm.node,cm.bulk_element,s.displacement)
-            for j in 1:n
-                r=actual[(i-1)*n+j]
-                @test r.phase==expected_phase[i] && near(r.time_s,expected_time[i])
+        strain = rows_by_step("element_strain.csv")
+        cm = mesh.mechanical
+        @test sort!(collect(keys(strain))) == 0:expected_step-1
+        for step in steps
+            u = reduce(vcat, ([r.ux_m/scale.L,r.uy_m/scale.L] for r in displacement[step.step]))
+            xx, yy, xy = JuBat.recover_bulk_strain(cm.node, cm.bulk_element, u)
+            @test length(strain[step.step]) == length(xx)
+            for (j,r) in enumerate(strain[step.step])
+                @test (r.cycle,r.phase,r.step,r.time_s,r.elem_id) == (1,step.phase,step.step,step.time_s,j)
                 @test near(r.eps_xx,xx[j]) && near(r.eps_yy,yy[j]) && near(r.gam_xy,xy[j])
             end
         end
-        stress=rows("element_stress.csv"); offset=0
-        for (label,ph) in zip(phases,phase_results)
-            sr=ph.solve_result
-            for j in axes(sr["diffusion stress xx [Pa]"],1)
-                offset+=1; r=stress[offset]
-                @test r.phase==label && near(r.time_s,ph.t_end)
-                @test all(near(getproperty(r,col),sr[key][j,end]) for (col,key) in
-                    ((:sxx_Pa,"diffusion stress xx [Pa]"),(:syy_Pa,"diffusion stress yy [Pa]"),(:sxy_Pa,"diffusion stress xy [Pa]"),(:vm_Pa,"diffusion stress vonMises [Pa]")))
-            end
-        end
-        @test offset==length(stress)
     else
-        manifest=Dict(r.key=>string(r.value) for r in rows("case_manifest.csv"))
-        maxima=[maximum(s.damage) for s in snaps]
-        sel=findfirst(>=(0.999*maximum(maxima)),maxima)
-        @test near(parse(Float64,manifest["t_sel_s"]),expected_time[sel])
-        @test manifest["phase_sel"]==expected_phase[sel]
-        @test all(near(r.D,v) for (r,v) in zip(rows("cloud_damage.csv"),snaps[sel].damage))
-        ph=phase_results[findfirst(==(expected_phase[sel]),collect(phases))]
-        ts=ph.t_start .+ vec(ph.solve_result["time [s]"])
-        k=argmin(abs.(ts.-expected_time[sel]))
-        @test all(near(r.T_K,v) for (r,v) in zip(rows("cloud_temperature.csv"),ph.solve_result["thermal2D temperature at nodes [K]"][:,k]))
-        @test all(near(r.q_e,v) for (r,v) in zip(rows("cloud_current.csv"),ph.solve_result["thermal2D branch current ratio"][:,k]))
-        @test length(rows("mesh_nodes.csv"))==case.mesh["thermal2D"].nlen
-        @test length(rows("mesh_elements.csv"))==size(case.mesh["thermal2D"].element,1)
+        manifest = Dict(r.key => string(r.value) for r in rows("case_manifest.csv"))
+        max_damage = maximum(r.D_max for r in steps[2:end])
+        selected = first(r for r in steps[2:end] if r.D_max >= 0.999*max_damage)
+        @test near(parse(Float64,manifest["t_sel_s"]), selected.time_s)
+        @test manifest["phase_sel"] == selected.phase
+        @test getproperty.(rows("cloud_damage.csv"), :D) == getproperty.(damage[selected.step], :D)
+        ph = phase_results[findfirst(==(selected.phase),collect(phases))]
+        ts = ph.t_start .+ vec(ph.solve_result["time [s]"])
+        k = only(findall(==(selected.time_s), ts))
+        @test all(near.(getproperty.(rows("cloud_temperature.csv"), :T_K), ph.solve_result["thermal2D temperature at nodes [K]"][:,k]))
+        @test all(near.(getproperty.(rows("cloud_current.csv"), :q_e), ph.solve_result["thermal2D branch current ratio"][:,k]))
+        @test length(rows("mesh_nodes.csv")) == mesh.thermal.nlen
+        @test length(rows("mesh_elements.csv")) == size(mesh.thermal.element,1)
         @test !isempty(rows("tab_nodes.csv"))
     end
-    common_tables = ("bulk_plastic_history.csv", "cohesive_gp_history.csv", "cycle_summary.csv",
-        "damage_history_cyc1.csv", "damage_visc_history_cyc1.csv", "element_map.csv", "fractured_history_cyc1.csv",
-        "phase_summary.csv", "sep_n_history_cyc1.csv", "sep_t_history_cyc1.csv",
-        "traction_n_history_cyc1.csv", "traction_t_history_cyc1.csv")
+    common_tables = ("mechanical_steps.csv", "displacement.csv", "bulk_stress.csv", "cohesive_damage.csv",
+        "bulk_plastic_history.csv", "cohesive_gp_history.csv", "cycle_summary.csv", "element_map.csv", "phase_summary.csv")
     example_tables = if mode == "czm_cycling"
-        ("cohesive_damage.csv", "element_currents.csv", "element_strain.csv", "element_stress.csv",
-            "mechanical_boundary.csv", "node_displacement.csv", "node_temperature.csv", "thermal_parameters.csv")
+        ("element_currents.csv", "element_strain.csv", "mechanical_boundary.csv", "node_temperature.csv", "thermal_parameters.csv")
     else
         ("case_manifest.csv", "cloud_current.csv", "cloud_damage.csv", "cloud_temperature.csv",
             "mesh_elements.csv", "mesh_nodes.csv", "tab_nodes.csv")

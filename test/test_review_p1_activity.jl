@@ -1,4 +1,4 @@
-using Test, LinearAlgebra, Statistics
+using Test, LinearAlgebra, Statistics, CSV
 include(joinpath(@__DIR__, "..", "src", "JuBat.jl"))
 using .JuBat
 
@@ -29,6 +29,7 @@ function activity_case(; current=(_->0.5), boundary=:ordinary, mechanics=false, 
     o.dt=[0.01,0.01];o.dtType="constant"
     o.czm.enabled=mechanics
     o.czm.iter_method="gp_basic"
+    mechanics && (o.output_dir=mktempdir())
     c=JuBat.SetCase(p,o)
     md=JuBat.jellyroll_collector_seed_mesh(c.param;nθ=8,gsorder=2,czm_enabled=mechanics)
     c=JuBat.setup_thermal2D_mesh(c,md)
@@ -119,15 +120,16 @@ end
         @test direct["thermal2D Vsolve converged"]==1.0
         @test direct["thermal2D terminal voltage valid"]==1.0
         @test direct["thermal2D voltage_in_bounds"]==0.0
-        rt=Dict{String,Any}();shots=JuBat.CZMSnapshot[]
-        result=JuBat.Solve(c;variables=rt,return_final_state=true,czm_snapshots=shots)
+        rt=Dict{String,Any}()
+        result=JuBat.Solve(c;variables=rt,return_final_state=true)
         @test result["termination_reason"]==reason
         @test rt["accepted"].t_global>0.0
         @test last(result["time [s]"])==rt["accepted"].t_global
         @test result["final_state"].t_global==rt["accepted"].t_global
-        @test length(shots)==1
-        @test only(shots).time_s==rt["accepted"].t_global
-        @test only(shots).mechanical_dt_s==rt["accepted"].t_global
+        records=collect(CSV.File(joinpath(c.opt.output_dir,"mechanical_steps.csv")))
+        @test [row.step for row in records]==[0,1]
+        @test last(records).time_s==rt["accepted"].t_global
+        @test last(records).mechanical_dt_s==rt["accepted"].t_global
         @test rt["accepted"].mech.mechanics_initialized
     end
 end
@@ -136,18 +138,19 @@ end
     # Zero current is legal at the exact lower bound. The later positive
     # current lowers the common terminal voltage and ends an accepted interval.
     c=activity_case(;boundary=:lower,current=(t->t<0.015 ? 0.0 : 0.5),mechanics=true)
-    rt=Dict{String,Any}();shots=JuBat.CZMSnapshot[]
-    result=JuBat.Solve(c;variables=rt,return_final_state=true,czm_snapshots=shots)
+    rt=Dict{String,Any}()
+    result=JuBat.Solve(c;variables=rt,return_final_state=true)
     @test result["termination_reason"]=="voltage_cutoff_low"
     @test 0.015<=rt["accepted"].t_global<c.opt.time[end]
     @test last(result["cell voltage [V]"])<c.param.cell.v_l
     @test last(result["time [s]"])==rt["accepted"].t_global
     @test result["final_state"].t_global==rt["accepted"].t_global
     times=vec(result["time [s]"])
-    @test length(shots)>1
-    @test [s.time_s for s in shots]==times[2:end]
-    @test [s.mechanical_dt_s for s in shots] ≈ diff(times) rtol=0 atol=1e-15
-    @test last(shots).time_s==rt["accepted"].t_global
+    records=collect(CSV.File(joinpath(c.opt.output_dir,"mechanical_steps.csv")))
+    @test length(records)>2
+    @test [row.time_s for row in records]==times
+    @test [row.mechanical_dt_s for row in records[2:end]] ≈ diff(times) rtol=0 atol=1e-15
+    @test last(records).time_s==rt["accepted"].t_global
     @test rt["accepted"].mech.mechanics_initialized
 end
 

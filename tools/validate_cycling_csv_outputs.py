@@ -1,211 +1,217 @@
-"""Audit actual short-run CSVs and existing logs; never run or modify a simulation."""
-from pathlib import Path
-import ast
+"""Validate complete accepted-step CSVs from explicitly selected runs."""
+
+import argparse
 import csv
-import hashlib
-import json
+from itertools import groupby
 import math
-import re
-import subprocess
+from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-RUNS = ROOT / "output/test_cycling_csv_timeline"
-OUT = ROOT / "output" / Path(__file__).stem
 
-# Exact saved exporter schemas, including the pre/post-77 cohesive table.
+PREFIX = "cycle,phase,step,time_s,phase_time_s,mechanical_dt_s"
+MECHANICAL = {
+    "mechanical_steps.csv": "method,czm_model,plasticity_enabled,converged,iterations,residual_norm,mechanics_initialized,D_max,D_max_GP,D_visc_GP_max,bulk_max_von_Mises_Pa",
+    "displacement.csv": "node,ux_m,uy_m",
+    "bulk_stress.csv": "element,sigma_xx_Pa,sigma_yy_Pa,sigma_xy_Pa,von_Mises_Pa",
+    "cohesive_damage.csv": "element,D,D_visc,fractured,separation_n_m,separation_t_m,traction_n_Pa,traction_t_Pa,delta_max_n_m,delta_max_t_m,delta_max_eff_m,accumulated_damage",
+    "cohesive_gp_history.csv": "element,gp,xi,D,D_visc,fractured,separation_n_m,separation_t_m,traction_n_Pa,traction_t_Pa,delta_max_n_m,delta_max_t_m,delta_max_eff_m,accumulated_damage,czm_model,plasticity_enabled",
+    "bulk_plastic_history.csv": "bulk_elem_id,gp_id,kappa",
+}
 SCHEMAS = {
     "cycle_summary.csv": "cycle_idx,capacity_charge_Ah,capacity_discharge_Ah,coulombic_efficiency,D_max,D_mean,n_fractured,T_max_K,soh",
-    "phase_summary.csv": "cycle_idx,phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,capacity_Ah,terminated_by,T_max_K,T_mean_end_K,D_max,D_mean,dD_max",
-    "cohesive_damage.csv": "cycle,phase,time_s,coh_id,D,sep_n_m,sep_t_m,traction_n_Pa,traction_t_Pa",
-    "cohesive_gp_history.csv": "cycle,phase,time_s,mechanical_dt_s,coh_id,gp_id,xi,D,D_visc,fractured,sep_n_m,sep_t_m,traction_n_Pa,traction_t_Pa,delta_max_n_m,delta_max_t_m,delta_max_eff_m,czm_model,plasticity_enabled",
-    "bulk_plastic_history.csv": "cycle,phase,time_s,mechanical_dt_s,bulk_elem_id,gp_id,kappa",
+    "phase_summary.csv": "cycle_idx,phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,V_start_valid,V_end_valid,capacity_Ah,terminated_by,T_max_K,T_mean_end_K,D_max,D_mean,dD_max",
     "element_map.csv": "elem_id,interface,x_m,y_m",
-    "element_currents.csv": "cycle,phase,time_s,elem_id,I_e",
-    "element_strain.csv": "cycle,phase,time_s,elem_id,eps_xx,eps_yy,gam_xy",
-    "element_stress.csv": "cycle,phase,time_s,elem_id,sxx_Pa,syy_Pa,sxy_Pa,vm_Pa",
-    "node_displacement.csv": "cycle,phase,time_s,node_id,ux,uy",
+    "element_currents.csv": "cycle,phase,time_s,elem_id,q_e",
+    "element_strain.csv": "cycle,phase,step,time_s,elem_id,eps_xx,eps_yy,gam_xy",
     "node_temperature.csv": "cycle,phase,time_s,node_id,T_K",
     "mesh_elements.csv": "elem_id,n1,n2,n3,n4",
     "mesh_nodes.csv": "node_id,x_m,y_m",
     "tab_nodes.csv": "polarity,group_idx,node_id",
-    "cloud_current.csv": "elem_id,I_e",
+    "cloud_current.csv": "elem_id,q_e",
     "cloud_damage.csv": "coh_id,D",
     "cloud_temperature.csv": "node_id,T_K",
     "case_manifest.csv": "key,value",
+    **{name: f"{PREFIX},{columns}" for name, columns in MECHANICAL.items()},
 }
-TEXT_COLUMNS = {"phase", "terminated_by", "interface", "polarity", "czm_model"}
-BOOL_COLUMNS = {"fractured", "plasticity_enabled"}
-ONSET_FIELDS = {"t_init_s", "init_x_m", "init_y_m"}
+TEXT = {"phase", "terminated_by", "interface", "polarity", "czm_model", "method"}
+BOOL = {"fractured", "plasticity_enabled", "mechanics_initialized", "converged", "V_start_valid", "V_end_valid"}
+OPTIONAL_STRESS = {"D_max_GP", "D_visc_GP_max", "bulk_max_von_Mises_Pa"}
+RESPONSE = {"separation_n_m", "separation_t_m", "traction_n_Pa", "traction_t_Pa"}
+NO_ONSET = {"t_init_s", "init_x_m", "init_y_m"}
 MANIFEST_TEXT = {"group", "phase_sel", "phase_init", "status"}
 MANIFEST_NUMERIC = {"case_id", "n_pos", "W_mm", "L_mm", "t_sel_s", "D_max",
-                    "init_coh_id", "T_max_K"} | ONSET_FIELDS
+                    "init_coh_id", "T_max_K"} | NO_ONSET
 
 
-def csv_error(path, row, column, label, reason, value):
-    raise ValueError(f"{path}: row {row}, column {column} ({label}): {reason}; value={value!r}")
+def require(condition, where, detail):
+    if not condition:
+        raise ValueError(f"{where}: {detail}")
 
 
-def number(path, row, column, label, value, *, allow_nan=False):
+def number(value, where, allow_nan=False):
     try:
-        result = float(value)
-    except ValueError:
-        csv_error(path, row, column, label, "expected numeric value", value)
-    if not math.isfinite(result) and not (allow_nan and math.isnan(result)):
-        csv_error(path, row, column, label, "expected finite value", value)
-    return result
+        parsed = float(value)
+    except ValueError as err:
+        raise ValueError(f"{where}: invalid number {value!r}") from err
+    require(math.isfinite(parsed) or (allow_nan and math.isnan(parsed)), where, f"nonfinite value {value!r}")
+    return parsed
 
 
-def validate_manifest(path, rows):
-    expected = MANIFEST_NUMERIC | MANIFEST_TEXT | {"theta_pos_over_pi"}
-    data = {}
-    positions = {}
-    for line, (key, value) in enumerate(rows, 2):
-        if key not in expected or key in data:
-            csv_error(path, line, 1, key, "unknown or duplicate manifest key", key)
-        if not value.strip():
-            csv_error(path, line, 2, key, "empty value", value)
-        data[key] = value
-        positions[key] = line
-    if data.keys() != expected:
-        csv_error(path, len(rows) + 2, 1, "key", "missing manifest keys", sorted(expected - data.keys()))
-    onset_id = number(path, positions["init_coh_id"], 2, "init_coh_id", data["init_coh_id"])
-    no_onset = onset_id == 0
-    if no_onset != (data["phase_init"] == "NA"):
-        csv_error(path, positions["phase_init"], 2, "phase_init",
-                  "NA must agree with init_coh_id=0 (no onset)", data["phase_init"])
-    for key, value in data.items():
-        line = positions[key]
-        if key in MANIFEST_NUMERIC:
-            parsed = number(path, line, 2, key, value, allow_nan=no_onset and key in ONSET_FIELDS)
-            if no_onset and key in ONSET_FIELDS and not math.isnan(parsed):
-                csv_error(path, line, 2, key, "no onset requires undefined NaN", value)
-        elif key == "theta_pos_over_pi":
-            for angle in value.split(";"):
-                number(path, line, 2, key, angle)
+def complete_lines(stream):
+    return (line for line in stream if line.endswith("\n"))
 
 
-def table(path):
+def accepted_steps(directory):
+    _, raw = table(directory / "mechanical_steps.csv")
+    return [dict(zip(SCHEMAS["mechanical_steps.csv"].split(","), row)) for row in raw]
+
+
+def iter_rows(path, *, steps=None):
+    path = Path(path)
+    name = path.name
+    require(name in SCHEMAS, path, "unsupported CSV file")
+    if name in MECHANICAL and name != "mechanical_steps.csv" and steps is None:
+        steps = accepted_steps(path.parent)
     with path.open(encoding="utf-8-sig", newline="") as f:
-        reader = csv.reader(f)
+        reader = csv.reader(complete_lines(f) if name in MECHANICAL else f)
         header = next(reader, [])
-        values = list(reader)
-    for column, label in enumerate(header, 1):
-        if label in header[:column - 1]:
-            csv_error(path, 1, column, label, "duplicate column", label)
-    wide = re.fullmatch(r"(damage|damage_visc|fractured|sep_n|sep_t|traction_n|traction_t)_history_cyc[1-9]\d*\.csv", path.name)
-    if wide:
-        expected = ["t_s"] + [f"e{i}" for i in range(1, len(header))]
-        if len(header) < 2:
-            csv_error(path, 1, 2, "e1", "missing history columns", header)
-    elif path.name in SCHEMAS:
-        expected = SCHEMAS[path.name].split(",")
-        if path.name == "cohesive_damage.csv" and len(header) == len(expected) + 2:
-            expected += ["D_visc", "fractured"]
-    else:
-        csv_error(path, 1, 1, "schema", "unsupported CSV file", path.name)
-    if header != expected:
-        column = next((i for i, (a, b) in enumerate(zip(header, expected), 1) if a != b),
-                      min(len(header), len(expected)) + 1)
-        label = header[column - 1] if column <= len(header) else expected[column - 1]
-        csv_error(path, 1, column, label, "unexpected schema", header)
-    for line, row in enumerate(values, 2):
-        if len(row) != len(header):
-            column = min(len(row), len(header)) + 1
-            label = header[column - 1] if column <= len(header) else "extra field"
-            csv_error(path, line, column, label, "row width differs from header", row)
-    if path.name == "case_manifest.csv":
+        require(header == SCHEMAS[name].split(","), path, f"unexpected schema {header}")
+        for line, row in enumerate(reader, 2):
+            where = f"{path}:{line}"
+            if steps is not None and len(row) > 2 and row[2].isdigit() and int(row[2]) >= len(steps):
+                break
+            require(len(row) == len(header), where, "row width differs from header")
+            fields = dict(zip(header, row))
+            if name == "case_manifest.csv":
+                yield row
+                continue
+            if steps is not None:
+                step = int(fields["step"])
+                require(0 <= step < len(steps), where, "invalid step")
+                require(row[:6] == [steps[step][k] for k in PREFIX.split(",")], where, f"incorrect identity for step {step}")
+            for label, value in fields.items():
+                if not value:
+                    initial = fields.get("step") == "0"
+                    optional = (name == "mechanical_steps.csv" and (
+                        label in OPTIONAL_STRESS or initial and label in {"converged", "iterations", "residual_norm"}
+                    )) or (name in {"cohesive_damage.csv", "cohesive_gp_history.csv"} and initial
+                           and label in RESPONSE and steps[0]["mechanics_initialized"] == "false")
+                    require(optional, where, f"empty {label}")
+                elif label in BOOL:
+                    require(value in {"true", "false"}, where, f"invalid Boolean {label}={value}")
+                elif label not in TEXT:
+                    allow_nan = name == "phase_summary.csv" and (
+                        label == "V_start_V" and fields["V_start_valid"] == "false" or
+                        label == "V_end_V" and fields["V_end_valid"] == "false"
+                    )
+                    number(value, f"{where}/{label}", allow_nan)
+            yield row
+
+
+def table(path, *, steps=None):
+    path = Path(path)
+    name = path.name
+    values = list(iter_rows(path, steps=steps))
+    header = SCHEMAS[name].split(",")
+    if name == "case_manifest.csv":
         validate_manifest(path, values)
-    else:
-        for line, row in enumerate(values, 2):
-            for column, (label, value) in enumerate(zip(header, row), 1):
-                if not value.strip():
-                    csv_error(path, line, column, label, "empty value", value)
-                is_bool = label in BOOL_COLUMNS or (wide and wide[1] == "fractured" and column > 1)
-                if is_bool:
-                    if value not in ("true", "false"):
-                        csv_error(path, line, column, label, "expected Bool true/false", value)
-                elif label not in TEXT_COLUMNS:
-                    number(path, line, column, label, value)
-    if path.name == "bulk_plastic_history.csv":
-        gp_path = path.with_name("cohesive_gp_history.csv")
-        if not gp_path.is_file():
-            csv_error(path, 2, 7, "plasticity_enabled", "missing cohesive GP mode evidence", str(gp_path))
-        gp_header, gp_rows = table(gp_path)
-        enabled = any(row[gp_header.index("plasticity_enabled")] == "true" for row in gp_rows)
-        if bool(values) != enabled:
-            csv_error(path, 2, 7, "kappa", "bulk rows must agree with plasticity_enabled", len(values))
-    elif not values:
-        csv_error(path, 2, 1, header[0], "empty data", "")
+    elif name not in {"bulk_stress.csv", "bulk_plastic_history.csv", "cohesive_gp_history.csv"}:
+        require(values, path, "empty table")
+    if name == "mechanical_steps.csv":
+        previous = None
+        for i, row in enumerate(values):
+            record = dict(zip(header, row))
+            require(int(record["step"]) == i, path, "nonconsecutive step number")
+            local, global_, dt = (float(record[k]) for k in ("phase_time_s", "time_s", "mechanical_dt_s"))
+            if i == 0:
+                require(local == dt == 0.0 and global_ >= 0, path, "invalid initial step")
+            else:
+                require(local > 0 and dt > 0 and previous < global_, path, f"invalid time at step {i}")
+                require(math.isclose(global_ - previous, dt, rel_tol=0, abs_tol=8 * math.ulp(max(1.0, abs(global_)))),
+                        path, f"step {i} did not span its reported mechanical duration")
+                require(record["mechanics_initialized"] == record["converged"] == "true", path, f"step {i} did not converge")
+            previous = global_
     return header, values
 
 
+def validate_manifest(path, rows):
+    data = dict(rows)
+    expected = MANIFEST_NUMERIC | MANIFEST_TEXT | {"theta_pos_over_pi", "theta_neg_over_pi"}
+    require(len(data) == len(rows) and data.keys() == expected, path, "invalid manifest keys")
+    no_onset = number(data["init_coh_id"], path) == 0
+    require(no_onset == (data["phase_init"] == "NA"), path, "phase must agree with onset ID")
+    for key, value in data.items():
+        if key in MANIFEST_NUMERIC:
+            parsed = number(value, f"{path}/{key}", no_onset and key in NO_ONSET)
+            if no_onset and key in NO_ONSET:
+                require(math.isnan(parsed), path, f"missing onset requires NaN for {key}")
+        elif key.endswith("over_pi"):
+            for angle in value.split(";") if value else []:
+                number(angle, f"{path}/{key}")
+        else:
+            require(value.strip(), path, f"empty {key}")
+
+
+def validate_run(directory):
+    steps = accepted_steps(directory)
+    fields = {}
+    for file in MECHANICAL.keys() - {"mechanical_steps.csv"}:
+        path = directory / file
+        header = SCHEMAS[file].split(",")
+        step_idx = header.index("step")
+        id_names = [name for name in ("node", "element", "gp", "bulk_elem_id", "gp_id") if name in header]
+        id_columns = [header.index(name) for name in id_names]
+        groups = groupby(iter_rows(path, steps=steps), key=lambda row: int(row[step_idx]))
+        group = next(groups, None)
+        reference_ids = None
+        row_count = 0
+        for i, step in enumerate(steps):
+            ids = set()
+            if group is not None:
+                index, rows = group
+                require(index >= i, path, f"out-of-order step {index}")
+                if index == i:
+                    for row in rows:
+                        key = tuple(int(row[column]) for column in id_columns)
+                        require(min(key) >= 1 and key not in ids, path, f"invalid identity {i}/{key}")
+                        ids.add(key)
+                    row_count += len(ids)
+                    group = next(groups, None)
+            if ids:
+                if reference_ids is None:
+                    reference_ids = ids
+                else:
+                    require(ids == reference_ids, path, f"inconsistent field coverage at step {i}")
+            if file == "bulk_plastic_history.csv":
+                required = step["plasticity_enabled"] == "true" and step["mechanics_initialized"] == "true"
+                physical_rows = not ids or step["plasticity_enabled"] == "true"
+                require(physical_rows and (ids or not required), path, f"J2 states disagree with step {i}")
+            else:
+                indicators = {"cohesive_gp_history.csv": "D_max_GP", "bulk_stress.csv": "bulk_max_von_Mises_Pa"}
+                required = bool(step[indicators[file]]) if file in indicators else True
+                require(bool(ids) == required, path, f"field coverage disagrees with step {i}")
+        require(group is None, path, "extra step group")
+        fields[file] = row_count
+    # The shared mechanical files also appear alongside tab and half-cycle summaries.
+    cycling_files = SCHEMAS.keys() - MECHANICAL.keys()
+    if not (directory / "cycle_summary.csv").is_file():
+        cycling_files -= {"phase_summary.csv", "tab_nodes.csv"}
+    for file in cycling_files:
+        path = directory / file
+        if path.is_file():
+            if file == "case_manifest.csv":
+                _, rows = table(path)
+                fields[file] = len(rows)
+            else:
+                fields[file] = sum(1 for row in iter_rows(path))
+                require(fields[file] > 0, path, "empty table")
+    print(f"{directory}: {len(steps)} complete mechanical records, {fields}")
+
+
 def main():
-    report = {"runs": [], "physical_values_unchanged": [], "official_baseline": False}
-    for mode in ("czm_cycling", "czm_cycling_n20"):
-        for sample in ("equal", "unequal"):
-            log = (RUNS / f"{mode}_{sample}.log").read_text(encoding="utf-8-sig")
-            assert (RUNS / f"{mode}_{sample}.exit").read_text(encoding="utf-8-sig").strip() == "0"
-            assert "CSV_TIMELINE_VALIDATED" in log
-            directory = (ROOT / "output/czm_cycling" / f"csv_timeline_candidate_{sample}"
-                         if mode == "czm_cycling" else RUNS / mode / f"candidate_{sample}/case1")
-            files = sorted(directory.glob("*.csv"))
-            assert len(files) == (14 if mode == "czm_cycling" else 15)
-            phase_header, phase_rows = table(directory / "phase_summary.csv")
-            phases = [dict(zip(phase_header, row)) for row in phase_rows]
-            assert [p["phase"] for p in phases] == ["discharge", "rest1", "charge", "rest2"]
-            assert all(float(a["t_end_s"]) == float(b["t_start_s"]) for a, b in zip(phases, phases[1:]))
-            files_report = []
-            for path in files:
-                header, values = table(path)
-                for time_key in ("time_s", "t_s"):
-                    if time_key in header:
-                        stamps = [float(row[header.index(time_key)]) for row in values]
-                        assert all(math.isfinite(t) for t in stamps), path
-                        assert all(a <= b for a, b in zip(stamps, stamps[1:])), path
-                        assert min(stamps) >= 0 and max(stamps) <= float(phases[-1]["t_end_s"]), path
-                files_report.append({"file": path.name, "rows": len(values),
-                                     "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
-            report["runs"].append({"example": mode, "configuration": sample,
-                "directory": str(directory), "files": files_report,
-                "duration_s": float(phases[-1]["t_end_s"])})
-
-        # Same equal-phase simulation before/after: compare all five raw mechanical histories.
-        before = (ROOT / "output/czm_cycling/csv_timeline_before"
-                  if mode == "czm_cycling" else RUNS / mode / "before/case1")
-        after = (ROOT / "output/czm_cycling/csv_timeline_candidate_equal"
-                 if mode == "czm_cycling" else RUNS / mode / "candidate_equal/case1")
-        for name in ("damage", "sep_n", "sep_t", "traction_n", "traction_t"):
-            filename = name + "_history_cyc1.csv"
-            h1, rows1 = table(before / filename)
-            h2, rows2 = table(after / filename)
-            assert h1 == h2 and [r[1:] for r in rows1] == [r[1:] for r in rows2], (mode, filename)
-            report["physical_values_unchanged"].append(f"{mode}/{filename}")
-
-    # Reuse the established 20 metric patterns, without running the old batch script.
-    tree = ast.parse((ROOT / "tools/verify_coupling_time75.py").read_text(encoding="utf-8"))
-    patterns = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
-                    and any(isinstance(t, ast.Name) and t.id == "PATTERNS" for t in n.targets))
-    metrics = []
-    for path in (ROOT / "output/remove_legacy_csv/candidate_60s.log", RUNS / "candidate_60s.log"):
-        log = path.read_text(encoding="utf-8-sig")
-        result = {}
-        for key, pattern in patterns.items():
-            values = re.findall(pattern, log)
-            assert len(values) == 1, (path, key)
-            result[key] = values[0]
-        assert path.with_suffix(".exit").read_text(encoding="utf-8-sig").strip() == "0"
-        metrics.append(result)
-    assert metrics[0] == metrics[1]
-    report["text_baseline"] = {"passed": 21, "total": 21, "metrics": metrics[1]}
-    report["identity"] = {"head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
-        "source_sha256": {p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in
-            ("src/CycleSolver.jl", "src/CouplingState.jl", "example/cycling_csv_time.jl",
-             "example/czm_cycling.jl", "example/czm_cycling_n20.jl",
-             "test/test_cycling_csv_timeline.jl", "test/test_cycling_csv_time_contract.jl")},
-        "runtime": "Julia 1.11.2 -t1 --startup-file=no; OPENBLAS_NUM_THREADS=1; GKSwstype=100"}
-    OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print("CSV audit: 4 runs, 58 files; 10 physical history tables unchanged; text baseline 21/21")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directories", nargs="+", type=Path)
+    for directory in parser.parse_args().directories:
+        validate_run(directory)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@
 放电先，初始 SOC = 0.65。
 运行：julia --project=. -t1 --startup-file=no example/czm_tab_study_n20.jl
 可传一个或多个工况名（例如 count_1 count_2_start_end）；省略时运行全部十组。
-输出目录 D:/OneDrive/Desktop/output/data/czm_tab_study_n20/<时刻>，每个工况仅导出第 5 圈统计。
+输出目录 D:/OneDrive/Desktop/output/data/czm_tab_study_n20/<时刻>，每个工况保存所有已接受力学步及末圈统计。
 =#
 include(joinpath(@__DIR__, "czm_cycling_n20.jl"))
 include(joinpath(@__DIR__, "tab_count_layouts.jl"))
@@ -91,37 +91,35 @@ function solve_tab_study_case(setup, charge_first, record_all_phases)
     cycle_opt.verbose = false
     cycle_opt.charge_first = charge_first
     case.opt.cycle = cycle_opt
-    return withenv("JUBAT_SNAPSHOT_CYCLES" => nothing) do
-        if !record_all_phases
-            return JuBat.Solve(case; mechanical_seed)
+    if !record_all_phases
+        return JuBat.Solve(case; mechanical_seed)
+    end
+    variables = Dict{String,Any}()
+    open(joinpath(casedir, "all_phase_summary.csv"), "w") do io
+        println(io, "cycle,phase,start_s,end_s,end_voltage_V,termination_reason,T_max_K,D_max")
+        phase_completed = (cycle, name, phase) -> begin
+            println(io, join((cycle, name, phase.t_start, phase.t_end, phase.V_end,
+                phase.solve_result["termination_reason"], phase.T_max, phase.D_max), ','))
+            flush(io)
         end
-        variables = Dict{String,Any}()
-        open(joinpath(casedir, "all_phase_summary.csv"), "w") do io
-            println(io, "cycle,phase,start_s,end_s,end_voltage_V,termination_reason,T_max_K,D_max")
-            phase_completed = (cycle, name, phase) -> begin
-                println(io, join((cycle, name, phase.t_start, phase.t_end, phase.V_end,
-                    phase.solve_result["termination_reason"], phase.T_max, phase.D_max), ','))
-                flush(io)
-            end
-            try
-                return JuBat.Solve(case; mechanical_seed, variables, phase_completed)
-            catch err
-                open(joinpath(casedir, "failure_state.txt"), "w") do state
-                    println(state, "error=", sprint(showerror, err))
-                    if haskey(variables, "accepted")
-                        println(state, "accepted_t_s=", variables["accepted"].t_global)
-                    end
-                    if haskey(variables, "history")
-                        history = variables["history"]
-                        index = findlast(>(0), history["time"])
-                        if index !== nothing
-                            println(state, "last_recorded_phase_time_s=", history["time"][index] * case.param.scale.t0)
-                            println(state, "last_recorded_voltage_V=", history["cell voltage"][index] * case.param.scale.phi)
-                        end
+        try
+            return JuBat.Solve(case; mechanical_seed, variables, phase_completed)
+        catch err
+            open(joinpath(casedir, "failure_state.txt"), "w") do state
+                println(state, "error=", sprint(showerror, err))
+                if haskey(variables, "accepted")
+                    println(state, "accepted_t_s=", variables["accepted"].t_global)
+                end
+                if haskey(variables, "history")
+                    history = variables["history"]
+                    index = findlast(>(0), history["time"])
+                    if index !== nothing
+                        println(state, "last_recorded_phase_time_s=", history["time"][index] * case.param.scale.t0)
+                        println(state, "last_recorded_voltage_V=", history["cell voltage"][index] * case.param.scale.phi)
                     end
                 end
-                rethrow()
             end
+            rethrow()
         end
     end
 end

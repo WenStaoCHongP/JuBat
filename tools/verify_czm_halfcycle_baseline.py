@@ -8,15 +8,17 @@ import csv
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 import tomllib
 
+from validate_cycling_csv_outputs import SCHEMAS, accepted_steps, iter_rows
+
 PHASES = ("discharge", "rest1")
-SUMMARY = "phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,capacity_Ah,termination_reason,T_max_K,T_mean_end_K,D_max_element,D_mean_element,D_max_gp,Dv_max_gp,n_fractured_gp,hoop_min_Pa,hoop_max_Pa,shear_min_Pa,shear_max_Pa,recovered_element_vm_max_history_Pa,n_recorded_times".split(",")
+SUMMARY = "phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,V_start_valid,V_end_valid,capacity_Ah,termination_reason,T_max_K,T_mean_end_K,D_max_element,D_mean_element,D_max_gp,Dv_max_gp,n_fractured_gp,hoop_min_Pa,hoop_max_Pa,shear_min_Pa,shear_max_Pa,recovered_element_vm_max_history_Pa,n_recorded_times".split(",")
 GP = "cohesive,gp,interface,D,D_visc,fractured,delta_max_n,delta_max_t,delta_max_eff,accumulated_damage".split(",")
 STATE = {"t_global_s", "mechanics_initialized", "gp_history_present", "temperature_K_extrema", "element_D_extrema", "element_Dv_extrema", "element_fractured"}
-IGNORED_METRICS = {"run_directory", "source_head"}
 
 
 def require(condition, message):
@@ -91,15 +93,36 @@ def read_state(path):
     return result
 
 
-def read_metrics(path):
+def read_metrics(run, summary):
+    path = run / "metrics.toml"
     with path.open("rb") as stream:
         record = tomllib.load(stream, parse_float=Decimal)
-    for key in ("initial", "mesh", "phases", "interfaces", "exit_code", "first_recorded_nonzero_element_damage_snapshot"):
+    for key in ("initial", "mesh", "phases", "interfaces", "exit_code"):
         require(key in record, f"{path}: missing metrics {key}")
     require(set(record["phases"]) == set(PHASES), f"{path}: phase schema differs")
     require(set(record["mesh"]) == {"n_theta", "cohesive_elements", "mechanical_bulk_elements", "mechanical_nodes", "thermal_elements", "thermal_nodes"}, f"{path}: mesh schema differs")
     require(record["exit_code"] == 0, f"{path}: metrics exit is not zero")
-    return finite_tree({k: v for k, v in record.items() if k not in IGNORED_METRICS}, str(path))
+    for label in PHASES:
+        phase = record["phases"][label]
+        if "n_recorded_mechanical_snapshots" in phase:
+            phase["n_recorded_mechanical_steps"] = phase.pop("n_recorded_mechanical_snapshots")
+        require(phase["n_recorded_mechanical_steps"] == phase["n_time_intervals_excluding_initial"] ==
+                phase["n_recorded_times"] - 1, f"{path}/{label}: inconsistent mechanical count")
+        for key, value in summary[(label,)].items():
+            if key not in {"phase", "V_start_valid", "V_end_valid"}:
+                compare(value, finite_tree(phase[key], path), f"{path}/{label}/{key}")
+        # All finite voltages were already validated by the phase summary.
+        phase.pop("V_start_valid", None)
+        phase.pop("V_end_valid", None)
+    if "first_recorded_nonzero_element_damage_snapshot" in record:
+        onset = record.pop("first_recorded_nonzero_element_damage_snapshot")
+        onset["step"] = onset.pop("snapshot_index")
+        record["first_recorded_nonzero_element_damage_step"] = onset
+    if "first_recorded_nonzero_element_damage_step" in record:
+        record["first_recorded_nonzero_element_damage_step"].pop("meaning")
+    for key in ("run_directory", "source_head"):
+        record.pop(key)
+    return finite_tree(record, path)
 
 
 def manifest(run, source_root):
@@ -121,26 +144,64 @@ def manifest(run, source_root):
 def read_run(run, source_root):
     require((run / "exit_code.txt").read_text(encoding="utf-8-sig").strip() == "0", f"{run}: exit code is not zero")
     require((run / "completion.txt").read_text(encoding="utf-8-sig").strip() == "SUCCESS: discharge and rest1 only; no charge/rest2 run.", f"{run}: missing successful completion")
-    summary = read_csv(run / "phase_summary.csv", SUMMARY, ["phase"], ["phase", "termination_reason"])
+    summary = read_csv(run / "phase_summary.csv", SUMMARY, ["phase"],
+                       ["phase", "termination_reason", "V_start_valid", "V_end_valid"])
     require(list(summary) == [(p,) for p in PHASES], f"{run}: missing, extra or reordered phases")
-    metrics = read_metrics(run / "metrics.toml")
-    gps = {}
+    with (run / "run_metadata.toml").open("rb") as stream:
+        meta = tomllib.load(stream)
+    pcc = meta["interface_parameters"]["PCC"]
+    scale = 2.0 * pcc["G_c_J_per_m2"] / pcc["sigma_max_Pa"]
+    require(math.isfinite(scale) and scale > 0, f"{run}: invalid separation scale")
     states = {name: read_state(run / f"{name}_state.txt") for name in ("initial", *PHASES)}
-    for phase in PHASES:
-        table = read_csv(run / f"{phase}_gp.csv", GP, ["cohesive", "gp"], ["interface", "fractured"])
-        require(len(table) == 2 * metrics["mesh"]["cohesive_elements"], f"{run}/{phase}: GP count differs from mesh")
-        expected = {(Decimal(e), Decimal(g)) for e in range(1, int(metrics["mesh"]["cohesive_elements"]) + 1) for g in (1, 2)}
-        require(table.keys() == expected, f"{run}/{phase}: GP key coverage differs")
-        require(all(v["fractured"] in ("true", "false") and v["interface"] in ("PE_PCC", "NE_NCC") for v in table.values()), f"{run}/{phase}: invalid GP label")
-        gps[phase] = table
-        values = summary[(phase,)]
-        for key, value in values.items():
-            if key != "phase":
-                compare(value, metrics["phases"][phase][key], f"{run}/{phase}/metrics-summary/{key}")
-        step = metrics["phases"][phase]
-        require(step["n_time_intervals_excluding_initial"] == step["n_recorded_times"] - 1, f"{run}/{phase}: inconsistent step count")
-        require(step["n_recorded_mechanical_snapshots"] == step["n_time_intervals_excluding_initial"], f"{run}/{phase}: inconsistent mechanical count")
-    return dict(summary=summary, gps=gps, states=states, metrics=metrics), manifest(run, source_root)
+    require(all(summary[(phase,)][key] == "true" for phase in PHASES
+                for key in ("V_start_valid", "V_end_valid")), f"{run}: invalid phase voltage")
+    gp = {}
+    peaks = ("delta_max_n", "delta_max_t", "delta_max_eff")
+    if (run / "mechanical_steps.csv").is_file():
+        steps = accepted_steps(run)
+        require(steps[0]["phase"] == PHASES[0] and float(steps[0]["time_s"]) == 0.0,
+                f"{run}: invalid initial accepted step")
+        map_rows = read_csv(run / "element_map.csv", ["elem_id", "interface", "x_m", "y_m"],
+                            ["elem_id"], ["interface"])
+        terminal_steps = {}
+        for phase in PHASES:
+            records = [step for step in steps[1:] if step["phase"] == phase]
+            values = summary[(phase,)]
+            require(len(records) == values["n_recorded_times"] - 1, f"{run}/{phase}: inconsistent accepted step count")
+            end = records[-1]
+            require(number(end["time_s"], phase) == values["t_end_s"] and
+                    number(end["phase_time_s"], phase) == values["duration_s"], f"{run}/{phase}: incorrect terminal step")
+            terminal_steps[end["step"]] = phase
+            gp[phase] = {}
+        filename = "cohesive_gp_history.csv"
+        header = SCHEMAS[filename].split(",")
+        step_column = header.index("step")
+        for row in iter_rows(run / filename, steps=steps):
+            if row[step_column] not in terminal_steps:
+                continue
+            phase = terminal_steps[row[step_column]]
+            data = gp[phase]
+            record = dict(zip(header, row))
+            keys = number(record["element"], phase), number(record["gp"], phase)
+            require(keys not in data, f"{run}/{phase}: duplicate GP {keys}")
+            data[keys] = dict(cohesive=keys[0], gp=keys[1], interface=map_rows[(keys[0],)]["interface"],
+                              D=number(record["D"], phase), D_visc=number(record["D_visc"], phase),
+                              fractured=record["fractured"], accumulated_damage=number(record["accumulated_damage"], phase))
+            data[keys].update({k: number(record[f"{k}_m"], phase) for k in peaks})
+    else:
+        # Historic frozen evidence uses the original per-phase, nondimensional GP format.
+        for phase in PHASES:
+            data = read_csv(run / f"{phase}_gp.csv", GP, ["cohesive", "gp"], ["interface", "fractured"])
+            for record in data.values():
+                record.update({k: number(float(record[k]) * scale, phase) for k in peaks})
+            gp[phase] = data
+    for phase, data in gp.items():
+        count = len(data) // 2
+        require(count and data.keys() == {(Decimal(e), Decimal(g)) for e in range(1, count + 1) for g in (1, 2)},
+                f"{run}/{phase}: GP key coverage differs")
+        require(all(v["fractured"] in ("true", "false") and v["interface"] in ("PE_PCC", "NE_NCC") for v in data.values()),
+                f"{run}/{phase}: invalid GP label")
+    return dict(summary=summary, gps=gp, states=states), manifest(run, source_root)
 
 
 def main():
@@ -153,8 +214,10 @@ def main():
     left, left_sources = read_run(args.reference, args.reference_source_root)
     right, right_sources = read_run(args.candidate, args.candidate_source_root)
     compare(left, right, "halfcycle")
+    if all((run / "metrics.toml").is_file() for run in (args.reference, args.candidate)):
+        compare(read_metrics(args.reference, left["summary"]), read_metrics(args.candidate, right["summary"]), "metrics")
     changed = [p for p in sorted(left_sources.keys() | right_sources.keys()) if left_sources.get(p) != right_sources.get(p)]
-    print(json.dumps(dict(passed=True, phases=list(PHASES), summary_fields=len(SUMMARY), gp_rows={p: len(left["gps"][p]) for p in PHASES}, gp_fields=len(GP), source_changes=changed, source_roots_verified=dict(reference=args.reference_source_root is not None, candidate=args.candidate_source_root is not None), ignored_metric_identity=sorted(IGNORED_METRICS)), ensure_ascii=False))
+    print(json.dumps(dict(passed=True, phases=list(PHASES), summary_fields=len(SUMMARY), gp_rows={p: len(left["gps"][p]) for p in PHASES}, gp_fields=len(GP), source_changes=changed, source_roots_verified=dict(reference=args.reference_source_root is not None, candidate=args.candidate_source_root is not None)), ensure_ascii=False))
 
 
 if __name__ == "__main__":

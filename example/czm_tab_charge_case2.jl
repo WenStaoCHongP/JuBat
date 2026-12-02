@@ -106,7 +106,7 @@ function summarize_tab_charge(outdir, casedir, reason, accepted_time, cfg)
         surface_stoichiometry_limit=reason == "surface_stoichiometry_limit",
         theta_n_surface_min=last_row.theta_n_surface_min, theta_n_surface_max=last_row.theta_n_surface_max,
         theta_p_surface_min=last_row.theta_p_surface_min, theta_p_surface_max=last_row.theta_p_surface_max,
-        first_damage_before_s=onset === nothing ? "" : time[onset-1],
+        first_damage_before_s=onset === nothing || onset == 1 ? "" : time[onset-1],
         first_damage_after_s=onset === nothing ? "" : time[onset])
     write_result_csv(joinpath(outdir, "tab_charge_summary.csv"), summary)
     @printf("%s | %.6f s | %.6f V | %.6f Ah | %s\n", cfg.layout, accepted_time, last(voltage), last(capacity), reason)

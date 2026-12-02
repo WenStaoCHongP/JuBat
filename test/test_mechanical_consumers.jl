@@ -1,4 +1,4 @@
-using Test
+using Test, CSV
 include(joinpath(@__DIR__,"..","tools","validate_case_batch_c_trace.jl"))
 const OUT=normpath(joinpath(@__DIR__,"..","output","test_mechanical_consumers"))
 mkpath(OUT)
@@ -59,25 +59,29 @@ end
         if kind=="gp";bad.mech.u_prev[1]=NaN
         else;bad.mech.plastic_states=nothing;end
         old=(y=[-99.0],mech=nothing,t_global=-1.0);h=Dict("sentinel"=>[42.0]);cache=Ref(7)
-        rt=Dict{String,Any}("accepted"=>old,"history"=>h,"czm_workspace"=>cache);shots=JuBat.CZMSnapshot[]
+        rt=Dict{String,Any}("accepted"=>old,"history"=>h,"czm_workspace"=>cache)
         expected=kind=="gp" ? ArgumentError : ErrorException
-        @test_throws expected JuBat.solve_segment(c,bad;variables=rt,czm_snapshots=shots)
+        @test_throws expected JuBat.solve_segment(c,bad;variables=rt)
         @test rt["accepted"]===old && rt["history"]===h && rt["czm_workspace"]===cache
-        @test h==Dict("sentinel"=>[42.0]) && isempty(shots)
+        @test h==Dict("sentinel"=>[42.0])
+        @test isempty(CSV.File(joinpath(c.opt.output_dir,"mechanical_steps.csv")))
     end
     c=fixture_c("export");y=JuBat.ModelInitialisation_MultiSPMe(c);y[1]=NaN
     old=(y=[-99.0],mech=nothing,t_global=-1.0);h=Any[:sentinel];rt=Dict{String,Any}("accepted"=>old,"history"=>h)
     @test_throws ArgumentError JuBat.solve_phase(c,JuBat.PHASE_REST,0.01,(y=y,mech=nothing,t_global=0.0);dt_range=[0.01,0.01],variables=rt)
     @test rt["accepted"]===old && rt["history"]===h && h==Any[:sentinel]
 end
-@testset "Unused histories are deferred until their real consumer" begin
+@testset "CSV requires GP history and defers the reference-node check" begin
     c=fixture_c("gp");a=JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,0.03,nothing;dt_range=[0.01,0.01]).final_state
-    a.mech.gp_damage_states=nothing;a.mech.node_ref=zeros(1,2)
+    a.mech.node_ref=zeros(1,2)
     short=JuBat.solve_phase(c,JuBat.PHASE_REST,0.0,a;dt_range=[0.01,0.01])
-    @test short.final_state.mech.gp_damage_states===nothing
+    @test mech_numbers(short.final_state.mech)==mech_numbers(a.mech)
     @test size(short.final_state.mech.node_ref)==(1,2)
-    rt=Dict{String,Any}();shots=JuBat.CZMSnapshot[]
-    @test_throws ArgumentError JuBat.solve_phase(c,JuBat.PHASE_REST,0.02,a;dt_range=[0.01,0.01],variables=rt,czm_snapshots=shots)
-    @test isempty(shots)
+    a.mech.gp_damage_states=nothing
+    rt=Dict{String,Any}()
+    @test_throws ArgumentError JuBat.solve_phase(c,JuBat.PHASE_REST,0.0,a;dt_range=[0.01,0.01],variables=rt)
+    @test isempty(CSV.File(joinpath(c.opt.output_dir,"mechanical_steps.csv")))
+    @test_throws ArgumentError JuBat.solve_phase(c,JuBat.PHASE_REST,0.02,a;dt_range=[0.01,0.01],variables=rt)
+    @test isempty(CSV.File(joinpath(c.opt.output_dir,"mechanical_steps.csv")))
     @test_throws DimensionMismatch JuBat.ensure_node_ref!(c,short.final_state.mech)
 end

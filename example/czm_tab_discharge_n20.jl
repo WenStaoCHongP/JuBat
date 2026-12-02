@@ -103,7 +103,7 @@ function tab_discharge_study(; layouts=nothing,
         row = (layout.name, basename(casedir), status, layout.design,
             length(case.param_dim.tab.theta_pos), length(case.param_dim.tab.theta_neg),
             current, initial_soc, initial_ocv, case.param_dim.cell.v_h, case.param_dim.cell.v_l,
-            t_end, state.t_global, reason, recorded.first_voltage, recorded.last_voltage, current * state.t_global / 3600,
+            t_end, state.t_global, reason, recorded.first_voltage, recorded.last_voltage, recorded.capacity,
             recorded.peak, recorded.peak_time, maximum(s.D for s in damage),
             state.mech.mechanics_initialized ? maximum(s.D for s in state.mech.gp_damage_states) : "",
             count(i -> interface[i].interface_type == :PE_PCC && damage[i].D > 0, eachindex(damage)),
@@ -135,38 +135,23 @@ function tab_discharge_recorded_end(path)
     open(joinpath(path, "discharge_history.csv")) do io
         header = split(readline(io), ',')
         idx(key) = only(findall(==(key), header))
-        time_idx, voltage_idx, peak_idx = idx("time_s"), idx("voltage_V"), idx("T_node_max_K")
-        time, first_voltage, last_voltage, peak, peak_time = NaN, NaN, NaN, -Inf, NaN
+        time_idx, voltage_idx, peak_idx, capacity_idx =
+            idx("time_s"), idx("voltage_V"), idx("T_node_max_K"), idx("capacity_Ah")
+        time, first_voltage, last_voltage, peak, peak_time, capacity = NaN, NaN, NaN, -Inf, NaN, NaN
         for (step, line) in enumerate(eachline(io))
             fields = split(line, ',')
             time = parse(Float64, fields[time_idx])
             last_voltage = parse(Float64, fields[voltage_idx])
+            capacity = parse(Float64, fields[capacity_idx])
             step == 1 && (first_voltage = last_voltage)
             temperature = parse(Float64, fields[peak_idx])
             if temperature > peak
                 peak, peak_time = temperature, time
             end
         end
-        all(isfinite, (time, first_voltage, last_voltage, peak, peak_time)) || error("缺少有效的接受步 CSV")
-        return (; time, first_voltage, last_voltage, peak, peak_time)
+        all(isfinite, (time, first_voltage, last_voltage, peak, peak_time, capacity)) || error("缺少有效的接受步 CSV")
+        return (; time, first_voltage, last_voltage, peak, peak_time, capacity)
     end
-end
-
-function accepted_discharge_prefix(case, variables)
-    accepted = variables["accepted"]
-    history = variables["history"]
-    # Solve 在力学候选通过后才发布历史列，尚未使用的预分配时间列为零。
-    recorded_time = vec(history["time"])
-    v = findlast(>(0), recorded_time)
-    v === nothing && error("CZM 未收敛前无已接受的正时间步")
-    time = @view recorded_time[1:v]
-    first(time) == 0 && all(isfinite, time) && all(>(0), diff(time)) &&
-        last(time) * case.param.scale.t0 == accepted.t_global ||
-        error("求解历史的终点与已接受状态的时间不匹配")
-    result = JuBat.PostProcessing(case, history, v)
-    result["final_state"] = accepted
-    result["termination_reason"] = "czm_nonconvergence"
-    return result
 end
 
 function tab_discharge_initial_soc(param, target_V)
@@ -191,118 +176,6 @@ function tab_discharge_initial_soc(param, target_V)
         end
     end
     return lo, ocv(lo)
-end
-
-function write_result_csv(case::JuBat.Case, result::AbstractDict, study, current)
-    mesh = case.mesh["thermal2D"]
-    path = study.setup.casedir
-    scale_L = case.param.scale.L
-    time = result["time [s]"]
-    temperature = result["thermal2D temperature at nodes [K]"]
-    voltage = result["cell voltage [V]"]
-    current_history = result["cell current [A]"]
-    open(joinpath(path, "mesh_nodes.csv"), "w") do io
-        println(io, "node_id,x_m,y_m")
-        for n in axes(mesh.node, 1)
-            println(io, join((n, mesh.node[n, 1] * scale_L, mesh.node[n, 2] * scale_L), ','))
-        end
-    end
-    open(joinpath(path, "mesh_elements.csv"), "w") do io
-        println(io, "elem_id,n1,n2,n3,n4")
-        for e in axes(mesh.element, 1)
-            println(io, e, ',', join(@view(mesh.element[e, :]), ','))
-        end
-    end
-    open(joinpath(path, "node_temperature_history.csv"), "w") do io
-        println(io, "time_s,", join(("n$n" for n in axes(temperature, 1)), ','))
-        for k in eachindex(time)
-            println(io, time[k], ',', join(@view(temperature[:, k]), ','))
-        end
-    end
-    gp_nodes = mesh.element[mesh.gs.ele, :]
-    gp_volume = JuBat.IntV(ones(length(mesh.gs.ele)), mesh)
-    open(joinpath(path, "discharge_history.csv"), "w") do io
-        println(io, "time_s,current_A,voltage_V,discharge_Ah,T_node_min_K,T_volume_mean_K,T_node_max_K,T_volume_std_K")
-        for k in eachindex(time)
-            T = @view temperature[:, k]
-            T_gp = vec(sum(mesh.gs.Ni .* T[gp_nodes]; dims=2))
-            T_mean = JuBat.IntV(T_gp, mesh) / gp_volume
-            T_std = sqrt(JuBat.IntV((T_gp .- T_mean).^2, mesh) / gp_volume)
-            println(io, join((time[k], current_history[k], voltage[k], time[k] * current / 3600,
-                minimum(T), T_mean, maximum(T), T_std), ','))
-        end
-    end
-
-    tab = case.param_dim.tab
-    tab_hA = tab.h * tab.area
-    ambient = case.param_dim.cell.T_amb
-    pos_groups = study.groups[1]
-    total_weight = sum(study.cooling_weights)
-    # hA 按跨耳拼接后的节点权重分配，焦耳热按每耳电流和自身电阻计算。
-    tab_power = (current / length(pos_groups))^2 * tab.length / (tab.sig_pos * tab.width * tab.thickness)
-    open(joinpath(path, "tab_windows.csv"), "w") do windows_io
-        open(joinpath(path, "tab_nodes.csv"), "w") do nodes_io
-            open(joinpath(path, "tab_heat_history.csv"), "w") do heat_io
-                println(windows_io, "tab_id,anchor_over_pi,window_start_over_pi,window_end_over_pi,width_m,length_m,node_count,cooling_share,hA_W_K")
-                println(nodes_io, "tab_id,node_id,cooling_share,hA_W_K")
-                println(heat_io, "time_s,tab_id,joule_heat_W,heat_removed_W")
-                for (ear, nodes) in enumerate(pos_groups)
-                    start_angle, end_angle = study.windows[ear] ./ π
-                    share = study.shares[ear]
-                    println(windows_io, join((ear, study.pos[ear] / π, start_angle, end_angle, tab.width,
-                        tab.length, length(nodes), share, tab_hA * share), ','))
-                    offsets = (study.offsets[ear] + 1):study.offsets[ear + 1]
-                    weights = study.cooling_weights[offsets] ./ total_weight
-                    for i in eachindex(nodes)
-                        println(nodes_io, join((ear, nodes[i], weights[i], tab_hA * weights[i]), ','))
-                    end
-                    for k in eachindex(time)
-                        Q_removed = tab_hA * sum(weights .* (temperature[nodes, k] .- ambient))
-                        println(heat_io, join((time[k], ear, tab_power, Q_removed), ','))
-                    end
-                end
-            end
-        end
-    end
-end
-
-function write_result_csv(case::JuBat.Case, result::AbstractDict, path::AbstractString)
-    time = result["time [s]"]
-    state = result["final_state"].mech
-    state.mechanics_initialized || error("放电结果缺少已接受的力学状态")
-    mesh = case.mesh["czm"]
-    damage = result["czm damage [0-1]"]
-    traction_n = result["czm traction normal [Pa]"]
-    traction_t = result["czm traction tangent [Pa]"]
-    separation_n = result["czm separation normal [m]"]
-    separation_t = result["czm separation tangent [m]"]
-    pcc = findall(e -> e.interface_type == :PE_PCC, mesh.cohesive_elements)
-    ncc = findall(e -> e.interface_type == :NE_NCC, mesh.cohesive_elements)
-    open(joinpath(path, "cohesive_history.csv"), "w") do io
-        println(io, "time_s,interface,D_max,traction_n_tensile_max_Pa,traction_t_abs_max_Pa")
-        for k in eachindex(time)
-            # 初始时间只定义未损伤种子，载荷从第一个接受的力学步开始。
-            iszero(time[k]) && continue
-            for (interface, indices) in ((:PE_PCC, pcc), (:NE_NCC, ncc))
-                D_max = maximum(@view damage[indices, k])
-                σ_max = max(0.0, maximum(@view traction_n[indices, k]))
-                τ_max = maximum(abs, @view traction_t[indices, k])
-                println(io, join((time[k], interface, D_max, σ_max, τ_max), ','))
-            end
-        end
-    end
-    open(joinpath(path, "final_cohesive_state.csv"), "w") do io
-        println(io, "time_s,coh_id,interface,x_m,y_m,D,D_visc,fractured,traction_n_Pa,traction_t_Pa,sep_n_m,sep_t_m")
-        for (j, elem) in enumerate(mesh.cohesive_elements)
-            nodes = vcat(elem.nodes_bottom, elem.nodes_top)
-            x = sum(mesh.node[nodes, 1]) / length(nodes) * case.param.scale.L
-            y = sum(mesh.node[nodes, 2]) / length(nodes) * case.param.scale.L
-            s = state.damage_states[j]
-            println(io, join((last(time), j, elem.interface_type, x, y, s.D, s.D_visc, s.fractured,
-                traction_n[j, end], traction_t[j, end], separation_n[j, end], separation_t[j, end]), ','))
-        end
-    end
-    return (pcc=count(i -> state.damage_states[i].D > 0, pcc), ncc=count(i -> state.damage_states[i].D > 0, ncc))
 end
 
 function select_tab_discharge_layouts(study_case, names)

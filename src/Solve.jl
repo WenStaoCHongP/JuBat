@@ -11,27 +11,42 @@ in seconds and volts when there are accepted states on both sides.
 and each subsequent accepted state. Treat its borrowed inputs as read-only.
 `retain_history=false` retains the initial and latest columns in the result.
 Enabled CZM advances with each accepted interval using its actual duration.
+Set `case.opt.output_dir` for CZM. Each call starts new mechanical CSV tables,
+with one initial row and consecutive accepted-step numbers across all phases.
 
 With a configured `CycleOption`, return a `CyclingResult`. The optional
 `mechanical_seed` initializes the cycle mechanics. The callbacks
 `phase_started(cycle, name, state)` and `phase_completed(cycle, name, result)`
 observe each executed phase. Treat the state passed to `phase_started` as
-read-only. An explicit `czm_snapshots` vector collects every executed phase.
+read-only.
 """
 function Solve(case::Case; kwargs...)
     case.opt.model == "thermal" &&
         throw(ArgumentError("Use solve_thermal for pure thermal cases."))
     cycle_opt = case.opt.cycle
-    if cycle_opt === nothing
-        return solve_segment(case, nothing; kwargs...)
+    cycle_opt === nothing && return solve_segment(case, nothing; kwargs...)
+    return with_mechanical_csv(case) do csv
+        solve_cycle(case, cycle_opt, csv; kwargs...)
     end
-    return solve_cycle(case, cycle_opt; kwargs...)
 end
 
 function solve_segment(case::Case, initial_state::Union{NamedTuple,Nothing};
-        return_final_state::Bool=false,
-        czm_snapshots::Union{Vector{CZMSnapshot},Nothing}=nothing, czm_cycle::Int=1,
-        czm_phase::String="unknown", phase_type::Union{Nothing,PhaseType}=nothing,
+        phase_type::Union{Nothing,PhaseType}=nothing, kwargs...)
+    return with_mechanical_csv(case) do csv
+        advance_segment(case, initial_state, csv, 1, mechanical_phase_name(phase_type); phase_type, kwargs...)
+    end
+end
+
+function mechanical_phase_name(phase_type)
+    phase_type === nothing && return "single"
+    phase_type === PHASE_DISCHARGE && return "discharge"
+    phase_type === PHASE_CHARGE && return "charge"
+    return "rest"
+end
+
+function advance_segment(case::Case, initial_state::Union{NamedTuple,Nothing},
+        mechanical_csv::Union{MechanicalCSV,Nothing}, cycle_index::Int, phase_name::String;
+        return_final_state::Bool=false, phase_type::Union{Nothing,PhaseType}=nothing,
         variables::Dict{String,Any}=Dict{String,Any}(),
         voltage_cutoff_tolerance_s::Union{Real,Nothing}=nothing, accepted_step_callback=nothing,
         retain_history::Bool=true)
@@ -196,11 +211,25 @@ function solve_segment(case::Case, initial_state::Union{NamedTuple,Nothing};
     end
     initial_macro_stress===nothing || write_macro_stress!(step_variables,1,initial_macro_stress)
     candidate=(y=copy(y0),mech=a.mech,t_global=phase_time_origin)
+    initial_csv = if mechanical_csv !== nothing && mechanical_csv.next_step == 0
+        prepare_mechanical_csv_step(case, a.mech, initial_macro_stress; cycle=cycle_index,
+            phase=phase_name, step=0, time_s=phase_time_origin, phase_time_s=0.0,
+            mechanical_dt_s=0.0, workspace=czm_workspace)
+    else
+        nothing
+    end
     Variable_update!(history,step_variables,v;debug_coupling=case.opt.debug_coupling)
     variables["history"]=history
     czm_workspace===nothing || (variables["czm_workspace"]=czm_workspace)
     variables["accepted"]=candidate
-    accepted_step_callback === nothing || accepted_step_callback(case, candidate, step_variables; initial=true)
+    initial_csv === nothing || publish_mechanical_csv_step!(mechanical_csv, initial_csv.tables)
+    if accepted_step_callback !== nothing
+        step_variables["thermal2D transferred charge"] = phase_budget.charge
+        step_variables["thermal2D collector dissipated energy"] = phase_budget.collector
+        step_variables["thermal2D contact dissipated energy"] = phase_budget.contact
+        add_step_callback_diagnostics!(step_variables, step_variables, case, initial_csv)
+        accepted_step_callback(case, candidate, step_variables; initial=true)
+    end
     y_old=candidate.y
     first_step=true
     if case.opt.jacobi == "constant"
@@ -289,7 +318,7 @@ function solve_segment(case::Case, initial_state::Union{NamedTuple,Nothing};
             a=variables["accepted"]
             candidate_mech=a.mech
             candidate_stress=nothing
-            prepared_snapshot=nothing
+            czm_result=nothing
             if czm_active
                 candidate_mech=deepcopy(a.mech)
                 mechanical_dt_s=h_used * case.param.scale.t0
@@ -299,19 +328,6 @@ function solve_segment(case::Case, initial_state::Union{NamedTuple,Nothing};
                         dt_seconds=mechanical_dt_s,
                         sample_time_seconds=phase_time_origin+(t_candidate-t0)*case.param.scale.t0,
                         czm_workspace=variables["czm_workspace"])
-                    step_variables = czm_output_to_variables(czm_result, step_variables;
-                        committed_states=candidate_mech.damage_states)
-                    δ_max_n_vals = [s.δ_max_n for s in candidate_mech.damage_states]
-                    step_variables["czm δ_max_n"] = [maximum(δ_max_n_vals)]
-                    step_variables["czm δ_mean_n"] = [mean(δ_max_n_vals)]
-
-                    if czm_snapshots !== nothing
-                        prepared_snapshot = CZMSnapshot(czm_result,candidate_mech,case.mesh["czm"],case.param;
-                            time_s=(t_candidate-t0) * case.param.scale.t0,
-                            mechanical_dt_s=mechanical_dt_s,cycle=czm_cycle,phase=czm_phase,
-                            method=case.opt.czm.iter_method,czm_model=case.opt.czm.model,
-                            plasticity=case.opt.czm.j2_plasticity,czm_workspace=variables["czm_workspace"])
-                    end
                 finally
                     timing_totals["czm"] += (time_ns() - t_czm_ns) * 1e-9
                 end
@@ -345,15 +361,25 @@ function solve_segment(case::Case, initial_state::Union{NamedTuple,Nothing};
                         candidate_reason = "voltage_cutoff_high"
                     end
                 end
-                # The operator still consumes its original assembly. Only the
-                # reported fields are synchronized here with committed mechanics.
-                for (key, value) in step_variables
-                    startswith(key, "czm ") && (output_variables[key] = value)
-                end
+            end
+
+            phase_time_s = (t_candidate-t0) * case.param.scale.t0
+            time_s = phase_time_origin + phase_time_s
+            prepared_csv = nothing
+            if czm_active
+                prepared_csv = prepare_mechanical_csv_step(case, candidate_mech, candidate_stress;
+                    cycle=cycle_index, phase=phase_name, step=mechanical_csv.next_step, time_s,
+                    phase_time_s, mechanical_dt_s, workspace=czm_workspace, result=czm_result)
+                # Report mechanics at the accepted right end. The operator
+                # quantities below still come from their actual assembly.
+                record_czm_output!(output_variables, czm_result, candidate_mech.damage_states)
+                δ_max_n_vals = [s.δ_max_n for s in candidate_mech.damage_states]
+                output_variables["czm δ_max_n"] = [maximum(δ_max_n_vals)]
+                output_variables["czm δ_mean_n"] = [mean(δ_max_n_vals)]
             end
 
             terminal = t_candidate == t_end || candidate_reason != "time_limit"
-            step_variables["time"]=t_candidate
+            output_variables["time"]=t_candidate
             record_history = !retain_history || case.opt.outputType == "auto" || t_candidate==RunTime[vt] || terminal
             if record_history
                 candidate_stress===nothing || write_macro_stress!(output_variables,1,candidate_stress)
@@ -361,8 +387,6 @@ function solve_segment(case::Case, initial_state::Union{NamedTuple,Nothing};
                     vt=min(vt+1,length(RunTime))
                 end
             end
-            prepared_snapshot===nothing || sizehint!(czm_snapshots,length(czm_snapshots)+1)
-
             # adjust time incremental step dt
             if !first_step && t_candidate==t_start+dt && case.opt.dtType == "auto"
                 if error_y < 0.5 * case.opt.dtThreshold
@@ -374,8 +398,8 @@ function solve_segment(case::Case, initial_state::Union{NamedTuple,Nothing};
                 end
             end
 
-            # Publish only after chemistry, mechanics, stress, history and snapshot preparation succeed.
-            candidate=(y=copy(y_new),mech=candidate_mech,t_global=phase_time_origin+(t_candidate-t0)*case.param.scale.t0)
+            # Publish only after chemistry, mechanics, stress and output preparation succeed.
+            candidate=(y=copy(y_new),mech=candidate_mech,t_global=time_s)
             prepared_K_old=copy(K_new);prepared_F_old=copy(F_new)
             prepared_contact_damage = if case.opt.czm.contact_resistance_enabled
                 # 右装配消费的旧接受损伤；不能替换成此后力学求得的candidate_mech损伤。
@@ -414,7 +438,7 @@ function solve_segment(case::Case, initial_state::Union{NamedTuple,Nothing};
                 v = v_next
             end
             variables["accepted"]=candidate
-            prepared_snapshot===nothing || push!(czm_snapshots,prepared_snapshot)
+            prepared_csv === nothing || publish_mechanical_csv_step!(mechanical_csv, prepared_csv.tables)
             T_nodes_carry=prepared_T_nodes
             y_old=candidate.y
             K_old=prepared_K_old; F_old=prepared_F_old
@@ -425,7 +449,10 @@ function solve_segment(case::Case, initial_state::Union{NamedTuple,Nothing};
             accepted_voltage=output_variables["cell voltage"]
             first_step=false
             termination_reason=candidate_reason
-            accepted_step_callback === nothing || accepted_step_callback(case, candidate, output_variables; initial=false)
+            if accepted_step_callback !== nothing
+                add_step_callback_diagnostics!(output_variables, step_variables, case, prepared_csv)
+                accepted_step_callback(case, candidate, output_variables; initial=false)
+            end
             terminal && break
         end
 
@@ -485,6 +512,36 @@ function solve_segment(case::Case, initial_state::Union{NamedTuple,Nothing};
         result["final_state"]=deepcopy(variables["accepted"])
     end
     return result
+end
+
+function add_step_callback_diagnostics!(output, assembled, case, prepared_csv)
+    # Endpoint observations keep their original keys. These values are from
+    # the actual right operator (the startup BE interval uses the initial operator).
+    for key in ("cell current", "cell voltage", "thermal2D element branch current",
+            "thermal2D q_mix_ne", "thermal2D q_mix_pe", "thermal2D q_contact",
+            "thermal2D collector power", "thermal2D contact power")
+        output["assembled " * key] = assembled[key]
+    end
+    if case.opt.foil_collection_enabled
+        output["assembled thermal2D q_foil_collection"] = assembled["thermal2D q_foil_collection"]
+        if case.opt.cool_method == "tab"
+            output["assembled thermal2D positive tab currents"] = assembled["thermal2D positive tab currents"]
+            output["assembled thermal2D negative tab currents"] = assembled["thermal2D negative tab currents"]
+        end
+    end
+    if case.opt.czm.contact_resistance_enabled
+        output["assembled thermal2D positive contact damage used"] = assembled["thermal2D positive contact damage used"]
+        output["assembled thermal2D negative contact damage used"] = assembled["thermal2D negative contact damage used"]
+    end
+    if prepared_csv !== nothing
+        (; D_max_GP, D_visc_GP_max, max_stress) = prepared_csv.diagnostics
+        if !ismissing(D_max_GP)
+            output["czm D_max_GP"] = D_max_GP
+            output["czm D_visc_GP_max"] = D_visc_GP_max
+        end
+        ismissing(max_stress) || (output["czm bulk_max_von_Mises [Pa]"] = max_stress)
+    end
+    return nothing
 end
 
 function initial_coupled_state(case::Case, t_global::Float64, mechanical_seed=nothing)

@@ -66,7 +66,16 @@ Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`th
 
 `Option` 与 `CzmOptions` 的字段、默认值和校验均以 [src/Option.jl](src/Option.jl) 为入口。常查项：`model`、`iter_method`、`max_iter/tol`、`load_steps`、`arc_length_alpha`、`viscous_enabled`、`viscous_tau`、`geo_nonlinear`、`winding_prestress`、`j2_plasticity`、`area_loss_enabled`、`continuous_feedback`。
 
-启用 CZM 后，每个正时长接受步都推进一次力学。求解使用当前试步的实际时长 `h_used * case.param.scale.t0`（秒），包括启动微步和截短的相位末步。相位起点读取初态或上相位末态，完成电热、力学和截止判定后才发布本步状态和历史快照。
+启用 CZM 后，每个正时长接受步都推进一次力学。求解使用当前试步的实际时长 `h_used * case.param.scale.t0`（秒），包括启动微步和截短的相位末步。算例在调用 `Solve(case)` 前显式设置 `case.opt.output_dir`。一次调用在该目录从 `step=0` 写一次全程初态，保留已有的界面损伤。此后每接受一步加一，跨相位和圈次连续编号。再次调用会覆盖该目录的六张力学表，需要保留两次结果时指定不同目录。
+
+| 文件 | 每个完整步可读取的结果 |
+|---|---|
+| `mechanical_steps.csv` | 圈号、相位、步号、累计时间、相位时间和实际步长（秒），以及求解方法、收敛诊断和场量峰值 |
+| `displacement.csv`、`bulk_stress.csv` | 按节点保存位移（m），按体单元保存应力分量与 von Mises 应力（Pa） |
+| `cohesive_damage.csv`、`cohesive_gp_history.csv` | 按界面单元及积分点保存损伤、黏性损伤、断裂标志、开度（m）、牵引力（Pa）和本构历史 |
+| `bulk_plastic_history.csv` | J2 模式下体单元各积分点的硬化变量 `kappa` |
+
+读取时先从 `mechanical_steps.csv` 选取完整步，再用 `cycle,phase,step` 关联场表。初态中尚未求解的物理量按实际可用性留空或不写场行。电压截止细分丢弃的试步和未收敛步均不占步号。`variables["accepted"]` 提供最后接受态，单次求解通过 `return_final_state=true` 返回独立终态。失败试步的重放使用 `save_czm_step_snapshot` 保存的诊断文件。[逐步输出实现](src/MechanicalCSV.jl) · [失败步回放](src/CzmSolve.jl)
 
 ### 极耳累计角与锚点范围
 

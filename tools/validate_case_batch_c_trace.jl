@@ -1,9 +1,6 @@
 using Serialization, LinearAlgebra
 include(joinpath(@__DIR__,"..","src","JuBat.jl"))
 using .JuBat
-const C_OUT = normpath(joinpath(@__DIR__,"..","output","validate_case_batch_c_trace"))
-mkpath(C_OUT)
-
 function mech_numbers(ms)
     ms === nothing && return nothing
     return (;u=copy(ms.u_prev), damage=map(s->Tuple(getfield(s,f) for f in fieldnames(typeof(s))),ms.damage_states),
@@ -15,12 +12,13 @@ end
 function numerical_result(result)
     Dict(k=>deepcopy(v) for (k,v) in result if !startswith(k,"timing ") && k!="final_state")
 end
-function fixture_c(kind; param=JuBat.ChooseCell("Jellyroll"))
+function fixture_c(kind; param=JuBat.ChooseCell("Jellyroll"), output_dir=mktempdir())
     p=param
     opt=JuBat.Option(model="SPMe",Nn=3,Ns=2,Np=3,Nrn=4,Nrp=4,
         thermalmodel="distributed2D",thermal_enabled=true,per_element_spme=true)
     opt.mechanicalmodel="none";opt.Current=t->0.5;opt.time=[0.0,0.03];opt.dt=[0.01,0.01];opt.dtType="constant"
     opt.czm.enabled=kind in ("gp","geo")
+    opt.output_dir=output_dir
     opt.czm.iter_method=kind=="gp" ? "gp_basic" : "basic"
     opt.czm.geo_nonlinear=kind=="geo";opt.czm.j2_plasticity=kind=="geo";opt.czm.winding_prestress=kind=="geo"
     c=JuBat.SetCase(p,opt)

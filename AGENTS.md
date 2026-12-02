@@ -30,7 +30,7 @@ JuBat：Julia 的 Jellyroll SPMe–二维热–CZM 耦合模型。此文件是�
 - 统一归一化：`t₀=3600 s`、`T_ref=298 K`、`L=t_PE+t_SP+t_NE`、`P_ref=φ_ref×I_typ`。网格面积无量纲，物理面积乘 `scale.L^2`；`scale.q=P_ref/L³`，电化学/热学不另加时间缩放。
 - `PE.E/NE.E` 是颗粒模量；`PE.E_coat/NE.E_coat` 是涂层宏观模量；连续层用各自 `E`。bulk 不作全叠合厚度加权；该加权仅用于参考尺度 `scale.E_coat`。不得恢复已废弃的 bulk `E_eff` 路径。
 - `SetCase` 归一化后冻结 `param`，保证装配缓存有效；缺失必需模量不得补零。界面参数属于 `CurrentCollector`（PCC/NCC），逐层模量经 `moduli_of`。
-- 会话 `variables["accepted"]` 只保存普通 `(y, mech, t_global)` 续算记录，`mech::MechState` 持有位移、损伤、塑性、预应力和参考节点。各物理模块负责求解有效性与收敛；主循环在候选计算和必要输出准备成功后赋值，失败不污染旧状态、历史或快照。力学 `mechanics_initialized` 记录是否真正完成过推进，恢复时必需历史不得重建补零。相位入口设置 `case.opt.time = [0.0 t_max]` 和 `case.opt.dt = dt_range`，退出（含异常）恢复两者原数组引用，`Solve` 直接读取这两项配置。启用 CZM 时，力学从上一次接受态出发，使用本候选的电热右端状态与实际步长（秒）。正时长步接受时同时发布力学状态，截止细分丢弃候选或求解失败时仍保留此前的接受态。`variables["history"]` 保存输出历史，`variables["czm_workspace"]` 仅为会话缓存，不进入物理 checkpoint。BC 每次求解入口计算，不缓存。
+- 会话 `variables["accepted"]` 只保存普通 `(y, mech, t_global)` 续算记录，`mech::MechState` 持有位移、损伤、塑性、预应力和参考节点。各物理模块负责求解有效性与收敛；主循环在候选计算和必要输出准备成功后赋值，未收敛或截止细分丢弃的候选步不发布状态或 CSV 记录。力学 `mechanics_initialized` 记录是否真正完成过推进，恢复时必需历史不得重建补零。相位入口设置 `case.opt.time = [0.0 t_max]` 和 `case.opt.dt = dt_range`，退出（含异常）恢复两者原数组引用，`Solve` 直接读取这两项配置。启用 CZM 时，力学从上一次接受态出发，使用本候选的电热右端状态与实际步长（秒）。正时长步接受时同时发布力学状态，截止细分丢弃候选或求解失败时仍保留此前的接受态。`variables["history"]` 保存输出历史，`variables["czm_workspace"]` 仅为会话缓存，不进入物理 checkpoint。BC 每次求解入口计算，不缓存。
 - 单次、半循环和完整循环统一调用 `Solve(case)`。`case.opt.cycle === nothing` 时使用算例初态，单次结果按需返回独立的 `final_state`。配置 `CycleOption` 时，相位层将上一段的 `PhaseResult.final_state` 交给下一段，继承浓度、温度、力学历史及全局时间。半循环在放电和第一次静置结束后返回两段结果，容量比与 SOH 按完整循环汇总。
 - 电流直接读取 `case.opt.Current`：相位作用域保存原函数，放电沿用原波形、充电仅反号、静置置零，退出（含异常）恢复原函数；不在步内改写 `opt.time/dt`。
 - 力学/CZM 直接继承热网格实际角节点；禁止独立 `nθ_czm` 或重造角度数组。`thermal_elem_map` 由共享角段的父子拓扑构造。
@@ -39,7 +39,7 @@ JuBat：Julia 的 Jellyroll SPMe–二维热–CZM 耦合模型。此文件是�
 - CZM 配置用 `opt.czm.*`；网格生成关键字仍为 `czm_enabled`。边界的外/内圈、起/终点与 a/b 特殊端点语义必须分别核对；CZM 与 bonded 路径保持同语义，计数按实际网格验证。
 - 未启用 CZM 时（`opt.czm.enabled=false`，建网用 `czm_enabled=false`），不设置 `opt.czm.contact_resistance_enabled`，沿用其默认关闭状态。只有同时启用 CZM 并以 `czm_enabled=true` 建立相应内聚力网格时，才可显式开启接触电阻反馈。启用 CZM 后，接触电阻反馈仍默认关闭。
 - CZM 启用物理时间黏性且 `opt.czm.viscous_tau > 0` 时，设置 `opt.czm.iter_method = "gp_basic"`，使损伤按每个接受时间步松弛一次。n20 固定黏性预设使用 `opt.czm.viscous_enabled = true`、`opt.czm.viscous_tau = 5.0`（秒）和 `gp_basic`；运行该预设时沿用这组配置。
-- 重放 CZM 非几何弧长失败步时，选用目标运行由 `save_czm_step_snapshot` 生成的原始快照（当前格式 v3），使用生成时的 Git 提交、`src/` 工作区状态、项目环境和 Julia 版本。历史快照回到生成它的版本与环境中重放；保存时随快照记录格式和来源，供复现核对。
+- 重放 CZM 非几何弧长失败步时，选用目标运行由 `save_czm_step_snapshot` 生成的原始快照（当前格式 v3），使用生成时的 Git 提交、`src/` 工作区状态、项目环境和 Julia 版本。既有失败步诊断文件回到生成它的版本与环境中重放；保存时随快照记录格式和来源，供复现核对。
 - `Current` 默认零电流，带载必须显式设置。`soh` 属于 `CyclingResult.soh`，不是单次求解 result 字典键。结果键、单位、CSV 列及有效状态语义属于公开契约。
 
 ## 3. 验证门与当前基线边界

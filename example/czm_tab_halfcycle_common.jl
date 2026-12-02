@@ -92,7 +92,8 @@ function write_tab_case_source_records(outdir, param, parameter_set, entry_scrip
         example_paths = ("example/$(basename(entry_script))", "example/$(basename(@__FILE__))",
             "example/czm_tab_discharge_csv.jl", "example/czm_tab_study_n20.jl",
             "example/czm_cycling_n20.jl", "example/cycling_csv_time.jl", "example/tab_count_layouts.jl")
-        for path in (example_paths..., "src/Solve.jl", "src/parameters/$(parameter_set).jl",
+        for path in (example_paths..., "src/JuBat.jl", "src/Solve.jl", "src/MechanicalCSV.jl", "src/CzmPostProcess.jl",
+                "src/parameters/$(parameter_set).jl",
                 "src/Option.jl", "src/SetCase.jl", "src/CallModel.jl",
                 "src/Jellyrollmodel.jl", "src/Parallelsolution.jl", "src/ThermalDistributed.jl",
                 "src/CouplingState.jl", "src/CzmSolveBasic.jl")

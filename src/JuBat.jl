@@ -23,6 +23,7 @@ include("P2D.jl")
 include("Parallelsolution.jl")
 include("Tools.jl")
 include("CallModel.jl")  # 模型调度：CallModel + CallModel_MultiSPMe
+include("MechanicalCSV.jl")
 include("Solve.jl")
 include("PostProcessing.jl")
 include("Materialmatrix.jl")
@@ -78,6 +79,4 @@ export CycleOption, PhaseType, PHASE_CHARGE, PHASE_REST, PHASE_DISCHARGE
 export PhaseResult, CycleResult, CyclingResult
 export solve_phase
 export compute_cs0_from_soc
-# Mechanical snapshots used by the cycling examples' CSV writers
-export CZMSnapshot
 end

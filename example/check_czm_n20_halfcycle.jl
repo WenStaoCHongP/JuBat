@@ -42,17 +42,6 @@ function export_state(outdir,label,state,case)
         println(io,"element_Dv_extrema=",extrema(s.D_visc for s in ms.damage_states))
         println(io,"element_fractured=",count(s->s.fractured,ms.damage_states))
     end
-    # A fresh MechState has no GP history; record that fact, never invent GP zeros.
-    if ms.gp_damage_states !== nothing
-        open(joinpath(outdir,label*"_gp.csv"),"w") do io
-            println(io,"cohesive,gp,interface,D,D_visc,fractured,delta_max_n,delta_max_t,delta_max_eff,accumulated_damage")
-            for k in axes(ms.gp_damage_states,1), g in axes(ms.gp_damage_states,2)
-                s=ms.gp_damage_states[k,g]
-                println(io,join((k,g,case.mesh["czm"].cohesive_elements[k].interface_type,
-                    s.D,s.D_visc,s.fractured,s.δ_max_n,s.δ_max_t,s.δ_max_eff,s.accumulated_damage),","))
-            end
-        end
-    end
 end
 
 function phase_metrics(case,label,r)
@@ -103,6 +92,8 @@ function main()
         n_theta=20,n_cycles=1,iter_method="gp_basic",tau_seconds="5",mixing_heat=mixing_heat,
         cell_type=cell_type,pcc_strength_Pa=pcc_strength_Pa)
     case=setup.case
+    case.opt.output_dir=outdir
+    write_cohesive_element_map(case,outdir)
     cycle_opt=setup.cycle_opt
     cycle_opt.half_cycle=true
     cycle_opt.verbose=false
@@ -129,7 +120,6 @@ function main()
         println(io,"Dimensional parameters:");dump(io,case.param_dim;maxdepth=8)
     end
     runtime=Dict{String,Any}()
-    snaps=JuBat.CZMSnapshot[]
     current_label=Ref(:discharge)
     summary=open(joinpath(outdir,"phase_summary.csv"),"w")
     println(summary,"phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,V_start_valid,V_end_valid,capacity_Ah,termination_reason,T_max_K,T_mean_end_K,D_max_element,D_mean_element,D_max_gp,Dv_max_gp,n_fractured_gp,hoop_min_Pa,hoop_max_Pa,shear_min_Pa,shear_max_Pa,recovered_element_vm_max_history_Pa,n_recorded_times")
@@ -152,14 +142,12 @@ function main()
     end
     try
         JuBat.Solve(case; mechanical_seed=setup.mechanical_seed, variables=runtime,
-            czm_snapshots=snaps, phase_started, phase_completed)
-        savebin(joinpath(outdir,"czm_snapshots.bin"),snaps)
+            phase_started, phase_completed)
         write(joinpath(outdir,"completion.txt"),"SUCCESS: discharge and rest1 only; no charge/rest2 run.\n")
     catch err
         if haskey(runtime,"accepted")
             savebin(joinpath(outdir,"last_accepted.bin"),runtime["accepted"])
         end
-        savebin(joinpath(outdir,"czm_snapshots.bin"),snaps)
         open(joinpath(outdir,"failure.txt"),"w") do io
             println(io,"phase=",current_label[])
             showerror(io,err,catch_backtrace());println(io)
@@ -170,4 +158,6 @@ function main()
     end
 end
 
-main()
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
+end

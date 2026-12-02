@@ -2,8 +2,8 @@
 Jellyroll 电池长循环仿真：多 SPMe 并行电化学-热-CZM 循环（文字结果 + CSV 导出）
 
 自由设定循环次数（JUBAT_CYCLES 环境变量，默认 5），一次运行产出后处理所需的
-全部 CSV（逐循环汇总 / 逐相位明细 / 选定循环逐元素全历史 / 选定循环场数据长表）。
-CSV 时间均为整个循环序列的绝对秒数；快照按真实 cycle/phase 映射，rest1/rest2 分开标记。
+全部 CSV（逐循环汇总、逐相位明细和每个已接受力学步的场数据）。
+CSV 时间为整个循环序列的绝对秒数，rest1/rest2 分开标记。
 原始求解器的重复时间记录原样保留，不合并或均分重建时间轴。
 
 界面参数直接以物理量赋给 param_dim.PCC（PE-PCC）和 param_dim.NCC（NE-NCC）：
@@ -15,8 +15,7 @@ geo/J2 成对关闭（D-B3-1）。
   JUBAT_CYCLES=<N>            总循环次数（默认 5）
   JUBAT_CZM_METHOD=<name>     求解方法（basic / gp_basic / arc_length）
   JUBAT_CZM_TAU_SECONDS=<s>   物理时间粘性 τ（设为 5 时 gp_basic + 粘性 = 稳健口径）
-  JUBAT_SNAPSHOT_CYCLES=<csv> 选定循环号逗号列表（如 1,5,10,30,50,100）→ 采全历史
-  JUBAT_EXPORT_FIELD_DATA=1   同时导出温度/位移/电流/损伤/牵引/应力/应变场数据长表（需 save_detailed）
+  JUBAT_EXPORT_FIELD_DATA=1   同时导出温度、电流和由位移恢复的应变长表
   JUBAT_RUN_TAG=<name>        输出目录子目录名（默认 debug_a0.9_gc2）
 
 网格信息（节点坐标/单元连接 CSV）不随本脚本导出——网格静态，需时用
@@ -25,7 +24,7 @@ geo/J2 成对关闭（D-B3-1）。
 
 推荐运行（100 循环 + 全历史导出）：
   JUBAT_CYCLES=100 JUBAT_CZM_METHOD=gp_basic JUBAT_CZM_TAU_SECONDS=5 \
-  JUBAT_SNAPSHOT_CYCLES=1,5,10,30,50,100 JUBAT_EXPORT_FIELD_DATA=1 \
+  JUBAT_EXPORT_FIELD_DATA=1 \
   JUBAT_RUN_TAG=long_run julia -t8 example/czm_cycling.jl
 
 日期：2026-09-14（2026-09-27 合并场数据导出、改为自由循环次数）
@@ -37,20 +36,12 @@ include(joinpath(@__DIR__, "../src/JuBat.jl"))
 using .JuBat
 include(joinpath(@__DIR__, "cycling_csv_time.jl"))
 
-# JUBAT_SNAPSHOT_CYCLES 解析（空=不采集全历史）
-function czm_snapshot_cycles()
-    raw = get(ENV, "JUBAT_SNAPSHOT_CYCLES", "")
-    isempty(raw) && return Set{Int}()
-    return Set(parse(Int, strip(x)) for x in split(raw, ","))
-end
-
-function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1800.0, rest2=600.0), dt_cycle=[1.0, 10.0])
-    run_tag = get(ENV, "JUBAT_RUN_TAG", "debug_a0.9_gc2")
-    outdir = joinpath(@__DIR__, "..", "output", "czm_cycling", run_tag)
+function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1800.0, rest2=600.0),
+        dt_cycle=[1.0, 10.0], outdir=joinpath(@__DIR__, "..", "output", "czm_cycling",
+            get(ENV, "JUBAT_RUN_TAG", "debug_a0.9_gc2")))
     mkpath(outdir)
 
     n_cycles = parse(Int, get(ENV, "JUBAT_CYCLES", "5"))
-    snapshot_cycles = czm_snapshot_cycles()
     export_field = get(ENV, "JUBAT_EXPORT_FIELD_DATA", "0") == "1"
 
     println("="^80)
@@ -120,6 +111,7 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     opt.debug_coupling = false
     opt.debug_log_path = joinpath(outdir, "simple_coupling_debug.log")
     opt.czm.enabled = true
+    opt.output_dir = outdir
     opt.czm.contact_resistance_enabled = true
     opt.czm.model = "mix"
     # 知识库研究基准：内圈自由、外圈全固定、起点不额外固定、终点全固定。
@@ -167,7 +159,6 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
         opt.czm.iter_method, opt.czm.geo_nonlinear, opt.czm.j2_plasticity,
         opt.czm.max_iter, opt.czm.tol, opt.czm.viscous_tau)
     println("  电流分流使用固定完整材料份额；启用不可逆损伤接触电阻反馈")
-    @printf("  全历史采集循环: %s\n", isempty(snapshot_cycles) ? "无" : sort(collect(snapshot_cycles)) |> x -> join(x, ","))
     @printf("  场数据长表: %s\n", export_field ? "导出" : "不导出")
 
     # ========================================================================
@@ -215,12 +206,7 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     println("OK: Jellyroll网格创建完成")
     @printf("  周向单元数 n_theta: %d / 总单元数 ne: %d / 总节点数 nT: %d\n", n_theta, ne, mesh_th.nlen)
 
-    # === 设定全局环境（快照循环门控） ===
-    if !isempty(snapshot_cycles)
-        ENV["JUBAT_SNAPSHOT_CYCLES"] = join(sort(collect(snapshot_cycles)), ",")
-    else
-        delete!(ENV, "JUBAT_SNAPSHOT_CYCLES")
-    end
+    write_cohesive_element_map(case, outdir)
 
     # ========================================================================
     # 3. 循环求解
@@ -323,13 +309,9 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     end
     println("\n  cycle_summary.csv / phase_summary.csv 已导出")
 
-    snapshot_rows = write_result_csv(case,outdir,result;cohesive_long=export_field)
-
     # --- 场数据长表导出（JUBAT_EXPORT_FIELD_DATA=1，需 save_detailed 求解） ---
     if export_field && !isempty(result.cycle_results)
         L = case.param.scale.L
-        δ_czm = case.param.scale.δ_czm
-        σ_czm = case.param.scale.σ_czm
 
         # node_temperature.csv（热节点，全相位逐时间步）
         open(joinpath(outdir, "node_temperature.csv"), "w") do f
@@ -344,20 +326,6 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
                     t = tvec[k]
                     for n in 1:size(raw, 1)
                         println(f, "$(cr.cycle_idx),$pname,$t,$n,$(raw[n, k])")
-                    end
-                end
-            end
-        end
-
-        # node_displacement.csv（力学节点，快照时刻）
-        if !isempty(result.czm_snapshots)
-            open(joinpath(outdir, "node_displacement.csv"), "w") do f
-                println(f, "cycle,phase,time_s,node_id,ux,uy")
-                for row in snapshot_rows
-                    s = row.snapshot
-                    nn = size(case.mesh["czm"].node, 1)
-                    for n in 1:nn
-                        println(f, "$(s.cycle),$(row.phase),$(row.time_s),$n,$(s.displacement[2n-1]*L),$(s.displacement[2n]*L)")
                     end
                 end
             end
@@ -381,41 +349,29 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
             end
         end
 
-        # element_stress.csv（相位末层分辨宏观应力：CZM bulk 单元，Pa）
-        open(joinpath(outdir, "element_stress.csv"), "w") do f
-            println(f, "cycle,phase,time_s,elem_id,sxx_Pa,syy_Pa,sxy_Pa,vm_Pa")
-            for cr in result.cycle_results, (pname, ph) in
-                    (("discharge", cr.discharge), ("rest1", cr.rest1),
-                     ("charge", cr.charge), ("rest2", cr.rest2))
-                ph === nothing && continue
-                sr = ph.solve_result
-                (sr === nothing || !haskey(sr, "diffusion stress xx [Pa]")) && continue
-                sxx = sr["diffusion stress xx [Pa]"][:, end]
-                syy = sr["diffusion stress yy [Pa]"][:, end]
-                sxy = sr["diffusion stress xy [Pa]"][:, end]
-                svm = sr["diffusion stress vonMises [Pa]"][:, end]
-                for e in eachindex(sxx)
-                    println(f, "$(cr.cycle_idx),$pname,$(ph.t_end),$e,$(sxx[e]),$(syy[e]),$(sxy[e]),$(svm[e])")
+        # Total strain is derived at element centers from complete displacement steps.
+        cm = case.mesh["czm"]
+        steps = completed_mechanical_steps(outdir)
+        rows = completed_mechanical_rows(outdir, "displacement.csv", steps;
+            fields=(:node => Int, :ux_m => Float64, :uy_m => Float64))
+        nn = size(cm.node, 1)
+        open(joinpath(outdir, "element_strain.csv"), "w") do io
+            println(io, "cycle,phase,step,time_s,elem_id,eps_xx,eps_yy,gam_xy")
+            written = 0
+            for (i, field) in enumerate(Iterators.partition(rows, nn))
+                step = steps[i]
+                length(field) == nn && all(row.step == step.step && row.node == n for (n, row) in enumerate(field)) ||
+                    error("Invalid displacement coverage for step $(step.step)")
+                u = reduce(vcat, ([row.ux_m / L, row.uy_m / L] for row in field))
+                exx, eyy, gxy = JuBat.recover_bulk_strain(cm.node, cm.bulk_element, u)
+                written += 1
+                for e in eachindex(exx)
+                    println(io, join((step.cycle, step.phase, step.step, step.time_s, e, exx[e], eyy[e], gxy[e]), ','))
                 end
             end
+            written == length(steps) || error("Missing complete displacement steps")
         end
-
-        # element_strain.csv（快照时刻单元中心总机械应变，无量纲；弹性应变=总应变−ε0）
-        if !isempty(result.czm_snapshots)
-            cm = case.mesh["czm"]
-            open(joinpath(outdir, "element_strain.csv"), "w") do f
-                println(f, "cycle,phase,time_s,elem_id,eps_xx,eps_yy,gam_xy")
-                for row in snapshot_rows
-                    s = row.snapshot
-                    exx, eyy, gxy = JuBat.recover_bulk_strain(cm.node, cm.bulk_element, s.displacement)
-                    for e in eachindex(exx)
-                        println(f, "$(s.cycle),$(row.phase),$(row.time_s),$e,$(exx[e]),$(eyy[e]),$(gxy[e])")
-                    end
-                end
-            end
-        end
-
-        println("  场数据长表已导出: node_temperature / node_displacement / element_currents / cohesive_damage / element_stress / element_strain")
+        println("  场数据长表已导出: node_temperature / element_currents / element_strain")
     end
 
     println()

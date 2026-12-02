@@ -159,7 +159,6 @@ function main()
     println("  工况: " * join(case_ids, ","))
 
     # 为每个工况采集第一圈的全历史。
-    ENV["JUBAT_SNAPSHOT_CYCLES"] = "1"
 
     mesh_data = nothing
     summaries = TabCaseSummary[]
@@ -282,6 +281,7 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
     opt.debug_coupling = false
     opt.debug_log_path = joinpath(casedir, "simple_coupling_debug.log")
     opt.czm.enabled = true
+    opt.output_dir = casedir
     opt.czm.contact_resistance_enabled = contact_resistance
     opt.czm.model = "mix"
     opt.czm.fix_inner = false
@@ -351,6 +351,7 @@ function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
     cycle_opt.save_detailed = true
     case.opt.cycle = cycle_opt
     try
+        write_cohesive_element_map(case, casedir)
         result = JuBat.Solve(case; mechanical_seed, variables=runtime)
     catch err
         status = "失败"
@@ -398,15 +399,9 @@ function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
                 end
             end
         end
-        snapshot_rows = write_result_csv(case,casedir,result)
-        if !isempty(result.czm_snapshots)
-            snaps = [row.snapshot for row in snapshot_rows]
-            t_abs = [row.time_s for row in snapshot_rows]
-            phase_of_snap(i) = snapshot_rows[i].phase
-        end
-        # —— 云图数据导出（Python 后处理契约，仿 run_boundary_current_clouds.jl）：
-        #    损伤最大时刻瞬态（损伤/温度/电流）+ 网格 + 极耳窗口节点 + 起始信息 manifest
-        if !isempty(result.czm_snapshots)
+        # Select the damage field from the complete accepted-step table.
+        steps = completed_mechanical_steps(casedir)
+        if length(steps) > 1
             L_scale = case.param.scale.L
             open(joinpath(casedir, "mesh_nodes.csv"), "w") do io
                 println(io, "node_id,x_m,y_m")
@@ -430,34 +425,42 @@ function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
                     println(io, "neg,$g,$n")
                 end
             end
-            # 选定时刻 = 全局损伤最大首次达到（≥0.999×终值，按绝对时间顺序）
-            Dmat = reduce(hcat, [s.damage for s in snaps])
-            gmax = vec(maximum(Dmat, dims = 1))
-            i_sel = findfirst(>=(0.999 * maximum(gmax)), gmax)
-            t_sel = t_abs[i_sel]
-            phase_sel = phase_of_snap(i_sel)
-            D_sel = Dmat[:, i_sel]
-            # 损伤起始 = 首个 max D>0.01 的快照；该时刻最深单元为起始位置
-            i_init = findfirst(>(0.01), gmax)
-            t_init = i_init === nothing ? NaN : t_abs[i_init]
-            e_init = i_init === nothing ? 0 : argmax(Dmat[:, i_init])
+            max_damage = maximum(row.D_max for row in @view steps[2:end])
+            selected = first(row for row in steps if row.step > 0 && row.D_max >= 0.999 * max_damage)
+            onset = findfirst(row -> row.step > 0 && row.D_max > 0.01, steps)
+            t_sel, phase_sel = selected.time_s, selected.phase
+            t_init = onset === nothing ? NaN : steps[onset].time_s
+            phase_init = onset === nothing ? "NA" : steps[onset].phase
+            damage_rows = completed_mechanical_rows(casedir, "cohesive_damage.csv", steps;
+                fields=(:element => Int, :D => Float64))
+            cm = case.mesh["czm"]
+            n_cohesive = length(cm.cohesive_elements)
+            D_sel = Float64[]
+            e_init = 0
+            read_steps = 0
+            for (i, field) in enumerate(Iterators.partition(damage_rows, n_cohesive))
+                step = steps[i]
+                length(field) == n_cohesive && all(row.step == step.step && row.element == e for (e, row) in enumerate(field)) ||
+                    error("Invalid cohesive damage coverage for step $(step.step)")
+                step.step == selected.step && append!(D_sel, (row.D for row in field))
+                onset === nothing || step.step != steps[onset].step || (e_init = argmax(row -> row.D, field).element)
+                read_steps += 1
+            end
+            read_steps == length(steps) || error("Missing complete cohesive damage steps")
             init_xy = if e_init == 0
                 (NaN, NaN)
             else
-                ns = vcat(case.mesh["czm"].cohesive_elements[e_init].nodes_bottom,
-                          case.mesh["czm"].cohesive_elements[e_init].nodes_top)
-                (sum(case.mesh["czm"].node[ns, 1]) / length(ns) * L_scale,
-                 sum(case.mesh["czm"].node[ns, 2]) / length(ns) * L_scale)
+                elem = cm.cohesive_elements[e_init]
+                ns = vcat(elem.nodes_bottom, elem.nodes_top)
+                (sum(cm.node[ns, 1]) / length(ns) * L_scale, sum(cm.node[ns, 2]) / length(ns) * L_scale)
             end
-            # Sample only the selected snapshot's real cycle/phase, including at phase seams.
-            selected = snaps[i_sel]
             ph = cycling_csv_phases(result)[(selected.cycle, selected.phase)]
             sr = ph.solve_result
             raw_T = sr["thermal2D temperature at nodes [K]"]
             raw_I = sr["thermal2D branch current ratio"]
             size(raw_T, 2) == size(raw_I, 2) || throw(DimensionMismatch("cloud field times differ"))
             tvec = cycling_csv_times(ph, size(raw_T, 2))
-            k_sel = argmin(abs.(tvec .- t_sel))
+            k_sel = only(findall(==(t_sel), tvec))
             node_T = raw_T[:, k_sel]
             elem_I = raw_I[:, k_sel]
             open(joinpath(casedir, "cloud_damage.csv"), "w") do io
@@ -485,9 +488,9 @@ function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
                                   ("theta_neg_over_pi", join(round.(case.param_dim.tab.theta_neg ./ π, digits = 3), ";")),
                                  ("W_mm", tc.W * 1e3), ("L_mm", tc.L * 1e3),
                                  ("t_sel_s", t_sel), ("phase_sel", phase_sel),
-                                 ("D_max", maximum(gmax)),
+                                 ("D_max", max_damage),
                                  ("t_init_s", t_init),
-                                 ("phase_init", i_init === nothing ? "NA" : phase_of_snap(i_init)),
+                                 ("phase_init", phase_init),
                                  ("init_coh_id", e_init), ("init_x_m", init_xy[1]),
                                  ("init_y_m", init_xy[2]),
                                  ("T_max_K", result.T_max[k]), ("status", "OK"))

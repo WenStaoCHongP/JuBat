@@ -9,7 +9,7 @@ Script 5: 全场耦合能量守恒检查
 
 using Printf, Plots, LinearAlgebra, Statistics
 
-include(joinpath(@__DIR__, "0_convergence_utils.jl"))
+include(joinpath(@__DIR__, "mesh_0_gci_utils.jl"))
 
 root_dir = abspath(joinpath(@__DIR__, "..", ".."))
 include(joinpath(root_dir, "src", "JuBat.jl"))
@@ -44,6 +44,7 @@ function main()
     opt.per_element_spme = true
 
     opt.czm.enabled = true
+    opt.output_dir = joinpath(root_dir, "output", "mesh_5_energy_conservation")
     opt.mechanicalmodel = "full"
     opt.czm.iter_method = "basic"
     opt.czm.load_steps = 10

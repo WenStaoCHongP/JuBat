@@ -31,6 +31,7 @@ function contact_case(; enabled=true)
     if enabled
         p.PCC.rho_contact, p.NCC.rho_contact = 2e-5, 3e-5
         o.czm.enabled=true
+        o.output_dir=mktempdir()
         o.czm.contact_resistance_enabled=true
     end
     c = JuBat.SetCase(p, o)

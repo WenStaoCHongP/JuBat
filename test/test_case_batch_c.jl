@@ -1,4 +1,4 @@
-using Test, Serialization
+using Test, Serialization, CSV
 include(joinpath(@__DIR__,"..","tools","validate_case_batch_c_trace.jl"))
 const OUT_C=normpath(joinpath(@__DIR__,"..","output","test_case_batch_c"))
 mkpath(OUT_C)
@@ -26,18 +26,21 @@ end
     @test fieldnames(JuBat.Case)==(:param_dim,:param,:opt,:mesh,:index)
     @test !(:contact in fieldnames(JuBat.MechState))
     for kind in ("gp","geo")
-        c=fixture_c(kind); rt=Dict{String,Any}(); shots=JuBat.CZMSnapshot[]
-        r=JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,0.03,nothing;dt_range=[0.01,0.01],variables=rt,czm_snapshots=shots)
+        c=fixture_c(kind); rt=Dict{String,Any}()
+        r=JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,0.03,nothing;dt_range=[0.01,0.01],variables=rt)
+        records=collect(CSV.File(joinpath(c.opt.output_dir,"mechanical_steps.csv")))
         times=vec(r.solve_result["time [s]"])
-        mechanical_dt=[shot.mechanical_dt_s for shot in shots]
-        @test [shot.time_s for shot in shots]==times[2:end]
+        mechanical_dt=[row.mechanical_dt_s for row in records[2:end]]
+        @test [row.time_s for row in records]==times
         @test mechanical_dt ≈ diff(times) rtol=0 atol=1e-15
         @test mechanical_dt ≈ [36e-6,0.01,0.01,0.009964] rtol=0 atol=1e-15
         a=r.final_state
         @test state_numbers(a)==state_numbers(rt["accepted"])
         @test a !== rt["accepted"] && a.y !== rt["accepted"].y && a.mech !== rt["accepted"].mech
-        @test length(shots)==4
-        @test shots[1].displacement !== a.mech.u_prev
+        @test [row.step for row in records]==collect(0:4)
+        displacement=CSV.File(joinpath(c.opt.output_dir,"displacement.csv"))
+        tail=filter(row->row.step==last(records).step,displacement)
+        @test [value for row in tail for value in (row.ux_m,row.uy_m)] ≈ a.mech.u_prev .* c.param.scale.L
         @test !isdefined(JuBat,:validate_mechanical_state)
         @test a.mech.mechanics_initialized
         @test_throws ArgumentError JuBat.solve_segment(c,(;a...,y=reshape(copy(a.y),:,1)))
@@ -72,14 +75,15 @@ end
     end
 end
 
-@testset "C real mechanical solver failure does not publish snapshots" begin
+@testset "C real mechanical solver failure publishes only the initial CSV state" begin
     c=fixture_c("geo");c.opt.czm.max_iter=1
     a=(y=JuBat.ModelInitialisation_MultiSPMe(c),mech=JuBat.MechState(c.mesh["czm"]),t_global=0.0)
     a.y[c.index["thermal2D temperature"]].=1.2
     before=state_numbers(a)
-    rt=Dict{String,Any}();shots=JuBat.CZMSnapshot[]
-    @test_throws "CZM solve did not converge" JuBat.solve_segment(c,a;variables=rt,czm_snapshots=shots)
-    @test isempty(shots)
+    rt=Dict{String,Any}()
+    @test_throws "CZM solve did not converge" JuBat.solve_segment(c,a;variables=rt)
+    row=only(CSV.File(joinpath(c.opt.output_dir,"mechanical_steps.csv")))
+    @test row.step==0 && row.time_s==a.t_global && ismissing(row.converged)
     @test state_numbers(rt["accepted"])==before
     @test state_numbers(a)==before
 end

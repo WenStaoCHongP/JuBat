@@ -92,9 +92,6 @@ mutable struct CyclingResult
     cycle_results::Vector{CycleResult}
     half_cycle::Union{Nothing, NamedTuple{(:discharge, :rest1), Tuple{PhaseResult, PhaseResult}}}
 
-    # CZM快照（用于CSV导出）
-    czm_snapshots::Vector{CZMSnapshot}
-
     # 最终状态
     final_mech::Any                     # 最终的 MechState（包含损伤/位移状态）
     initial_capacity::Float64           # 初始容量（第一个循环的放电容量）
@@ -107,7 +104,6 @@ function CyclingResult(n_cycles::Int)
         Int[], Float64[], Float64[], Float64[],
         Float64[], Float64[], Int[], Float64[], Float64[],
         CycleResult[], nothing,
-        CZMSnapshot[],    # czm_snapshots
         nothing,          # final_mech
         0.0,              # initial_capacity
         false             # soh_terminated
@@ -121,7 +117,16 @@ phase_voltage_label(value::Float64) = isfinite(value) ? string(round(value; digi
 # 2. 单阶段求解器
 # ========================================================================
 
-function solve_phase(case::Case, phase_type::PhaseType, t_max::Float64, initial_state::Union{NamedTuple,Nothing}; dt_range::Vector{Float64}=[1.0, 10.0], czm_snapshots::Union{Vector{CZMSnapshot},Nothing}=nothing, czm_cycle::Int=1, czm_phase::String=string(phase_type),variables::Dict{String,Any}=Dict{String,Any}())
+function solve_phase(case::Case, phase_type::PhaseType, t_max::Float64, initial_state::Union{NamedTuple,Nothing};
+        kwargs...)
+    return with_mechanical_csv(case) do csv
+        advance_phase(case, phase_type, t_max, initial_state, csv, 1, mechanical_phase_name(phase_type); kwargs...)
+    end
+end
+
+function advance_phase(case::Case, phase_type::PhaseType, t_max::Float64, initial_state::Union{NamedTuple,Nothing},
+        mechanical_csv::Union{MechanicalCSV,Nothing}, cycle_index::Int, phase_name::String;
+        dt_range::Vector{Float64}=[1.0, 10.0], variables::Dict{String,Any}=Dict{String,Any}())
     configured_current=case.opt.Current
     configured_dt=case.opt.dt
     configured_time=case.opt.time
@@ -155,9 +160,8 @@ function solve_phase(case::Case, phase_type::PhaseType, t_max::Float64, initial_
     else
         mean(s.D for s in phase_state.mech.damage_states)
     end
-    solve_result = solve_segment(case, phase_state; variables=variables,
-                                 czm_snapshots=czm_snapshots, czm_cycle=czm_cycle,
-                                 czm_phase=czm_phase, phase_type=phase_type)
+    solve_result = advance_segment(case, phase_state, mechanical_csv, cycle_index, phase_name;
+        variables, phase_type)
 
     reason = solve_result["termination_reason"]
     reason in ("time_limit", "phase_target_low", "phase_target_high") ||
@@ -198,10 +202,9 @@ end
 # 3. 循环求解器
 # ========================================================================
 
-function solve_cycle(case::Case, cycle_opt::CycleOption;
+function solve_cycle(case::Case, cycle_opt::CycleOption, mechanical_csv::Union{MechanicalCSV,Nothing};
         mechanical_seed=nothing, variables::Dict{String,Any}=Dict{String,Any}(),
-        phase_started=nothing, phase_completed=nothing,
-        czm_snapshots::Union{Vector{CZMSnapshot},Nothing}=nothing)
+        phase_started=nothing, phase_completed=nothing)
     if case.opt.czm.enabled
         case.mesh["czm"] # Enabled mechanics requires its real topology.
     end
@@ -219,20 +222,6 @@ function solve_cycle(case::Case, cycle_opt::CycleOption;
     first_active, second_active = charge_first ? (charge, discharge) : (discharge, charge)
     phases = half_cycle ? (discharge, rest1) :
         (first_active, rest1, second_active, (:rest2, PHASE_REST, cycle_opt.t_rest2, "静置2"))
-
-    # 2026-09-26 逐元素全历史导出：JUBAT_SNAPSHOT_CYCLES="1,5,10,30,50,100" 指定
-    # 采集逐机械步 CZMSnapshot 的循环号；其余循环不采集（仅逐循环/逐相位汇总 CSV）。
-    # 与 save_detailed 解耦：后者仍全程采集并额外保留 solve_result（内存不可行于百循环）。
-    all_phase_snapshots = half_cycle || save_detailed || czm_snapshots !== nothing
-    snapshot_cycles = if half_cycle || czm_snapshots !== nothing
-        Set{Int}()
-    else
-        czm_snapshot_cycles()
-    end
-    czm_snaps = czm_snapshots
-    if czm_snaps === nothing && haskey(case.mesh, "czm") && (all_phase_snapshots || !isempty(snapshot_cycles))
-        czm_snaps = CZMSnapshot[]
-    end
 
     # 初始化
     if verbose
@@ -263,13 +252,8 @@ function solve_cycle(case::Case, cycle_opt::CycleOption;
     initial_capacity = 0.0  # 初始放电容量（第一个循环结束后设置）
     soh_terminated = false  # SOH终止标志
 
-    # 循环主体（cycle_snaps 按循环号门控：仅选定循环采集全历史快照）
+    # 循环主体
     for cycle in 1:n_cycles
-        cycle_snaps = if all_phase_snapshots || cycle in snapshot_cycles
-            czm_snaps
-        else
-            nothing
-        end
         if verbose
             println("\n" * "-"^40)
             @printf("循环 %d/%d\n", cycle, n_cycles)
@@ -296,10 +280,9 @@ function solve_cycle(case::Case, cycle_opt::CycleOption;
                 is_rest && print("状态继承+锂扩散 ")
             end
             phase_started === nothing || phase_started(cycle, name, current_state)
-            phase_result = solve_phase(
-                case, phase_type, duration, current_state;
-                dt_range=cycle_opt.dt_cycle, variables=variables,
-                czm_snapshots=cycle_snaps, czm_cycle=cycle, czm_phase=string(name)
+            phase_result = advance_phase(
+                case, phase_type, duration, current_state, mechanical_csv, cycle, string(name);
+                dt_range=cycle_opt.dt_cycle, variables
             )
             setproperty!(cycle_result, name, phase_result)
             current_state = phase_result.final_state
@@ -342,29 +325,10 @@ function solve_cycle(case::Case, cycle_opt::CycleOption;
         end
     end
 
-    # Attach CZM snapshots to result
-    if czm_snaps !== nothing
-        result.czm_snapshots = czm_snaps
-    end
-
     result.final_mech = deepcopy(current_state.mech)
     if verbose && !half_cycle
         print_cycling_summary(result, initial_capacity, soh_terminated)
     end
     
     return result
-end
-
-
-# ========================================================================
-# 4. 辅助函数
-# ========================================================================
-
-
-
-# 2026-09-26 逐元素全历史导出：解析 JUBAT_SNAPSHOT_CYCLES（逗号分隔循环号，空=不采集）
-function czm_snapshot_cycles()
-    raw = get(ENV, "JUBAT_SNAPSHOT_CYCLES", "")
-    isempty(raw) && return Set{Int}()
-    return Set(parse(Int, strip(x)) for x in split(raw, ","))
 end

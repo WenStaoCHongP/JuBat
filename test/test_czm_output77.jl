@@ -1,8 +1,7 @@
-using Test, LinearAlgebra, Serialization, CSV, DelimitedFiles
+using Test, LinearAlgebra, Serialization, CSV
 
 include(joinpath(@__DIR__, "..", "src", "JuBat.jl"))
 using .JuBat
-include(joinpath(@__DIR__, "..", "example", "cycling_csv_time.jl"))
 
 const OUT77=normpath(joinpath(@__DIR__,"..","output","test_czm_output77"))
 
@@ -36,35 +35,41 @@ function output77_fixture(; viscous=true, factors=(1.05,1.05), method="gp_basic"
     force=copy(force)
     bc_dofs,bc_vals = JuBat.mechanical_boundary_dofs(boundary)
     force[bc_dofs] .= 0.0
-    options=JuBat.CzmOptions(iter_method=method,model=model,geo_nonlinear=geo,j2_plasticity=plasticity,
+    options=JuBat.CzmOptions(enabled=true,iter_method=method,model=model,geo_nonlinear=geo,j2_plasticity=plasticity,
         viscous_enabled=viscous,viscous_tau=5.0,tol=1e-8)
     result=JuBat.solve_czm_step(mesh, case.param, ms;
         czm=(;load=JuBat.MechanicalLoad(mesh;dT=z,Δsoc_n=z,Δsoc_p=z,
             F_ext=force,dt_seconds=1.0,sample_time_seconds=0.0),options=options,workspace=JuBat.CZMWorkspace(mesh,case.param),
             prestress=nothing,boundary=boundary,bc_dofs,bc_vals))
     case.mesh["czm"]=mesh
+    case.opt.czm=options
     (;case,mesh,ms,result,selected,options,boundary)
 end
 
-function output77_snapshot(f; time_s=1.0,cycle=1,phase="discharge")
-    JuBat.CZMSnapshot(f.result,f.ms,f.mesh,f.case.param;
-        time_s=time_s,mechanical_dt_s=1.0,cycle=cycle,phase=phase,
-        method=f.options.iter_method,czm_model=f.options.model,plasticity=f.options.j2_plasticity,
-        czm_workspace=JuBat.CZMWorkspace(f.mesh,f.case.param))
+function output77_prepare(f; time_s=1.0,stress=nothing)
+    JuBat.prepare_mechanical_csv_step(f.case,f.ms,stress;
+        cycle=1,phase="discharge",step=1,time_s,phase_time_s=time_s,mechanical_dt_s=1.0,
+        workspace=JuBat.CZMWorkspace(f.mesh,f.case.param),result=f.result)
 end
 
-function output77_csv_result(snaps)
-    phase=(t_start=7.0,duration=3.0)
-    (;cycle_results=[(cycle_idx=1,discharge=phase,rest1=nothing,charge=nothing,rest2=nothing)],
-        czm_snapshots=snaps)
+function output77_write(f, label;time_s=1.0,stress=nothing)
+    report=output77_prepare(f;time_s,stress)
+    directory=joinpath(OUT77,label)
+    f.case.opt.output_dir=directory
+    JuBat.with_mechanical_csv(f.case) do writer
+        JuBat.publish_mechanical_csv_step!(writer, report.tables)
+    end
+    return directory
 end
+
+output77_rows(directory,file) = collect(CSV.File(joinpath(directory,file*".csv")))
 
 output77_variables()=Dict{String,Union{Array{Float64},Float64}}()
 function output77_bytes(value)
     io=IOBuffer();serialize(io,value);take!(io)
 end
 
-@testset "77 CZM result and snapshot publication" begin
+@testset "77 CZM result and CSV publication" begin
 @testset "77 production viscous state must travel with its output" begin
     f=output77_fixture()
     @test f.result.converged
@@ -110,7 +115,8 @@ end
     partial=output77_fixture(;viscous=false,factors=(1.05,0.8))
     @test count(p->p.fractured,partial.ms.gp_damage_states[partial.selected,:]) == 1
     @test !partial.result.fractured[partial.selected]
-    @test !output77_snapshot(partial).fractured[partial.selected]
+    damage=output77_rows(output77_write(partial,"partial"),"cohesive_damage")
+    @test !damage[partial.selected].fractured
     for (method,geo) in (("basic",false),("gp_basic",false),("load_substep",false),
             ("arc_length",false),("arc_length",true))
         f=output77_fixture(;viscous=false,factors=(0.0,0.0),method=method,geo=geo)
@@ -121,24 +127,24 @@ end
     end
 end
 
-@testset "77 snapshot captures nonuniform current GP response without advancing history" begin
+@testset "77 CSV captures nonuniform current GP response without advancing history" begin
     f=output77_fixture(;viscous=false,factors=(0.01,0.8))
     before=output77_bytes(f.ms);result_before=output77_bytes(f.result)
-    s=output77_snapshot(f)
+    directory=output77_write(f,"nonuniform")
+    gp=filter(row->row.element==f.selected,output77_rows(directory,"cohesive_gp_history"))
+    damage=output77_rows(directory,"cohesive_damage")[f.selected]
+    displacement=read(joinpath(directory,"displacement.csv"))
     @test output77_bytes(f.ms) == before
     @test output77_bytes(f.result) == result_before
-    @test s.gp_damage_states[f.selected,1] !== f.ms.gp_damage_states[f.selected,1]
-    @test s.displacement !== f.result.displacement && s.damage !== f.result.damage
-    @test s.damage_visc !== f.result.damage_visc && s.fractured !== f.result.fractured
-    @test s.gp_separation_n[f.selected,1] != s.gp_separation_n[f.selected,2]
+    @test [row.D for row in gp]==[g.D for g in f.ms.gp_damage_states[f.selected,:]]
+    @test gp[1].separation_n_m != gp[2].separation_n_m
     ip=JuBat.collector_params(f.case.param,f.mesh.cohesive_elements[f.selected].interface_type)
-    @test s.gp_separation_n[f.selected,:] ≈ [0.01,0.8].*ip.δ_c
+    @test [row.separation_n_m for row in gp] ≈ [0.01,0.8].*ip.δ_c.*f.case.param.scale.δ_czm
     weights,_=JuBat.NCweight(2)
-    for (gp,element) in ((s.gp_separation_n,s.separation_n),(s.gp_separation_t,s.separation_t),
-            (s.gp_traction_n,s.traction_n),(s.gp_traction_t,s.traction_t))
-        @test vec(gp*weights/sum(weights)) ≈ element rtol=1e-14 atol=1e-14
+    for key in (:separation_n_m,:separation_t_m,:traction_n_Pa,:traction_t_Pa)
+        @test sum(weights .* [row[key] for row in gp])/sum(weights) ≈ damage[key] rtol=1e-14 atol=1e-14
     end
-    @test s.bulk_kappa === nothing && !s.plasticity
+    @test isempty(output77_rows(directory,"bulk_plastic_history")) && all(row->!row.plasticity_enabled,gp)
     vars=JuBat.czm_output_to_variables(f.result,output77_variables();committed_states=f.ms.damage_states)
     vars["czm damage"][1]=-1.0;vars["czm traction normal"][1]=-1.0
     @test output77_bytes(f.result) == result_before && output77_bytes(f.ms) == before
@@ -159,106 +165,103 @@ end
             F_ext=force,dt_seconds=1.0,sample_time_seconds=1.0),options=f.options,workspace=JuBat.CZMWorkspace(f.mesh,f.case.param),
             prestress=nothing,boundary=f.boundary,bc_dofs,bc_vals))
     current_f=(;f...,result=r)
-    current=output77_snapshot(current_f;time_s=2.0)
-    @test current.gp_separation_n[f.selected,2] < current.gp_damage_states[f.selected,2].δ_max_n
-    @test s.gp_damage_states[f.selected,2].δ_max_n == current.gp_damage_states[f.selected,2].δ_max_n
-    @test s.displacement != current.displacement
+    unloaded=output77_write(current_f,"unloaded";time_s=2.0)
+    current=only(filter(row->row.element==f.selected && row.gp==2,output77_rows(unloaded,"cohesive_gp_history")))
+    @test current.separation_n_m < current.delta_max_n_m
+    @test gp[2].delta_max_n_m == current.delta_max_n_m
+    current_displacement=output77_rows(unloaded,"displacement")
+    @test [x for row in current_displacement for x in (row.ux_m,row.uy_m)] !=
+        [x for row in output77_rows(directory,"displacement") for x in (row.ux_m,row.uy_m)]
+    @test read(joinpath(directory,"displacement.csv"))==displacement
     current_vars=JuBat.czm_output_to_variables(r,output77_variables();committed_states=f.ms.damage_states)
     @test only(current_vars["czm δ_max_eff"]) == maximum(p.δ_max_eff for p in f.ms.damage_states)
     @test maximum(current_vars["czm separation effective"]) < only(current_vars["czm δ_max_eff"])
     # The exact mechanical mesh is checked before the @inbounds COH loop.
     bad=deepcopy(current_f);resize!(bad.result.displacement,2);resize!(bad.ms.u_prev,2)
-    @test_throws DimensionMismatch output77_snapshot(bad)
+    @test_throws DimensionMismatch output77_prepare(bad)
     missing=deepcopy(current_f);missing.ms.gp_damage_states=nothing
-    @test_throws ArgumentError output77_snapshot(missing)
+    @test_throws ArgumentError output77_prepare(missing)
 end
 
 @testset "77 bulk kappa uses actual bulk GP history and independent topology" begin
     f=output77_fixture(;viscous=false,factors=(0.0,0.0),geo=true,plasticity=true)
     @test f.result.converged
-    s=output77_snapshot(f)
-    @test s.plasticity && s.bulk_kappa !== nothing
-    @test size(s.bulk_kappa) == (size(f.mesh.bulk_element,1),4)
-    @test s.bulk_kappa == map(p->p.kappa,f.ms.plastic_states)
-    @test size(s.bulk_kappa) != size(s.gp_damage_states)
+    directory=output77_write(f,"plastic")
+    bulk=output77_rows(directory,"bulk_plastic_history")
+    n=size(f.mesh.bulk_element,1)
+    @test [(r.bulk_elem_id,r.gp_id) for r in bulk]==[(e,g) for e in 1:n for g in 1:4]
+    @test all(r.kappa==f.ms.plastic_states[r.bulk_elem_id,r.gp_id].kappa for r in bulk)
+    @test length(bulk)!=length(f.ms.gp_damage_states)
+    @test only(output77_rows(directory,"mechanical_steps")).plasticity_enabled
     f.ms.plastic_states[1,1].kappa=0.25
-    @test s.bulk_kappa[1,1] == 0.0
+    @test first(output77_rows(directory,"bulk_plastic_history")).kappa == 0.0
     missing=deepcopy(f);missing.ms.plastic_states=nothing
-    @test_throws ArgumentError output77_snapshot(missing)
-    empty_bulk=deepcopy(s);empty_bulk.bulk_kappa=zeros(0,4)
-    @test_throws DimensionMismatch JuBat.check_czm_snapshot(empty_bulk)
+    @test_throws ArgumentError output77_prepare(missing)
+    empty_bulk=deepcopy(f);empty_bulk.ms.plastic_states=empty_bulk.ms.plastic_states[1:0,:]
+    @test_throws DimensionMismatch output77_prepare(empty_bulk)
 end
 
-@testset "77 actual shared CSV writer preserves original columns and explicit new sources" begin
+@testset "77 shared CSV writer exports dimensional responses and accepted histories" begin
     f=output77_fixture()
-    s=output77_snapshot(f)
-    result=output77_csv_result([s]);before=output77_bytes(f.ms)
-    out=joinpath(OUT77,"valid")
-    mapped=write_result_csv(f.case,out,result;cohesive_long=true)
-    @test only(mapped).time_s == 8.0
-    long=collect(CSV.File(joinpath(out,"cohesive_damage.csv")))
-    @test collect(propertynames(first(long)))[1:9] == [:cycle,:phase,:time_s,:coh_id,:D,:sep_n_m,:sep_t_m,:traction_n_Pa,:traction_t_Pa]
-    scale=f.case.param.scale;row=long[f.selected]
-    @test row.D == s.damage[f.selected] && row.D_visc == s.damage_visc[f.selected]
-    @test row.fractured == s.fractured[f.selected]
-    @test row.sep_n_m ≈ s.separation_n[f.selected]*scale.δ_czm
-    @test row.traction_n_Pa ≈ s.traction_n[f.selected]*scale.σ_czm
-    for (file,values) in (("damage",s.damage),("sep_n",s.separation_n.*scale.δ_czm),
-            ("sep_t",s.separation_t.*scale.δ_czm),("traction_n",s.traction_n.*scale.σ_czm),
-            ("traction_t",s.traction_t.*scale.σ_czm),("damage_visc",s.damage_visc))
-        data=readdlm(joinpath(out,"$(file)_history_cyc1.csv"),',',Float64;skipstart=1)
-        @test data[1,1] == 8.0
-        @test vec(data[1,2:end]) ≈ values
+    before=output77_bytes(f.ms)
+    stress=JuBat.compute_macro_stress(f.mesh,f.case.param,f.ms;plasticity=false)
+    out=output77_write(f,"valid";stress)
+    summary=only(output77_rows(out,"mechanical_steps"))
+    @test summary.time_s == summary.phase_time_s == summary.mechanical_dt_s == 1.0
+    @test summary.converged && summary.iterations==f.result.iterations
+    @test summary.residual_norm==f.result.residual_norm
+    long=output77_rows(out,"cohesive_damage")
+    @test collect(propertynames(first(long)))[1:6] == [:cycle,:phase,:step,:time_s,:phase_time_s,:mechanical_dt_s]
+    scale=f.case.param.scale
+    @test [row.element for row in long]==collect(eachindex(f.result.damage))
+    @test [row.D for row in long]==f.result.damage
+    @test [row.D_visc for row in long]==f.result.damage_visc
+    @test [row.fractured for row in long]==f.result.fractured
+    for (col,values) in ((:separation_n_m,f.result.separation_n.*scale.δ_czm),
+            (:separation_t_m,f.result.separation_t.*scale.δ_czm),
+            (:traction_n_Pa,f.result.traction_n.*scale.σ_czm),
+            (:traction_t_Pa,f.result.traction_t.*scale.σ_czm))
+        @test [row[col] for row in long] ≈ values
     end
-    gp=collect(CSV.File(joinpath(out,"cohesive_gp_history.csv")))
-    @test length(gp) == length(s.gp_damage_states)
-    @test [(r.coh_id,r.gp_id) for r in gp] == [(e,g) for e in axes(s.gp_damage_states,1) for g in axes(s.gp_damage_states,2)]
+    bulk=output77_rows(out,"bulk_stress")
+    @test [r.von_Mises_Pa for r in bulk] ≈ stress.vonMises.*scale.σ_czm
+    gp=output77_rows(out,"cohesive_gp_history")
+    accepted=f.ms.gp_damage_states
+    @test [(r.element,r.gp) for r in gp] == [(e,g) for e in axes(accepted,1) for g in axes(accepted,2)]
+    _,points=JuBat.NCweight(2)
     for r in gp
-        @test r.D_visc == s.gp_damage_states[r.coh_id,r.gp_id].D_visc
-        @test r.sep_n_m ≈ s.gp_separation_n[r.coh_id,r.gp_id]*scale.δ_czm
-        @test r.traction_n_Pa ≈ s.gp_traction_n[r.coh_id,r.gp_id]*scale.σ_czm
-        @test r.mechanical_dt_s == s.mechanical_dt_s
-        @test r.czm_model == s.czm_model && r.plasticity_enabled == s.plasticity
+        state=accepted[r.element,r.gp]
+        @test r.D_visc==state.D_visc && r.delta_max_n_m ≈ state.δ_max_n*scale.δ_czm
+        @test r.xi==points[r.gp]
+        @test r.mechanical_dt_s==summary.mechanical_dt_s
+        @test r.czm_model==f.options.model && !r.plasticity_enabled
     end
-    @test isempty(CSV.File(joinpath(out,"bulk_plastic_history.csv")))
+    @test isempty(output77_rows(out,"bulk_plastic_history"))
     @test output77_bytes(f.ms) == before
     previous=read(joinpath(out,"cohesive_damage.csv"))
-    bad=deepcopy(s);bad.converged=false
-    @test_throws ArgumentError write_result_csv(f.case,out,output77_csv_result([bad]);cohesive_long=true)
+    bad=deepcopy(f);bad.result.converged=false
+    @test_throws ArgumentError output77_prepare(bad)
     @test read(joinpath(out,"cohesive_damage.csv")) == previous
-    fresh=joinpath(OUT77,"invalid_fresh")
-    @test_throws ArgumentError write_result_csv(f.case,fresh,output77_csv_result([bad]))
-    @test !ispath(fresh)
-    malformed=deepcopy(s);malformed.gp_traction_n[1,1]=NaN
-    @test_throws ArgumentError write_result_csv(f.case,fresh,output77_csv_result([malformed]))
-    contradictory=deepcopy(s);contradictory.gp_traction_n[1,1]+=1.0
-    @test_throws ArgumentError write_result_csv(f.case,fresh,output77_csv_result([contradictory]))
-    missing=deepcopy(s);missing.plasticity=true
-    @test_throws ArgumentError write_result_csv(f.case,fresh,output77_csv_result([missing]))
-    zero=output77_fixture(;viscous=false,factors=(0.0,0.0))
-    other_rule=output77_snapshot(zero)
-    n=length(other_rule.damage)
-    other_rule.gp_damage_states=[JuBat.DamageState() for _ in 1:n, _ in 1:3]
-    other_rule.gp_points=JuBat.NCweight(3)[2]
-    other_rule.gp_separation_n=zeros(n,3);other_rule.gp_separation_t=zeros(n,3)
-    other_rule.gp_traction_n=zeros(n,3);other_rule.gp_traction_t=zeros(n,3)
-    @test JuBat.check_czm_snapshot(other_rule) === other_rule
-    @test_throws DimensionMismatch write_result_csv(zero.case,fresh,output77_csv_result([other_rule]))
-    @test !ispath(fresh)
-    plastic=output77_fixture(;viscous=false,factors=(0.0,0.0),geo=true,plasticity=true)
-    ps=output77_snapshot(plastic)
-    write_result_csv(plastic.case,joinpath(OUT77,"plastic"),output77_csv_result([ps]))
-    bulk=collect(CSV.File(joinpath(OUT77,"plastic","bulk_plastic_history.csv")))
-    @test length(bulk) == length(ps.bulk_kappa)
-    @test all(r.kappa == ps.bulk_kappa[r.bulk_elem_id,r.gp_id] for r in bulk)
+    malformed=deepcopy(f);malformed.ms.gp_damage_states[1,1].δ_max_n=NaN
+    @test_throws ArgumentError output77_prepare(malformed)
+    contradictory=deepcopy(f);contradictory.result.traction_n[1]+=1.0
+    @test_throws ArgumentError output77_prepare(contradictory)
+    no_plastic=deepcopy(f);no_plastic.case.opt.czm.j2_plasticity=true
+    @test_throws ArgumentError output77_prepare(no_plastic)
+    other_rule=deepcopy(f)
+    other_rule.ms.gp_damage_states=[JuBat.DamageState() for _ in eachindex(f.ms.damage_states), _ in 1:3]
+    @test_throws DimensionMismatch output77_prepare(other_rule)
+    @test_throws DimensionMismatch output77_prepare(f;stress=(;stress...,xx=Float64[]))
+    @test_throws ArgumentError output77_prepare(f;stress=(;stress...,xx=fill(NaN,length(stress.xx))))
 end
 
-@testset "77 Solve snapshots record every accepted interval in physical seconds" begin
+@testset "77 Solve CSV records every accepted interval in physical seconds" begin
     o=JuBat.Option(model="SPMe",Nn=3,Ns=2,Np=3,Nrn=4,Nrp=4,
         thermalmodel="distributed2D",thermal_enabled=true,per_element_spme=true)
     o.mechanicalmodel="none";o.Current=_ -> 0.5;o.time=[0.0,0.025]
     o.dt=[0.01,0.01];o.dtType="constant"
     o.czm.enabled=true;o.czm.iter_method="gp_basic"
+    o.output_dir=joinpath(OUT77,"solve")
     c=JuBat.SetCase(JuBat.ChooseCell("Jellyroll"),o)
     md=JuBat.jellyroll_collector_seed_mesh(c.param;nθ=8,gsorder=2,czm_enabled=true)
     c=JuBat.setup_thermal2D_mesh(c,md)
@@ -268,20 +271,24 @@ end
             md.czm_submesh.mesh_bonded.element,md.czm_submesh,c.param),
         czm=JuBat.mechanical_boundary_nodes(c.mesh["czm"],
             c.mesh["czm"].bulk_element,md.czm_submesh,c.param))
-    shots=JuBat.CZMSnapshot[];rt=Dict{String,Any}()
-    result=JuBat.Solve(c;czm_snapshots=shots,variables=rt,return_final_state=true)
+    rt=Dict{String,Any}()
+    result=JuBat.Solve(c;variables=rt,return_final_state=true)
+    records=output77_rows(c.opt.output_dir,"mechanical_steps")
     times=vec(result["time [s]"])
-    mechanical_seconds=[s.mechanical_dt_s for s in shots]
-    @test [s.time_s for s in shots]==times[2:end]
+    mechanical_seconds=[r.mechanical_dt_s for r in records[2:end]]
+    @test [r.time_s for r in records]==times
     @test mechanical_seconds ≈ diff(times) rtol=0 atol=1e-15
     @test mechanical_seconds ≈ [36e-6,0.01,0.01,0.004964] rtol=0 atol=1e-15
     @test sum(mechanical_seconds) ≈ 0.025 rtol=16eps(Float64)
-    @test shots[end].time_s == 0.025
+    @test last(records).time_s == 0.025
     @test result["final_state"].t_global == 0.025
-    @test all(s.czm_model==o.czm.model && s.bulk_kappa===nothing for s in shots)
+    @test all(r.czm_model==o.czm.model && !r.plasticity_enabled for r in records)
+    @test isempty(output77_rows(c.opt.output_dir,"bulk_plastic_history"))
     accepted_before=output77_bytes(rt["accepted"])
-    shots[end].displacement[1]+=1.0
-    shots[end].gp_damage_states[1,1].D=0.5
+    displacement=filter(r->r.step==last(records).step,output77_rows(c.opt.output_dir,"displacement"))
+    @test [value for row in displacement for value in (row.ux_m,row.uy_m)] ≈ result["final_state"].mech.u_prev.*c.param.scale.L
+    result["final_state"].mech.u_prev[1]+=1.0
+    result["final_state"].mech.gp_damage_states[1,1].D=0.5
     @test output77_bytes(rt["accepted"]) == accepted_before
 end
 end
