@@ -21,7 +21,7 @@ end
 
 # The two cycling examples share the physical snapshot tables and their units.
 # Validate all rows before opening files, so a failed result never becomes a physical CSV.
-function write_czm_snapshot_csv(result, case, outdir; cohesive_long=false)
+function write_result_csv(case::JuBat.Case, outdir::AbstractString, result; cohesive_long=false)
     rows = cycling_csv_snapshots(result)
     isempty(rows) && return rows
     mesh = case.mesh["czm"]

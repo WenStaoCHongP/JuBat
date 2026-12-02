@@ -36,21 +36,21 @@ function tab_charge_case2(outdir=joinpath("D:/OneDrive/Desktop/output/data", "cz
         CZM_max_iter=opt.czm.max_iter, CZM_update_interval=opt.czm.update_interval,
         mix=opt.mix, contact_resistance=opt.czm.contact_resistance_enabled,
         foil_collection=opt.foil_collection_enabled, foil_negative_return=opt.foil_collection_negative_return)
-    write_tab_charge_record(joinpath(outdir, "run_config.csv"), cfg)
+    write_result_csv(joinpath(outdir, "run_config.csv"), cfg)
     write_tab_case_source_records(outdir, p, parameter_set, @__FILE__)
     root = dirname(@__DIR__)
     open(joinpath(outdir, "source_identity.txt"), "a") do io
         println(io, "HEAD ", readchomp(Cmd(`git rev-parse HEAD`; dir=root)))
         print(io, read(Cmd(`git status --short -- src example Project.toml Manifest.toml`; dir=root), String))
     end
-    write_tab_halfcycle_windows(case, seed.theta, casedir)
+    write_result_csv(case, seed.theta, casedir)
     println("结果目录：", abspath(outdir))
     @printf("SOC=%.3f；平衡 OCV=%.9f V；I=%.1f A；充电上限=%.2f V\n", initial_soc, initial_ocv, current, p.cell.v_h)
     flush(stdout)
 
     variables = Dict{String,Any}()
     result = try
-        with_tab_discharge_csv(case, casedir; charge=true) do callback
+        write_result_csv(case, casedir; charge=true) do callback
             JuBat.Solve(case; phase_type=JuBat.PHASE_CHARGE, variables,
                 accepted_step_callback=callback, retain_history=false)
         end
@@ -108,11 +108,11 @@ function summarize_tab_charge(outdir, casedir, reason, accepted_time, cfg)
         theta_p_surface_min=last_row.theta_p_surface_min, theta_p_surface_max=last_row.theta_p_surface_max,
         first_damage_before_s=onset === nothing ? "" : time[onset-1],
         first_damage_after_s=onset === nothing ? "" : time[onset])
-    write_tab_charge_record(joinpath(outdir, "tab_charge_summary.csv"), summary)
+    write_result_csv(joinpath(outdir, "tab_charge_summary.csv"), summary)
     @printf("%s | %.6f s | %.6f V | %.6f Ah | %s\n", cfg.layout, accepted_time, last(voltage), last(capacity), reason)
 end
 
-function write_tab_charge_record(path, fields)
+function write_result_csv(path::AbstractString, fields)
     open(path, "w") do io
         println(io, join(keys(fields), ','))
         println(io, join(values(fields), ','))

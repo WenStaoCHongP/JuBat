@@ -324,7 +324,7 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     end
     println("\n  cycle_summary.csv / phase_summary.csv 已导出")
 
-    snapshot_rows = write_czm_snapshot_csv(result,case,outdir;cohesive_long=export_field)
+    snapshot_rows = write_result_csv(case,outdir,result;cohesive_long=export_field)
 
     # --- 场数据长表导出（JUBAT_EXPORT_FIELD_DATA=1，需 save_detailed 求解） ---
     if export_field && !isempty(result.cycle_results)

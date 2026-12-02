@@ -54,19 +54,19 @@ function tab_discharge_study(; layouts=nothing,
             n_theta, phase_times, initial_soc, dt_range, mixing_heat, contact_resistance, parameter_set)
         (; case, casedir) = setup
         if index == 1
-            write_tab_discharge_config(outdir, case.param_dim, n_theta, dt_range, cutoff_tolerance_s, t_end, seed.theta;
+            write_result_csv(outdir, case.param_dim, n_theta, dt_range, cutoff_tolerance_s, t_end, seed.theta;
                 study_case, interface_scale, mixing_heat=case.opt.mix,
                 contact_resistance=case.opt.czm.contact_resistance_enabled,
                 parameter_set, initial_ocv_target)
         end
-        write_tab_halfcycle_windows(case, seed.theta, casedir)
+        write_result_csv(case, seed.theta, casedir)
         case.opt.Current = _ -> current
         case.opt.time = [0.0 Float64(t_end)]
         case.opt.dt = dt_range
         variables = Dict{String,Any}()
         status = "complete"
         result = try
-            with_tab_discharge_csv(case, casedir) do callback
+            write_result_csv(case, casedir) do callback
                 JuBat.Solve(case; return_final_state=true, phase_type=JuBat.PHASE_DISCHARGE,
                     variables, voltage_cutoff_tolerance_s=cutoff_tolerance_s,
                     accepted_step_callback=callback, retain_history=false)
@@ -119,7 +119,7 @@ function tab_discharge_study(; layouts=nothing,
     return outdir
 end
 
-function write_tab_discharge_config(outdir, param, n_theta, dt_range, cutoff_tolerance_s, t_end, theta;
+function write_result_csv(outdir::AbstractString, param, n_theta, dt_range, cutoff_tolerance_s, t_end, theta;
         study_case=:case1, interface_scale=1.0, mixing_heat, contact_resistance=true, parameter_set="Jellyroll_pyecn",
         initial_ocv_target=TAB_CASE_VOLTAGE_LIMITS.high)
     open(joinpath(outdir, "run_config.csv"), "w") do io
@@ -193,7 +193,7 @@ function tab_discharge_initial_soc(param, target_V)
     return lo, ocv(lo)
 end
 
-function write_tab_discharge_thermal_csv(case, result, study, current)
+function write_result_csv(case::JuBat.Case, result::AbstractDict, study, current)
     mesh = case.mesh["thermal2D"]
     path = study.setup.casedir
     scale_L = case.param.scale.L
@@ -266,7 +266,7 @@ function write_tab_discharge_thermal_csv(case, result, study, current)
     end
 end
 
-function write_tab_discharge_cohesive_csv(case, result, path)
+function write_result_csv(case::JuBat.Case, result::AbstractDict, path::AbstractString)
     time = result["time [s]"]
     state = result["final_state"].mech
     state.mechanics_initialized || error("放电结果缺少已接受的力学状态")

@@ -1,6 +1,6 @@
 # Each field table is keyed by step. The scalar history is flushed last and acts
 # as the list of complete steps if the writer itself is interrupted.
-function with_tab_discharge_csv(run, case, directory; charge=false)
+function write_result_csv(run, case::JuBat.Case, directory::AbstractString; charge=false)
     thermal = case.mesh["thermal2D"]
     czm = case.mesh["czm"]
     submesh = czm.czm_submesh
@@ -23,7 +23,7 @@ function with_tab_discharge_csv(run, case, directory; charge=false)
               e.nodes_top..., e.length * scale.L) for (i, e) in enumerate(czm.cohesive_elements))))
         open(joinpath(directory, name * ".csv"), "w") do io
             println(io, header)
-            discharge_csv_rows(io, rows)
+            write_result_csv(io, rows)
         end
     end
     history_name = charge ? "charge_history" : "discharge_history"
@@ -105,8 +105,8 @@ function with_tab_discharge_csv(run, case, directory; charge=false)
             mix_p = vec(assembly["thermal2D q_mix_pe"]) .* scale.q
             contact = vec(assembly["thermal2D q_contact"]) .* scale.q
             all(isfinite, foil) && all(isfinite, temperatures) || error("invalid thermal output")
-            discharge_csv_rows(streams.temperature, ((step, t, i, T) for (i, T) in enumerate(temperatures)))
-            discharge_csv_rows(streams.elements, ((step, t, i, element_T[i], branch[i],
+            write_result_csv(streams.temperature, ((step, t, i, T) for (i, T) in enumerate(temperatures)))
+            write_result_csv(streams.elements, ((step, t, i, element_T[i], branch[i],
                 equipotential_return ? -branch[i] : missing, theta_n[i], theta_p[i],
                 avg_n[i], avg_p[i], soc_n[i], soc_p[i], foil[i], mix_n[i], mix_p[i], contact[i]) for i in eachindex(areas)))
             tab_heat = 0.0
@@ -123,20 +123,20 @@ function with_tab_discharge_csv(run, case, directory; charge=false)
                 cooling = group_cooling(groups, temperatures)
                 tab_heat += sum(power)
                 tab_cooling += sum(cooling)
-                discharge_csv_rows(streams.tabs, ((step, t, polarity, i, weld[i], power[i], cooling[i]) for i in eachindex(weld)))
+                write_result_csv(streams.tabs, ((step, t, polarity, i, weld[i], power[i], cooling[i]) for i in eachindex(weld)))
             end
             mech = state.mech
             states = mech.damage_states
-            discharge_csv_rows(streams.damage, ((step, t, i, d.D, d.D_visc, d.fractured) for (i, d) in enumerate(states)))
+            write_result_csv(streams.damage, ((step, t, i, d.D, d.D_visc, d.fractured) for (i, d) in enumerate(states)))
             D_gp_max = D_visc_gp_max = max_vm = missing
             if mech.mechanics_initialized
                 stress = JuBat.compute_macro_stress(czm, case.param, mech; plasticity=case.opt.czm.j2_plasticity)
                 σ = scale.σ_czm
                 max_vm = maximum(stress.vonMises) * σ
-                discharge_csv_rows(streams.bulk, ((step, t, i, stress.xx[i]*σ, stress.yy[i]*σ,
+                write_result_csv(streams.bulk, ((step, t, i, stress.xx[i]*σ, stress.yy[i]*σ,
                     stress.xy[i]*σ, stress.vonMises[i]*σ) for i in eachindex(stress.xx)))
                 u = mech.u_prev
-                discharge_csv_rows(streams.displacement,
+                write_result_csv(streams.displacement,
                     ((step, t, i, u[2i-1]*scale.L, u[2i]*scale.L) for i in axes(czm.node, 1)))
                 gaps = JuBat.cohesive_gp_separations(czm, u, case.param; czm_workspace=workspace)
                 D_gp_max = maximum(d -> d.D, mech.gp_damage_states)
@@ -146,12 +146,12 @@ function with_tab_discharge_csv(run, case, directory; charge=false)
                     d = mech.gp_damage_states[i, g]
                     dn, dtan = gaps.separation_n[i, g], gaps.separation_t[i, g]
                     traction, _, _ = JuBat.cohesive_response(laws[i], (dn, dtan), d, frozen)
-                    discharge_csv_rows(streams.gp, ((step, t, i, g, d.D, d.D_visc, d.fractured,
+                    write_result_csv(streams.gp, ((step, t, i, g, d.D, d.D_visc, d.fractured,
                         dn * scale.δ_czm, dtan * scale.δ_czm, traction[1] * σ, traction[2] * σ),))
                 end
             end
             surface = charge ? (extrema(theta_n)..., extrema(theta_p)...) : ()
-            discharge_csv_rows(streams.history, ((step, t, dt, current, assembly["cell voltage"] * scale.phi,
+            write_result_csv(streams.history, ((step, t, dt, current, assembly["cell voltage"] * scale.phi,
                 amp_hours, mean_T, std_T, max_T, hotspot, sum(foil .* volumes), tab_heat, tab_cooling,
                 mech.mechanics_initialized, maximum(d -> d.D, states), D_gp_max, D_visc_gp_max,
                 count(i -> states[i].D > 0, pcc), count(i -> states[i].D > 0, ncc),
@@ -170,7 +170,7 @@ function with_tab_discharge_csv(run, case, directory; charge=false)
     end
 end
 
-function discharge_csv_rows(io, rows)
+function write_result_csv(io::IO, rows)
     for row in rows
         join(io, (ismissing(x) ? "" : x for x in row), ',')
         println(io)

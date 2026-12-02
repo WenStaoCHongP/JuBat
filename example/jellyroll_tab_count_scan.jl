@@ -37,17 +37,17 @@ function tab_count_case(fractions, duration, ntheta)
     return (; case, submesh=seed.czm_submesh, groups, fractions, windows, anchors, window_fractions)
 end
 
-function write_count_tab_data(setup, solved, path)
+function write_result_csv(setup::NamedTuple, solved::NamedTuple, path::AbstractString)
     p = setup.case.param_dim
     node_offsets = [0; cumsum(length.(setup.groups))]
-    write_position_csv(joinpath(path, "tab_window.csv"),
+    write_result_csv(joinpath(path, "tab_window.csv"),
         "tab,design_arc_fraction,start_arc_fraction,end_arc_fraction,anchor_over_pi,start_over_pi,end_over_pi,width_m,length_m,node_count,hA_W_K",
         ((j, setup.fractions[j], setup.window_fractions[j]..., setup.anchors[j] / π, (setup.windows[j] ./ π)...,
             p.tab.width, p.tab.length, length(g), solved.hA * sum(solved.weights[node_offsets[j]+1:node_offsets[j+1]]))
             for (j, g) in enumerate(setup.groups)))
-    write_position_csv(joinpath(path, "tab_nodes.csv"), "tab,node_id,cooling_share",
+    write_result_csv(joinpath(path, "tab_nodes.csv"), "tab,node_id,cooling_share",
         ((j, node, solved.weights[node_offsets[j]+k]) for (j, g) in enumerate(setup.groups) for (k, node) in enumerate(g)))
-    write_position_csv(joinpath(path, "tab_heat_history.csv"), "time_s,tab,current_A,joule_heat_W,cooling_W",
+    write_result_csv(joinpath(path, "tab_heat_history.csv"), "time_s,tab,current_A,joule_heat_W,cooling_W",
         ((solved.time[i], j, solved.ear_current, solved.ear_heat,
             solved.hA * sum(solved.weights[node_offsets[j]+k] * (solved.T[node, i] - p.cell.T_amb)
                            for (k, node) in enumerate(g)))
@@ -65,7 +65,7 @@ function jellyroll_tab_count_scan(; duration=3600.0, ntheta=20,
     mkpath(outdir)
     first_case = last(first(setups)).case
     p, opt = first_case.param_dim, first_case.opt
-    write_position_csv(joinpath(outdir, "scan_config.csv"),
+    write_result_csv(joinpath(outdir, "scan_config.csv"),
         "parameter_set,initial_SOC,C_rate,current_A,time_limit_s,cutoff_V,dt_min_s,dt_max_s,ntheta,total_positive_width_m,n_negative,mix,czm,contact_resistance,foil_collection",
         [("Jellyroll", 1, 1, p.cell.I1C, duration, p.cell.v_l, opt.dt..., ntheta, TAB_COUNT_WIDTH, 0,
             opt.mix, opt.czm.enabled, opt.czm.contact_resistance_enabled, opt.foil_collection_enabled)])
@@ -76,7 +76,7 @@ function jellyroll_tab_count_scan(; duration=3600.0, ntheta=20,
             println(name, "  s/L=", setup.fractions)
             path = joinpath(outdir, name)
             solved = solve_tab_layout(setup.case, setup.submesh, setup.groups, path)
-            write_count_tab_data(setup, solved, path)
+            write_result_csv(setup, solved, path)
             println(io, join((name, count, setup.case.param_dim.tab.width, TAB_COUNT_WIDTH, solved.hA, solved.tab_heat,
                 solved.termination, solved.t_end, solved.end_voltage, solved.cutoff...,
                 solved.mean_end, solved.std_end, solved.peak, solved.peak_time, solved.hotspot_node), ','))

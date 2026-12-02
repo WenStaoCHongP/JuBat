@@ -397,7 +397,7 @@ function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
                 end
             end
         end
-        snapshot_rows = write_czm_snapshot_csv(result,case,casedir)
+        snapshot_rows = write_result_csv(case,casedir,result)
         if !isempty(result.czm_snapshots)
             snaps = [row.snapshot for row in snapshot_rows]
             t_abs = [row.time_s for row in snapshot_rows]

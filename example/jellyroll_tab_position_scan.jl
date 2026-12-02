@@ -66,7 +66,7 @@ function tab_discharge_parameters(duration)
     return p, opt
 end
 
-function write_position_csv(path, header, rows)
+function write_result_csv(path::AbstractString, header::AbstractString, rows)
     open(path, "w") do io
         println(io, header)
         for row in rows
@@ -75,19 +75,19 @@ function write_position_csv(path, header, rows)
     end
 end
 
-function write_position_mesh(path, prefix, mesh, L)
-    write_position_csv(joinpath(path, prefix * "_nodes.csv"), "node_id,x_m,y_m",
+function write_result_csv(path::AbstractString, prefix::AbstractString, mesh, L::Real)
+    write_result_csv(joinpath(path, prefix * "_nodes.csv"), "node_id,x_m,y_m",
         ((n, mesh.node[n, 1] * L, mesh.node[n, 2] * L) for n in axes(mesh.node, 1)))
-    write_position_csv(joinpath(path, prefix * "_elements.csv"), "element_id,n1,n2,n3,n4",
+    write_result_csv(joinpath(path, prefix * "_elements.csv"), "element_id,n1,n2,n3,n4",
         ((e, mesh.element[e, :]...) for e in axes(mesh.element, 1)))
 end
 
 function solve_tab_position(setup, path)
     (; case, submesh, nodes, window) = setup
     solved = solve_tab_layout(case, submesh, [nodes], path)
-    write_position_csv(joinpath(path, "tab_window.csv"), "start_over_pi,end_over_pi,width_m,length_m,hA_W_K,node_count",
+    write_result_csv(joinpath(path, "tab_window.csv"), "start_over_pi,end_over_pi,width_m,length_m,hA_W_K,node_count",
         [(window[1] / π, window[2] / π, case.param_dim.tab.width, case.param_dim.tab.length, solved.hA, length(nodes))])
-    write_position_csv(joinpath(path, "tab_nodes.csv"), "node_id,cooling_share", zip(nodes, solved.weights))
+    write_result_csv(joinpath(path, "tab_nodes.csv"), "node_id,cooling_share", zip(nodes, solved.weights))
     return solved.hA, solved.tab_heat, solved.termination, solved.t_end, solved.end_voltage,
         solved.cutoff..., solved.peak, solved.peak_time, solved.hotspot_node
 end
@@ -157,11 +157,11 @@ function solve_tab_layout(case, submesh, groups, path)
         end
     end
 
-    write_position_mesh(path, "thermal", thermal, scale.L)
+    write_result_csv(path, "thermal", thermal, scale.L)
     # Full node temperatures and branch fields use the same accepted-state timestamps.
-    write_position_csv(joinpath(path, "temperature.csv"), "time_s,node_id,T_K",
+    write_result_csv(joinpath(path, "temperature.csv"), "time_s,node_id,T_K",
         ((time[i], j, T[j, i]) for i in eachindex(time) for j in axes(T, 1)))
-    write_position_csv(joinpath(path, "electrochemistry.csv"),
+    write_result_csv(joinpath(path, "electrochemistry.csv"),
         "time_s,thermal_element_id,branch_current_A,theta_n_surface,theta_p_surface,theta_n_volume_mean,theta_p_volume_mean",
         ((time[i], e, branch[e, i], sn[e, i], sp[e, i], avg_n[e, i], avg_p[e, i])
          for i in eachindex(time) for e in axes(branch, 1)))
@@ -171,7 +171,7 @@ function solve_tab_layout(case, submesh, groups, path)
     bonded = submesh.mesh_bonded
     case.mesh["mechanical boundary nodes"] =
         (bonded=JuBat.mechanical_boundary_nodes(bonded, bonded.element, submesh, case.param),)
-    write_position_mesh(path, "bonded", bonded, scale.L)
+    write_result_csv(path, "bonded", bonded, scale.L)
     openings = unique([searchsortedlast(time, t) for t in (0, 60, 900, 1800, 2700, last(time)) if t <= last(time)])
     open(joinpath(path, "bonded_stress.csv"), "w") do stress_io
         println(stress_io, "time_s,bonded_element_id,thermal_element_id,material,sigma_xx_Pa,sigma_yy_Pa,sigma_xy_Pa,von_Mises_Pa")

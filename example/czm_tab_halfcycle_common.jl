@@ -41,7 +41,7 @@ function build_tab_halfcycle_case(id, layout, param, seed, outdir;
         phase_times, dt_cycle=dt_range, initial_soc)
 end
 
-function write_tab_halfcycle_windows(case, theta, casedir)
+function write_result_csv(case::JuBat.Case, theta::AbstractVector, casedir::AbstractString)
     p = case.param_dim
     mesh = case.mesh["thermal2D"]
     groups, negative_groups = JuBat.jellyroll_tab_node_groups(mesh, case.param, theta)

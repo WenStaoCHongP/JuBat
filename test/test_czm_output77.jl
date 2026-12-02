@@ -194,7 +194,7 @@ end
     s=output77_snapshot(f)
     result=output77_csv_result([s]);before=output77_bytes(f.ms)
     out=joinpath(OUT77,"valid")
-    mapped=write_czm_snapshot_csv(result,f.case,out;cohesive_long=true)
+    mapped=write_result_csv(f.case,out,result;cohesive_long=true)
     @test only(mapped).time_s == 8.0
     long=collect(CSV.File(joinpath(out,"cohesive_damage.csv")))
     @test collect(propertynames(first(long)))[1:9] == [:cycle,:phase,:time_s,:coh_id,:D,:sep_n_m,:sep_t_m,:traction_n_Pa,:traction_t_Pa]
@@ -224,17 +224,17 @@ end
     @test output77_bytes(f.ms) == before
     previous=read(joinpath(out,"cohesive_damage.csv"))
     bad=deepcopy(s);bad.converged=false
-    @test_throws ArgumentError write_czm_snapshot_csv(output77_csv_result([bad]),f.case,out;cohesive_long=true)
+    @test_throws ArgumentError write_result_csv(f.case,out,output77_csv_result([bad]);cohesive_long=true)
     @test read(joinpath(out,"cohesive_damage.csv")) == previous
     fresh=joinpath(OUT77,"invalid_fresh")
-    @test_throws ArgumentError write_czm_snapshot_csv(output77_csv_result([bad]),f.case,fresh)
+    @test_throws ArgumentError write_result_csv(f.case,fresh,output77_csv_result([bad]))
     @test !ispath(fresh)
     malformed=deepcopy(s);malformed.gp_traction_n[1,1]=NaN
-    @test_throws ArgumentError write_czm_snapshot_csv(output77_csv_result([malformed]),f.case,fresh)
+    @test_throws ArgumentError write_result_csv(f.case,fresh,output77_csv_result([malformed]))
     contradictory=deepcopy(s);contradictory.gp_traction_n[1,1]+=1.0
-    @test_throws ArgumentError write_czm_snapshot_csv(output77_csv_result([contradictory]),f.case,fresh)
+    @test_throws ArgumentError write_result_csv(f.case,fresh,output77_csv_result([contradictory]))
     missing=deepcopy(s);missing.plasticity=true
-    @test_throws ArgumentError write_czm_snapshot_csv(output77_csv_result([missing]),f.case,fresh)
+    @test_throws ArgumentError write_result_csv(f.case,fresh,output77_csv_result([missing]))
     zero=output77_fixture(;viscous=false,factors=(0.0,0.0))
     other_rule=output77_snapshot(zero)
     n=length(other_rule.damage)
@@ -243,11 +243,11 @@ end
     other_rule.gp_separation_n=zeros(n,3);other_rule.gp_separation_t=zeros(n,3)
     other_rule.gp_traction_n=zeros(n,3);other_rule.gp_traction_t=zeros(n,3)
     @test JuBat.check_czm_snapshot(other_rule) === other_rule
-    @test_throws DimensionMismatch write_czm_snapshot_csv(output77_csv_result([other_rule]),zero.case,fresh)
+    @test_throws DimensionMismatch write_result_csv(zero.case,fresh,output77_csv_result([other_rule]))
     @test !ispath(fresh)
     plastic=output77_fixture(;viscous=false,factors=(0.0,0.0),geo=true,plasticity=true)
     ps=output77_snapshot(plastic)
-    write_czm_snapshot_csv(output77_csv_result([ps]),plastic.case,joinpath(OUT77,"plastic"))
+    write_result_csv(plastic.case,joinpath(OUT77,"plastic"),output77_csv_result([ps]))
     bulk=collect(CSV.File(joinpath(OUT77,"plastic","bulk_plastic_history.csv")))
     @test length(bulk) == length(ps.bulk_kappa)
     @test all(r.kappa == ps.bulk_kappa[r.bulk_elem_id,r.gp_id] for r in bulk)
