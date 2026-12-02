@@ -16,7 +16,7 @@ function tab_count_welds(fractions, theta, p, width)
     arc(angle) = JuBat.spiral_arc_length(a, b, first_angle, angle)
     foil_length = arc(last_angle)
     angle_at_arc(s) = iszero(s) ? first_angle :
-        JuBat.foil_tab_tip(theta, first_angle, a, b, s, true, "positive", 1)
+        JuBat.jellyroll_tab_tip(theta, first_angle, a, b, s, true, "positive", 1)
     windows = map(fractions) do f
         left = f == 0 ? 0.0 : f == 1 ? foil_length - width : f * foil_length - width / 2
         right = f == 1 ? foil_length : left + width

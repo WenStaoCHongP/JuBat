@@ -4,7 +4,7 @@ include(joinpath(@__DIR__, "..", "src", "JuBat.jl"))
 using .JuBat
 
 function foil_fixture(param; enabled, negative_angle=nothing, positive_angles=nothing, cool_method="tab",
-        negative_return=:tab)
+        negative_return=:tab, nθ=20)
     p = deepcopy(param)
     if negative_angle !== nothing
         p.tab.theta_neg = [negative_angle]
@@ -21,7 +21,7 @@ function foil_fixture(param; enabled, negative_angle=nothing, positive_angles=no
     o.dt = [0.01, 0.01]
     o.dtType = "constant"
     c = JuBat.SetCase(p, o)
-    seed = JuBat.jellyroll_collector_seed_mesh(c.param; nθ=20, gsorder=2)
+    seed = JuBat.jellyroll_collector_seed_mesh(c.param; nθ, gsorder=2)
     return JuBat.setup_thermal2D_mesh(c, seed), seed
 end
 
@@ -110,7 +110,47 @@ param = JuBat.ChooseCell("Jellyroll")
     y_legacy = JuBat.ModelInitialisation_MultiSPMe(legacy)
     _, _, F_legacy, _, _ = JuBat.CallModel(legacy, y_legacy, 0.0; jacobi="update")
     @test all(isfinite, F_legacy)
-    @test_throws r"negative tab 1 anchor .* is outside the seed chain" foil_fixture(param; enabled=true, negative_angle=44π)
+    for enabled in (false, true)
+        @test_throws r"negative tab 1 anchor .* is outside the seed chain" foil_fixture(param;
+            enabled, negative_angle=44π)
+    end
+    @test_throws r"positive tab 1 anchor .* is outside the seed chain" foil_fixture(param;
+        enabled=false, positive_angles=[-2π])
+end
+
+@testset "Physical tab windows on the inner and outer nθ=12 chains" begin
+    p = deepcopy(param)
+    empty!(p.tab.theta_pos)
+    empty!(p.tab.theta_neg)
+    p.tab.width = 0.0
+    _, reference = foil_fixture(p; enabled=false, nθ=12)
+    @test isempty(reference.pos_tab_nodes) && isempty(reference.neg_tab_nodes)
+    theta = reference.theta
+    midpoint = (first(theta) + last(theta)) / 2
+    b = p.cell.layer / (2π)
+    # Set the width to exactly span the first positive chain segment in metres.
+    p.tab.width = JuBat.spiral_arc_length(p.cell.Rin, b, theta[1], theta[2])
+    p.tab.theta_pos = [first(theta), midpoint]
+    p.tab.theta_neg = [first(theta), midpoint, 42π]
+    c, seed = foil_fixture(p; enabled=true, nθ=12)
+    @test 42π == nextfloat(last(seed.theta))
+    mesh = c.mesh["thermal2D"]
+    pos, neg = JuBat.jellyroll_tab_node_groups(mesh, c.param, seed.theta)
+    mid_node = searchsortedfirst(seed.theta, midpoint)
+    inner, outer = seed.merge_map[seed.inner_nodes], seed.merge_map[seed.outer_nodes]
+    @test pos == [sort(inner[1:2]), [inner[mid_node]]]
+    @test neg == [[outer[1]], [outer[mid_node]], [outer[end]]]
+
+    for (anchors, radius, name) in ((p.tab.theta_pos, p.cell.Rin, "positive"),
+            (p.tab.theta_neg, p.cell.Rin + p.cell.layer, "negative"))
+        windows = JuBat.foil_tab_windows(theta, anchors, radius, b, p.tab.width, name)
+        lo, hi = windows[2]
+        @test JuBat.spiral_arc_length(radius, b, lo, midpoint) ≈ p.tab.width / 2
+        @test JuBat.spiral_arc_length(radius, b, midpoint, hi) ≈ p.tab.width / 2
+    end
+
+    p.tab.width = 1.01 * JuBat.spiral_arc_length(p.cell.Rin, b, first(theta), last(theta))
+    @test_throws r"positive tab 1 window extends outside the seed chain" foil_fixture(p; enabled=false, nθ=12)
 end
 
 @testset "Insulated gap between two narrow welds in one seed segment" begin

@@ -277,8 +277,8 @@ function apply_cool_method(K, F, mesh, case, t::Float64)
         return K, F
     elseif cool_method == "tab"
         seed_theta = case.mesh["thermal2D seed theta"]
-        pos_idx, neg_idx = jellyroll_tab_node_indices(mesh, case.param, seed_theta)
-        tab_nodes = unique(vcat(pos_idx, neg_idx))
+        pos_groups, neg_groups = jellyroll_tab_node_groups(mesh, case.param, seed_theta)
+        tab_nodes = unique(reduce(vcat, [pos_groups; neg_groups]; init=Int[]))
         if isempty(tab_nodes)
             return K, F
         end
@@ -305,7 +305,6 @@ function apply_cool_method(K, F, mesh, case, t::Float64)
         I_star = case.opt.Current(t * case.param.scale.t0) / case.param.scale.I_typ
         R_pos = param.tab.length / (param.tab.sig_pos * param.tab.width * tstar)
         R_neg = param.tab.length / (param.tab.sig_neg * param.tab.width * tstar)
-        pos_groups, neg_groups = jellyroll_tab_node_groups(mesh, param, seed_theta)
         for (groups, R_tab) in ((pos_groups, R_pos), (neg_groups, R_neg))
             n_ears = length(groups)
             n_ears > 0 || continue

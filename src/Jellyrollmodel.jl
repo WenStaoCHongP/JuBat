@@ -347,86 +347,32 @@ end
 
 逐极耳（逐 theta 角度）返回节点组：pos_groups[k] 为 theta_pos[k] 窗口内节点（升序），
 neg_groups 同理。同极性窗口共享节点时，按输入顺序归入首个覆盖它的窗口。
-`theta` 为 seed 构网角；锚点位于链角度中点之前时
-窗口沿角度增加铺设，之后沿角度减小铺设，恰在中点时向两侧各铺一半弧长。弧长沿各自螺旋线：
-正极 `r=Rin+bθ`，负极 `r=Rin+layer+bθ`。热节点按半径反算角度；
-历史整匝折返使用该扫描范围，完整焊窗的链内检查由集流箔路径执行。
+`theta` 为原始 inner、outer 链共用的 seed 构网角。热节点按半径映射到各自极性的
+累计角窗口，包含未合并网格中与该窗口重合的两侧热节点。
 """
 function jellyroll_tab_node_groups(mesh, param, theta)
     @assert mesh.dimension == 2 "jellyroll_tab_node_groups 仅适用于 2D 网格"
 
     a = param.cell.Rin
-    b = param.cell.layer / (2 * pi)
-    tw = param.tab.width
-    Rin = param.cell.Rin
-    Rout = param.cell.Rout
+    layer = param.cell.layer
+    b = layer / (2pi)
+    width = param.tab.width
+    pos_windows = jellyroll_tab_windows(theta, param.tab.theta_pos, a, b, width, "positive")
+    neg_windows = jellyroll_tab_windows(theta, param.tab.theta_neg, a + layer, b, width, "negative")
+    radii = [hypot(mesh.node[i, 1], mesh.node[i, 2]) for i in axes(mesh.node, 1)]
 
-    nn = size(mesh.node, 1)
-    t_repeat = param.cell.layer  # 一层完整卷绕的厚度
-    theta_cum_in = [(hypot(mesh.node[i,1], mesh.node[i,2]) - a) / b for i in 1:nn]
-    theta_cum_out = [(hypot(mesh.node[i,1], mesh.node[i,2]) - a - t_repeat) / b for i in 1:nn]
-
-    # 从 theta0 沿 dir（+1 角度增加，-1 角度减小）铺设弧长 len 所需的角度增量。
-    function arc_extent(a_s, theta0, len, dir)
-        function arc(d)
-            if dir > 0
-                return spiral_arc_length(a_s, b, theta0, theta0 + d)
-            else
-                return spiral_arc_length(a_s, b, theta0 - d, theta0)
-            end
-        end
-        hi = max(1e-6, len / max(1e-12, hypot(a_s + b * theta0, b)))
-        for _ in 1:100
-            if arc(hi) >= len
-                break
-            end
-            hi *= 2.0
-        end
-
-        lo = 0.0
-        # 反算端点恰落在网格节点时，按弧长残差过早停止可能使闭窗边缘偏内。
-        for _ in 1:80
-            mid = lo + (hi - lo) / 2
-            if mid == lo || mid == hi
-                break
-            end
-            if arc(mid) < len
-                lo = mid
-            else
-                hi = mid
-            end
-        end
-        return lo + (hi - lo) / 2
-    end
-
-    function collect_window(theta_cum, thetas, a_s)
+    function collect_windows(windows, offset)
         groups = Vector{Vector{Int}}()
         seen = Set{Int}()
-        theta_min, theta_max = minimum(theta_cum), maximum(theta_cum)
-        for theta0_orig in thetas
-            theta0 = Float64(theta0_orig)
-            while theta0 > theta_max; theta0 -= 2.0 * pi; end
-            while theta0 < theta_min; theta0 += 2.0 * pi; end
-
-            theta_start, theta_end = theta0, theta0
-            if tw > 1e-12 && b > 0.0
-                side = tab_window_side(theta0, first(theta), last(theta))
-                if side > 0
-                    theta_end = theta0 + arc_extent(a_s, theta0, tw, 1)
-                elseif side < 0
-                    theta_start = theta0 - arc_extent(a_s, theta0, tw, -1)
-                else
-                    theta_start = theta0 - arc_extent(a_s, theta0, tw / 2, -1)
-                    theta_end = theta0 + arc_extent(a_s, theta0, tw / 2, 1)
-                end
-            end
-            # Absorb inverse-coordinate rounding at closed endpoints, not physical tab width.
-            theta_tol = 8eps(Float64) * max(1.0, abs(theta_start), abs(theta_end))
+        for (theta_start, theta_end) in windows
+            r_start = a + b * theta_start + offset
+            r_end = a + b * theta_end + offset
+            # Match closed endpoints in radius, including the roundoff of coincident Φ nodes.
+            r_tol = 8eps(Float64) * max(abs(r_start), abs(r_end))
             group = Int[]
-            for i in 1:nn
-                r = hypot(mesh.node[i,1], mesh.node[i,2])
-                theta_cum_i = theta_cum[i]
-                if (Rin - 1e-8 <= r <= Rout + 1e-8) && (theta_start - theta_tol <= theta_cum_i <= theta_end + theta_tol)
+            for (i, r) in enumerate(radii)
+                if (a - 1e-8 <= r <= param.cell.Rout + 1e-8) &&
+                        (r_start - r_tol <= r <= r_end + r_tol)
                     i in seen || (push!(group, i); push!(seen, i))
                 end
             end
@@ -435,9 +381,7 @@ function jellyroll_tab_node_groups(mesh, param, theta)
         return groups
     end
 
-    pos_groups = collect_window(theta_cum_in, param.tab.theta_pos, a)
-    neg_groups = collect_window(theta_cum_out, param.tab.theta_neg, a + t_repeat)
-    return pos_groups, neg_groups
+    return collect_windows(pos_windows, 0.0), collect_windows(neg_windows, layer)
 end
 
 # 锚点相对 seed 链角度中点的位置：1 在中点前，-1 在中点后，0 恰在中点（容许角坐标舍入）。
@@ -598,30 +542,41 @@ end
 
 function foil_tab_windows(theta, anchors, a, b, width, name)
     isempty(anchors) && throw(ArgumentError("foil collection requires a $name tab"))
+    return jellyroll_tab_windows(theta, anchors, a, b, width, name)
+end
+
+# Each polarity uses the seed chain's cumulative angles and the radius of that chain.
+function jellyroll_tab_windows(theta, anchors, a, b, width, name)
     windows = Tuple{Float64,Float64}[]
+    isempty(anchors) && return windows
+    isfinite(width) && width > 0 || throw(ArgumentError("$name tabs require positive finite width"))
+    theta_first, theta_last = first(theta), last(theta)
     for (k, anchor) in enumerate(anchors)
-        first(theta) <= anchor <= last(theta) || throw(ArgumentError(
-            "foil collection: $name tab $k anchor $anchor is outside the seed chain"))
-        side = tab_window_side(anchor, first(theta), last(theta))
+        theta_tol = 8eps(Float64) * max(1.0, abs(anchor))
+        isfinite(anchor) && theta_first - theta_tol <= anchor <= theta_last + theta_tol ||
+            throw(ArgumentError("$name tab $k anchor $anchor is outside the seed chain"))
+        # Snap only roundoff beyond a seed endpoint, e.g. 42π on the nθ=12 grid.
+        anchor = clamp(anchor, theta_first, theta_last)
+        side = tab_window_side(anchor, theta_first, theta_last)
         if side > 0
-            push!(windows, (anchor, foil_tab_tip(theta, anchor, a, b, width, true, name, k)))
+            push!(windows, (anchor, jellyroll_tab_tip(theta, anchor, a, b, width, true, name, k)))
         elseif side < 0
-            push!(windows, (foil_tab_tip(theta, anchor, a, b, width, false, name, k), anchor))
+            push!(windows, (jellyroll_tab_tip(theta, anchor, a, b, width, false, name, k), anchor))
         else
-            push!(windows, (foil_tab_tip(theta, anchor, a, b, width / 2, false, name, k),
-                foil_tab_tip(theta, anchor, a, b, width / 2, true, name, k)))
+            push!(windows, (jellyroll_tab_tip(theta, anchor, a, b, width / 2, false, name, k),
+                jellyroll_tab_tip(theta, anchor, a, b, width / 2, true, name, k)))
         end
     end
     return windows
 end
 
 # 自 anchor 沿 seed 链铺设弧长 len 后的端点角；forward 为沿角度增加方向。
-function foil_tab_tip(theta, anchor, a, b, len, forward, name, k)
+function jellyroll_tab_tip(theta, anchor, a, b, len, forward, name, k)
     edge = forward ? last(theta) : first(theta)
     lo, hi = minmax(anchor, edge)
     span = spiral_arc_length(a, b, lo, hi)
     isfinite(span) && len <= span || throw(ArgumentError(
-        "foil collection: $name tab $k window extends outside the seed chain"))
+        "$name tab $k window extends outside the seed chain"))
     len == span && return edge
 
     for _ in 1:60
@@ -635,7 +590,7 @@ function foil_tab_tip(theta, anchor, a, b, len, forward, name, k)
         end
     end
     tip = lo + (hi - lo) / 2
-    tip != anchor || throw(ArgumentError("foil collection: $name tab $k width is below angular resolution"))
+    tip != anchor || throw(ArgumentError("$name tab $k width is below angular resolution"))
     return tip
 end
 
@@ -667,7 +622,6 @@ function jellyroll_foil_sheets(seed::JellyrollMesh, param, nz, use_merged, requi
     a, b = param.cell.Rin, param.cell.layer / (2pi)
     height, width = param.cell.width, param.tab.width
     isfinite(height) && height > 0 || throw(ArgumentError("foil collection requires positive finite foil height"))
-    isfinite(width) && width > 0 || throw(ArgumentError("foil collection requires positive finite tab width"))
     area_ratio = param.scale.L * param.scale.sig * param.scale.R_cell
     p, n = param.PCC, param.NCC
     p_offset = param.PE.thickness + p.thickness / 2
