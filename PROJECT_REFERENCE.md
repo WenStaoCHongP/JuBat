@@ -50,6 +50,20 @@ CZM 接口：
 
 Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`thermalmodel="distributed2D"`、`per_element_spme=true`、`mechanicalmodel="full"`、`czm.enabled=true`。电流、时间、步长与边界须显式匹配工况；这些不是全局默认值。
 
+### 单次、半循环和完整循环
+
+三种工况都调用一次 `Solve(case)`。设置相位时长和步长的单位均为秒。
+
+| 工况 | 调用前的配置 | 返回结果 |
+|---|---|---|
+| 单次 | 默认 `case.opt.cycle = nothing`，按 `case.opt.time` 和 `case.opt.dt` 推进 | 单次结果字典。使用 `Solve(case; return_final_state=true)` 另取独立的 `result["final_state"]`。需要在失败后读取最后成功步的脚本可以传入 `variables`，读取 `variables["accepted"]`。 |
+| 放电后静置 | `case.opt.cycle = CycleOption(n_cycles=1, half_cycle=true, t_discharge=1800.0, t_rest1=600.0)` | `CyclingResult.half_cycle.discharge` 和 `.rest1` 分别保留两段的详细结果与终态。已完成整圈数为 0。 |
+| 完整循环 | `case.opt.cycle = CycleOption(n_cycles=1)`。通过 `t_discharge`、`t_charge`、`t_rest1`、`t_rest2`、`dt_cycle` 设定时长与步长，`charge_first=true` 可改为先充电。 | `CyclingResult` 保留逐圈容量、库伦效率、SOH 及停机结果。`save_detailed=true` 同时保留各相位的原始结果和终态。 |
+
+每次切换相位都继承实际结束的时间、电热状态及力学历史。完整循环中，零时长的静置相位按原有约定跳过。半循环配置对应单次放电和一段正时长静置。
+
+### 力学配置
+
 `Option` 与 `CzmOptions` 的字段、默认值和校验均以 [src/Option.jl](src/Option.jl) 为入口。常查项：`model`、`iter_method`、`max_iter/tol`、`load_steps`、`arc_length_alpha`、`viscous_enabled`、`viscous_tau`、`geo_nonlinear`、`winding_prestress`、`j2_plasticity`、`area_loss_enabled`、`continuous_feedback`。
 
 启用 CZM 后，每个正时长接受步都推进一次力学。求解使用当前试步的实际时长 `h_used * case.param.scale.t0`（秒），包括启动微步和截短的相位末步。相位起点读取初态或上相位末态，完成电热、力学和截止判定后才发布本步状态和历史快照。

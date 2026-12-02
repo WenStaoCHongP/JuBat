@@ -129,7 +129,11 @@ end
         seed=initial_global===nothing ? nothing : (y=copy(y),mech=nothing,t_global=initial_global)
         global_start=initial_global===nothing ? origin : initial_global
         rt=Dict{String,Any}()
-        r=JuBat.Solve(c;initial_state=seed,variables=rt,return_final_state=true)
+        r=if seed===nothing
+            JuBat.Solve(c;variables=rt,return_final_state=true)
+        else
+            JuBat.solve_segment(c,seed;variables=rt,return_final_state=true)
+        end
         raw=vec(rt["history"]["time"])[1:length(r["time [s]"])]
         steps=diff(raw).*c.param.scale.t0
         @test r["final_state"].t_global==rt["accepted"].t_global
@@ -186,7 +190,7 @@ end
             @test all(isfinite,r.solve_result["diffusion stress xx [Pa]"][:,end])
             @test snapshots[end].time_s==duration
             bad=deepcopy(r.final_state);bad.mech.last_eigenstrain=nothing
-            @test_throws ArgumentError JuBat.Solve(c;initial_state=bad)
+            @test_throws ArgumentError JuBat.solve_segment(c,bad)
             m=c.mesh["czm"];z=zeros(size(m.bulk_element,1))
             load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
                 F_ext=zeros(length(bad.mech.u_prev)),dt_seconds=0.0,sample_time_seconds=bad.t_global)

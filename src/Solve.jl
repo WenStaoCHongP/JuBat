@@ -1,4 +1,9 @@
 """
+    Solve(case; kwargs...)
+
+Solve one coupled segment when `case.opt.cycle === nothing`. In this mode,
+`return_final_state=true` includes a copy of the last accepted state.
+
 With `voltage_cutoff_tolerance_s`, adaptive distributed-SPMe discharge locates
 the lower cutoff using endpoint voltage and reports a `voltage_cutoff_bracket`
 in seconds and volts when there are accepted states on both sides.
@@ -6,16 +11,30 @@ in seconds and volts when there are accepted states on both sides.
 and each subsequent accepted state. Treat its borrowed inputs as read-only.
 `retain_history=false` retains the initial and latest columns in the result.
 Enabled CZM advances with each accepted interval using its actual duration.
+
+With a configured `CycleOption`, return a `CyclingResult`. The optional
+`mechanical_seed` initializes the cycle mechanics. The callbacks
+`phase_started(cycle, name, state)` and `phase_completed(cycle, name, result)`
+observe each executed phase. Treat the state passed to `phase_started` as
+read-only. An explicit `czm_snapshots` vector collects every executed phase.
 """
-function Solve(case::Case;
-        initial_state::Union{NamedTuple,Nothing}=nothing, return_final_state::Bool=false,
+function Solve(case::Case; kwargs...)
+    case.opt.model == "thermal" &&
+        throw(ArgumentError("Use solve_thermal for pure thermal cases."))
+    cycle_opt = case.opt.cycle
+    if cycle_opt === nothing
+        return solve_segment(case, nothing; kwargs...)
+    end
+    return solve_cycle(case, cycle_opt; kwargs...)
+end
+
+function solve_segment(case::Case, initial_state::Union{NamedTuple,Nothing};
+        return_final_state::Bool=false,
         czm_snapshots::Union{Vector{CZMSnapshot},Nothing}=nothing, czm_cycle::Int=1,
         czm_phase::String="unknown", phase_type::Union{Nothing,PhaseType}=nothing,
         variables::Dict{String,Any}=Dict{String,Any}(),
         voltage_cutoff_tolerance_s::Union{Real,Nothing}=nothing, accepted_step_callback=nothing,
         retain_history::Bool=true)
-    case.opt.model == "thermal" &&
-        throw(ArgumentError("Use solve_thermal for pure thermal cases."))
     locate_cutoff = voltage_cutoff_tolerance_s !== nothing
     same_state_output = locate_cutoff || accepted_step_callback !== nothing
     if same_state_output
@@ -49,33 +68,23 @@ function Solve(case::Case;
         case.mesh["czm"] # Enabled mechanics requires its real topology.
     end
     if initial_state === nothing
-        global_time = case.opt.time[1]
-        y0 = copy(if case.opt.per_element_spme
-            ModelInitialisation_MultiSPMe(case)
-        else
-            ModelInitialisation(case)
-        end)
-        mech0 = if haskey(case.mesh,"czm")
-            MechState(case.mesh["czm"])
-        else
-            nothing
-        end
+        a = initial_coupled_state(case, case.opt.time[1])
     else
-        global_time = initial_state.t_global
-        y0 = copy(initial_state.y)
-        mech0 = deepcopy(initial_state.mech)
-        y0 isa Vector{Float64} || throw(ArgumentError("restored chemistry must be a Float64 vector"))
+        y = copy(initial_state.y)
+        mech = deepcopy(initial_state.mech)
+        y isa Vector{Float64} || throw(ArgumentError("restored chemistry must be a Float64 vector"))
         if haskey(case.mesh,"czm")
-            mech0===nothing && throw(ArgumentError("CZM topology requires mechanics"))
+            mech === nothing && throw(ArgumentError("CZM topology requires mechanics"))
         else
-            mech0===nothing || throw(ArgumentError("mechanics requires CZM topology"))
+            mech === nothing || throw(ArgumentError("mechanics requires CZM topology"))
         end
+        a = (y=y, mech=mech, t_global=initial_state.t_global)
     end
+    y0 = a.y
     all(isfinite,y0) || throw(ArgumentError("restored chemistry is non-finite"))
-    isfinite(global_time) || throw(ArgumentError("non-finite restored global time"))
-    phase_time_origin=global_time
-    a=(y=y0,mech=mech0,t_global=global_time)
-    mech0===nothing || require_mechanical_load_history(mech0)
+    isfinite(a.t_global) || throw(ArgumentError("non-finite restored global time"))
+    phase_time_origin = a.t_global
+    a.mech === nothing || require_mechanical_load_history(a.mech)
     if case.opt.solveType == "Crank-Nicolson"
         theta = 0.5
     elseif case.opt.solveType == "forward"
@@ -476,6 +485,22 @@ function Solve(case::Case;
         result["final_state"]=deepcopy(variables["accepted"])
     end
     return result
+end
+
+function initial_coupled_state(case::Case, t_global::Float64, mechanical_seed=nothing)
+    y = copy(if case.opt.per_element_spme
+        ModelInitialisation_MultiSPMe(case)
+    else
+        ModelInitialisation(case)
+    end)
+    mech = if mechanical_seed !== nothing
+        deepcopy(mechanical_seed)
+    elseif haskey(case.mesh, "czm")
+        MechState(case.mesh["czm"])
+    else
+        nothing
+    end
+    return (; y, mech, t_global)
 end
 
 function require_terminal_voltage(case::Case, variables)

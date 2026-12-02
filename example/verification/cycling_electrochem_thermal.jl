@@ -106,6 +106,7 @@ function main(; param_dim::JuBat.Params=verification_parameters(),
     println("\n[3/5] 设置循环参数...")
     
     # 循环顺序：放电 → 静置1 → 充电 → 静置2；默认参数在main入口定义。
+    case.opt.cycle = JuBat.CycleOption(cycle_opt; save_detailed=true)
     
     println("OK: 循环参数设置完成")
     @printf("  循环次数: %d\n", cycle_opt.n_cycles)
@@ -129,9 +130,7 @@ function main(; param_dim::JuBat.Params=verification_parameters(),
     println("  注意：静置阶段将继承电化学状态并继续锂扩散过程")
     
     result = try
-        # 不使用 CZM，传入 nothing
-        JuBat.solve_cycling(case, cycle_opt, nothing;
-                           verbose=true, save_detailed=true)
+        JuBat.Solve(case)
     catch e
         println("\nERROR: 仿真失败: $e")
         println("\n详细错误信息:")

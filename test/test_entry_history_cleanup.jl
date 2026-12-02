@@ -38,7 +38,7 @@ observed=Dict{String,Any}()
         retained=Dict(k=>v for (k,v) in vars if k!="thermal2D temperature history")
         fresh=JuBat.Solve(c;return_final_state=true)
         seed=fresh["final_state"]; seed_before=copy(seed.y)
-        resumed=JuBat.Solve(c;initial_state=seed,return_final_state=true)
+        resumed=JuBat.solve_segment(c,seed;return_final_state=true)
         tag=string(multi,"_",custom)
         observed[tag]=(variables=retained,fresh=physical_result(fresh),resumed=physical_result(resumed))
         if mode=="candidate"

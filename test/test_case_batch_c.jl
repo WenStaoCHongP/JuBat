@@ -10,9 +10,9 @@ if !("--entry-only" in ARGS)
     seed=(y=copy(JuBat.ModelInitialisation_MultiSPMe(c)),
         mech=JuBat.MechState(c.mesh["czm"]),t_global=0.0)
     seed_before=state_numbers(seed)
-    off=JuBat.Solve(c;initial_state=seed,return_final_state=true)
+    off=JuBat.solve_segment(c,seed;return_final_state=true)
     rt=Dict{String,Any}()
-    on=JuBat.Solve(c;initial_state=seed,variables=rt,return_final_state=true)
+    on=JuBat.solve_segment(c,seed;variables=rt,return_final_state=true)
     published_times=vec(on["time [s]"])
     @test length(published_times)>1
     @test all(diff(published_times).>0)
@@ -40,11 +40,11 @@ end
         @test shots[1].displacement !== a.mech.u_prev
         @test !isdefined(JuBat,:validate_mechanical_state)
         @test a.mech.mechanics_initialized
-        @test_throws ArgumentError JuBat.Solve(c;initial_state=(;a...,y=reshape(copy(a.y),:,1)))
+        @test_throws ArgumentError JuBat.solve_segment(c,(;a...,y=reshape(copy(a.y),:,1)))
         bad=deepcopy(a); bad.y[1]=NaN
-        @test_throws ArgumentError JuBat.Solve(c;initial_state=bad)
+        @test_throws ArgumentError JuBat.solve_segment(c,bad)
         bad=(;a...,t_global=NaN)
-        @test_throws ArgumentError JuBat.Solve(c;initial_state=bad)
+        @test_throws ArgumentError JuBat.solve_segment(c,bad)
         bad=deepcopy(a)
         if kind=="gp"
             @test all(iszero(s.D) for s in a.mech.gp_damage_states)
@@ -53,7 +53,7 @@ end
             bad.mech.plastic_states=nothing
         end
         history_error=kind=="gp" ? ArgumentError : ErrorException
-        @test_throws history_error JuBat.Solve(c;initial_state=bad)
+        @test_throws history_error JuBat.solve_segment(c,bad)
         old=state_numbers(a)
         # Same input physical checkpoint on an independently built Case, with a new workspace.
         fresh=fixture_c(kind); same_rt=Dict{String,Any}(); new_rt=Dict{String,Any}()
@@ -78,7 +78,7 @@ end
     a.y[c.index["thermal2D temperature"]].=1.2
     before=state_numbers(a)
     rt=Dict{String,Any}();shots=JuBat.CZMSnapshot[]
-    @test_throws "CZM solve did not converge" JuBat.Solve(c;initial_state=a,variables=rt,czm_snapshots=shots)
+    @test_throws "CZM solve did not converge" JuBat.solve_segment(c,a;variables=rt,czm_snapshots=shots)
     @test isempty(shots)
     @test state_numbers(rt["accepted"])==before
     @test state_numbers(a)==before
@@ -88,10 +88,10 @@ end
     p=JuBat.ChooseCell("Jellyroll")
     p.NE.cs0,p.PE.cs0=JuBat.compute_cs0_from_soc(p,0.65)
     c=fixture_c("gp";param=p);rt=Dict{String,Any}();seed=JuBat.MechState(c.mesh["czm"]);before=mech_numbers(seed)
-    opts=JuBat.CycleOption(n_cycles=1,t_charge=0.03,t_rest1=0.03,t_discharge=0.03,t_rest2=0.03,
-        dt_cycle=[0.01,0.01])
+    c.opt.cycle=JuBat.CycleOption(n_cycles=1,t_charge=0.03,t_rest1=0.03,t_discharge=0.03,t_rest2=0.03,
+        dt_cycle=[0.01,0.01],verbose=false,save_detailed=true)
     old_current=c.opt.Current;old_time=copy(c.opt.time);old_dt=copy(c.opt.dt)
-    r=JuBat.solve_cycling(c,opts,seed;verbose=false,save_detailed=true,variables=rt)
+    r=JuBat.Solve(c;mechanical_seed=seed,variables=rt)
     @test r.n_cycles==1
     @test mech_numbers(seed)==before
     @test r.final_mech !== rt["accepted"].mech

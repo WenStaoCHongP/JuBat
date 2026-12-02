@@ -88,9 +88,12 @@ end
 
 function solve_tab_study_case(setup, charge_first, record_all_phases)
     (; case, cycle_opt, mechanical_seed, casedir) = setup
+    cycle_opt.verbose = false
+    cycle_opt.charge_first = charge_first
+    case.opt.cycle = cycle_opt
     return withenv("JUBAT_SNAPSHOT_CYCLES" => nothing) do
         if !record_all_phases
-            return JuBat.solve_cycling(case, cycle_opt, mechanical_seed; verbose=false, charge_first)
+            return JuBat.Solve(case; mechanical_seed)
         end
         variables = Dict{String,Any}()
         open(joinpath(casedir, "all_phase_summary.csv"), "w") do io
@@ -101,8 +104,7 @@ function solve_tab_study_case(setup, charge_first, record_all_phases)
                 flush(io)
             end
             try
-                return JuBat.solve_cycling(case, cycle_opt, mechanical_seed;
-                    verbose=false, charge_first, variables, phase_completed)
+                return JuBat.Solve(case; mechanical_seed, variables, phase_completed)
             catch err
                 open(joinpath(casedir, "failure_state.txt"), "w") do state
                     println(state, "error=", sprint(showerror, err))

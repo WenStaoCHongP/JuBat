@@ -27,8 +27,8 @@ mutable struct PhaseResult
     # 最终状态（用于传递到下一阶段）
     final_state::Union{NamedTuple, Nothing}
 
-    # Raw solve result (for CSV export, only when save_detailed=true)
-    solve_result::Any   # Dict from Solve(), or nothing
+    # 原始相位结果（半循环和详细模式保留）
+    solve_result::Any
 end
 
 # 默认构造函数
@@ -71,6 +71,9 @@ end
 
 """
     CyclingResult - 全部循环的结果汇总
+
+半循环的两个相位通过 `half_cycle.discharge` 和 `half_cycle.rest1` 返回。
+半循环的完整循环计数为零，完整循环汇总向量为空。
 """
 mutable struct CyclingResult
     n_cycles::Int                       # 完成的循环数
@@ -87,6 +90,7 @@ mutable struct CyclingResult
     soh::Vector{Float64}                # SOH (State of Health)
     # 详细结果（可选）
     cycle_results::Vector{CycleResult}
+    half_cycle::Union{Nothing, NamedTuple{(:discharge, :rest1), Tuple{PhaseResult, PhaseResult}}}
 
     # CZM快照（用于CSV导出）
     czm_snapshots::Vector{CZMSnapshot}
@@ -102,7 +106,7 @@ function CyclingResult(n_cycles::Int)
         0,
         Int[], Float64[], Float64[], Float64[],
         Float64[], Float64[], Int[], Float64[], Float64[],
-        CycleResult[],
+        CycleResult[], nothing,
         CZMSnapshot[],    # czm_snapshots
         nothing,          # final_mech
         0.0,              # initial_capacity
@@ -151,18 +155,18 @@ function solve_phase(case::Case, phase_type::PhaseType, t_max::Float64, initial_
     else
         mean(s.D for s in phase_state.mech.damage_states)
     end
-    solve_result = Solve(case; initial_state=phase_state,variables=variables, return_final_state=true,
-                         czm_snapshots=czm_snapshots, czm_cycle=czm_cycle,
-                         czm_phase=czm_phase, phase_type=phase_type)
+    solve_result = solve_segment(case, phase_state; variables=variables,
+                                 czm_snapshots=czm_snapshots, czm_cycle=czm_cycle,
+                                 czm_phase=czm_phase, phase_type=phase_type)
 
     reason = solve_result["termination_reason"]
     reason in ("time_limit", "phase_target_low", "phase_target_high") ||
         error("$(phase_type) stopped with $(reason); refusing to continue cycling")
 
-    # 相位末的力学状态来自 Solve 的最后接受步，续算沿用该状态。
-
+    # 相位结果与会话接受态独立。下一相位从该终态另建自己的推进状态。
+    result.final_state = deepcopy(variables["accepted"])
     phase_data = postprocess_phase_result(
-        case, phase_type, solve_result, initial_state,
+        case, phase_type, solve_result, initial_state, result.final_state,
         result.t_start,
         D_max_init, D_mean_init
     )
@@ -178,8 +182,7 @@ function solve_phase(case::Case, phase_type::PhaseType, t_max::Float64, initial_
     result.D_max = phase_data["D_max"]
     result.D_mean = phase_data["D_mean"]
     result.ΔD_max = phase_data["ΔD_max"]
-    variables["accepted"]=deepcopy(phase_data["final_state"])
-    result.final_state = deepcopy(variables["accepted"])
+    solve_result["final_state"] = result.final_state
     result.solve_result = solve_result
 
     return result
@@ -195,45 +198,40 @@ end
 # 3. 循环求解器
 # ========================================================================
 
-"""
-    solve_cycling(case, cycle_opt, mechanical_seed; verbose=true, charge_first=false)
-
-执行完整的充放电循环仿真。
-
-# 参数
-- `case`: JuBat Case对象
-- `cycle_opt`: CycleOption 循环参数
-- `mechanical_seed`: 仅用于新会话初始化的只读力学种子；入口复制，推进只读 accepted
-- `charge_first`: 每圈先充电再放电；两次静置仍按相位顺序使用 `t_rest1`、`t_rest2`
-
-# 返回
-- `CyclingResult`: 循环结果汇总
-"""
-function solve_cycling(case::Case, cycle_opt::CycleOption, mechanical_seed=nothing;
-        verbose::Bool=true, save_detailed::Bool=false, variables::Dict{String,Any}=Dict{String,Any}(),
-        charge_first::Bool=false, phase_completed=nothing)
+function solve_cycle(case::Case, cycle_opt::CycleOption;
+        mechanical_seed=nothing, variables::Dict{String,Any}=Dict{String,Any}(),
+        phase_started=nothing, phase_completed=nothing,
+        czm_snapshots::Union{Vector{CZMSnapshot},Nothing}=nothing)
     if case.opt.czm.enabled
         case.mesh["czm"] # Enabled mechanics requires its real topology.
     end
-    n_cycles = cycle_opt.n_cycles
+    (; n_cycles, half_cycle, charge_first, save_detailed, verbose) = cycle_opt
+    if half_cycle
+        n_cycles == 1 && !charge_first ||
+            throw(ArgumentError("half_cycle requires n_cycles=1 and charge_first=false"))
+        all(t -> isfinite(t) && t > 0, (cycle_opt.t_discharge, cycle_opt.t_rest1)) ||
+            throw(ArgumentError("half_cycle requires positive finite t_discharge and t_rest1"))
+    end
     result = CyclingResult(n_cycles)
     charge = (:charge, PHASE_CHARGE, cycle_opt.t_charge, "充电")
     discharge = (:discharge, PHASE_DISCHARGE, cycle_opt.t_discharge, "放电")
+    rest1 = (:rest1, PHASE_REST, cycle_opt.t_rest1, "静置1")
     first_active, second_active = charge_first ? (charge, discharge) : (discharge, charge)
-    phases = (first_active, (:rest1, PHASE_REST, cycle_opt.t_rest1, "静置1"),
-              second_active, (:rest2, PHASE_REST, cycle_opt.t_rest2, "静置2"))
+    phases = half_cycle ? (discharge, rest1) :
+        (first_active, rest1, second_active, (:rest2, PHASE_REST, cycle_opt.t_rest2, "静置2"))
 
     # 2026-09-26 逐元素全历史导出：JUBAT_SNAPSHOT_CYCLES="1,5,10,30,50,100" 指定
     # 采集逐机械步 CZMSnapshot 的循环号；其余循环不采集（仅逐循环/逐相位汇总 CSV）。
     # 与 save_detailed 解耦：后者仍全程采集并额外保留 solve_result（内存不可行于百循环）。
-    snapshot_cycles = czm_snapshot_cycles()
-    want_snapshots = haskey(case.mesh,"czm") && (save_detailed || !isempty(snapshot_cycles))
-
-    # CZM snapshots vector (shared across all phases)
-    czm_snaps = if want_snapshots
-        CZMSnapshot[]
+    all_phase_snapshots = half_cycle || save_detailed || czm_snapshots !== nothing
+    snapshot_cycles = if half_cycle || czm_snapshots !== nothing
+        Set{Int}()
     else
-        nothing
+        czm_snapshot_cycles()
+    end
+    czm_snaps = czm_snapshots
+    if czm_snaps === nothing && haskey(case.mesh, "czm") && (all_phase_snapshots || !isempty(snapshot_cycles))
+        czm_snaps = CZMSnapshot[]
     end
 
     # 初始化
@@ -244,29 +242,20 @@ function solve_cycling(case::Case, cycle_opt::CycleOption, mechanical_seed=nothi
         @printf("  循环次数: %d\n", n_cycles)
         @printf("  负极初始浓度 cs0: %.1f mol/m³\n", case.param_dim.NE.cs0)
         @printf("  正极初始浓度 cs0: %.1f mol/m³\n", case.param_dim.PE.cs0)
-        println("  循环顺序: ", first_active[4], " → 静置 → ", second_active[4], " → 静置")
-        @printf("  放电: %.0fs, 截止 %.2fV\n", cycle_opt.t_discharge, case.param.cell.v_l)
-        @printf("  充电: %.0fs, 截止 %.2fV\n", cycle_opt.t_charge, case.param.cell.v_h)
-        @printf("  静置: %.0fs + %.0fs\n", cycle_opt.t_rest1, cycle_opt.t_rest2)
+        if half_cycle
+            println("  相位顺序: 放电 → 静置")
+            @printf("  放电: %.0fs, 截止 %.2fV\n", cycle_opt.t_discharge, case.param.cell.v_l)
+            @printf("  静置: %.0fs\n", cycle_opt.t_rest1)
+        else
+            println("  循环顺序: ", first_active[4], " → 静置 → ", second_active[4], " → 静置")
+            @printf("  放电: %.0fs, 截止 %.2fV\n", cycle_opt.t_discharge, case.param.cell.v_l)
+            @printf("  充电: %.0fs, 截止 %.2fV\n", cycle_opt.t_charge, case.param.cell.v_h)
+            @printf("  静置: %.0fs + %.0fs\n", cycle_opt.t_rest1, cycle_opt.t_rest2)
+        end
     end
     
-    # 初始状态
-    current_state = (y=copy(if case.opt.per_element_spme
-            ModelInitialisation_MultiSPMe(case)
-        else
-            ModelInitialisation(case)
-        end),
-        mech=if mechanical_seed === nothing
-            if haskey(case.mesh,"czm")
-                MechState(case.mesh["czm"])
-            else
-                nothing
-            end
-        else
-            deepcopy(mechanical_seed)
-        end,
-        t_global=0.0)
-    variables["accepted"]=deepcopy(current_state)
+    current_state = initial_coupled_state(case, 0.0, mechanical_seed)
+    variables["accepted"] = current_state
     
     
     # SOH监控参数
@@ -276,14 +265,10 @@ function solve_cycling(case::Case, cycle_opt::CycleOption, mechanical_seed=nothi
 
     # 循环主体（cycle_snaps 按循环号门控：仅选定循环采集全历史快照）
     for cycle in 1:n_cycles
-        cycle_snaps = if czm_snaps === nothing
-            nothing
+        cycle_snaps = if all_phase_snapshots || cycle in snapshot_cycles
+            czm_snaps
         else
-            if save_detailed || cycle in snapshot_cycles
-                czm_snaps
-            else
-                nothing
-            end
+            nothing
         end
         if verbose
             println("\n" * "-"^40)
@@ -310,6 +295,7 @@ function solve_cycling(case::Case, cycle_opt::CycleOption, mechanical_seed=nothi
                 print("  [", label, "] ")
                 is_rest && print("状态继承+锂扩散 ")
             end
+            phase_started === nothing || phase_started(cycle, name, current_state)
             phase_result = solve_phase(
                 case, phase_type, duration, current_state;
                 dt_range=cycle_opt.dt_cycle, variables=variables,
@@ -329,6 +315,11 @@ function solve_cycling(case::Case, cycle_opt::CycleOption, mechanical_seed=nothi
                             phase_result.terminated_by)
                 end
             end
+        end
+
+        if half_cycle
+            result.half_cycle = (discharge=cycle_result.discharge, rest1=cycle_result.rest1)
+            break
         end
 
         # ============ 循环汇总与后处理 ============
@@ -357,7 +348,7 @@ function solve_cycling(case::Case, cycle_opt::CycleOption, mechanical_seed=nothi
     end
 
     result.final_mech = deepcopy(current_state.mech)
-    if verbose
+    if verbose && !half_cycle
         print_cycling_summary(result, initial_capacity, soh_terminated)
     end
     

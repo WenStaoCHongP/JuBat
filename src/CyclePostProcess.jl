@@ -38,10 +38,11 @@ function state_concentration_variance(case::Case, y_state)
     return var(cs_n), var(cs_p)
 end
 
-function postprocess_phase_result(case::Case, phase_type::PhaseType, solve_result::Dict, initial_state::Union{NamedTuple,Nothing}, t_start::Float64,D_max_init::Float64, D_mean_init::Float64)
+function postprocess_phase_result(case::Case, phase_type::PhaseType, solve_result::Dict,
+        initial_state::Union{NamedTuple,Nothing}, final_state::NamedTuple,
+        t_start::Float64, D_max_init::Float64, D_mean_init::Float64)
     time_hist = solve_result["time [s]"]
     voltage_hist = solve_result["cell voltage [V]"]
-    final_state = solve_result["final_state"]
     duration = final_state.t_global-t_start
 
     V_start = voltage_hist[1]
@@ -95,8 +96,7 @@ function postprocess_phase_result(case::Case, phase_type::PhaseType, solve_resul
         "terminated_by" => terminated_by,
         "D_max" => D_max_end,
         "D_mean" => D_mean_end,
-        "ΔD_max" => D_max_end - D_max_init,
-        "final_state" => final_state
+        "ΔD_max" => D_max_end - D_max_init
     )
 end
 
@@ -134,7 +134,7 @@ function append_cycle_result!(result, cycle, cycle_result; save_detailed::Bool=f
     else
         # 2026-09-26：非 detailed 也保留相位元数据（相位表与 phase_summary.csv 的
         # 数据源）；剥离重量级 solve_result（全程逐元素历史矩阵，百循环下不可存）
-        # 与 final_state（跨相位传递已在 solve_cycling 内完成，事后无需保留），
+        # 与 final_state（跨相位传递完成后无需保留），
         # 保留内存与旧的非 detailed 行为同量级
         for ph in (cycle_result.discharge, cycle_result.rest1,
                    cycle_result.charge, cycle_result.rest2)

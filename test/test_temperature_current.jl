@@ -41,8 +41,9 @@ end
     p=JuBat.ChooseCell("Jellyroll")
     p.NE.cs0,p.PE.cs0=JuBat.compute_cs0_from_soc(p,0.65)
     c=fixture_c("export";param=p);wave=t->0.5+2t;c.opt.Current=wave
-    opts=JuBat.CycleOption(n_cycles=2,t_discharge=0.03,t_rest1=0.03,t_charge=0.03,t_rest2=0.03,dt_cycle=[0.01,0.01])
-    rt=Dict{String,Any}();r=JuBat.solve_cycling(c,opts;verbose=false,save_detailed=true,variables=rt)
+    c.opt.cycle=JuBat.CycleOption(n_cycles=2,t_discharge=0.03,t_rest1=0.03,t_charge=0.03,t_rest2=0.03,
+        dt_cycle=[0.01,0.01],verbose=false,save_detailed=true)
+    rt=Dict{String,Any}();r=JuBat.Solve(c;variables=rt)
     @test r.n_cycles==2 && c.opt.Current===wave
     previous=nothing;changed=false
     for cycle in r.cycle_results
@@ -58,6 +59,29 @@ end
     end
     @test changed
     @test rt["accepted"].y[c.index["thermal2D temperature"]]==previous
+end
+
+@testset "Solve half cycle retains discharge and first rest only" begin
+    p=JuBat.ChooseCell("Jellyroll")
+    p.NE.cs0,p.PE.cs0=JuBat.compute_cs0_from_soc(p,0.65)
+    c=fixture_c("export";param=p)
+    @test_throws MethodError JuBat.Solve(c;initial_state=nothing)
+    c.opt.cycle=JuBat.CycleOption(n_cycles=1,half_cycle=true,t_discharge=0.03,t_rest1=0.02,
+        dt_cycle=[0.01,0.01],verbose=false)
+    started=Tuple{Int,Symbol,Float64}[];completed=Tuple{Int,Symbol}[]
+    phase_started=(cycle,name,state)->push!(started,(cycle,name,state.t_global))
+    phase_completed=(cycle,name,_)->push!(completed,(cycle,name))
+    rt=Dict{String,Any}()
+    r=JuBat.Solve(c;variables=rt,phase_started,phase_completed)
+    d=r.half_cycle.discharge;rest=r.half_cycle.rest1
+    @test started==[(1,:discharge,0.0),(1,:rest1,d.final_state.t_global)]
+    @test completed==[(1,:discharge),(1,:rest1)]
+    @test d.t_start==0.0 && rest.t_start==d.t_end
+    @test d.duration≈0.03 && rest.duration≈0.02
+    @test all(length(phase.solve_result["time [s]"])>1 for phase in (d,rest))
+    @test rt["accepted"].t_global==rest.final_state.t_global==rest.t_end
+    @test rt["accepted"].y==rest.final_state.y
+    @test r.n_cycles==0 && isempty(r.cycle_results) && isempty(r.coulombic_efficiency)
 end
 
 @testset "Lumped temperature inherits; no-thermal model uses fixed T0" begin

@@ -31,7 +31,7 @@ JuBat：Julia 的 Jellyroll SPMe–二维热–CZM 耦合模型。此文件是�
 - `PE.E/NE.E` 是颗粒模量；`PE.E_coat/NE.E_coat` 是涂层宏观模量；连续层用各自 `E`。bulk 不作全叠合厚度加权；该加权仅用于参考尺度 `scale.E_coat`。不得恢复已废弃的 bulk `E_eff` 路径。
 - `SetCase` 归一化后冻结 `param`，保证装配缓存有效；缺失必需模量不得补零。界面参数属于 `CurrentCollector`（PCC/NCC），逐层模量经 `moduli_of`。
 - 会话 `variables["accepted"]` 只保存普通 `(y, mech, t_global)` 续算记录，`mech::MechState` 持有位移、损伤、塑性、预应力和参考节点。各物理模块负责求解有效性与收敛；主循环在候选计算和必要输出准备成功后赋值，失败不污染旧状态、历史或快照。力学 `mechanics_initialized` 记录是否真正完成过推进，恢复时必需历史不得重建补零。相位入口设置 `case.opt.time = [0.0 t_max]` 和 `case.opt.dt = dt_range`，退出（含异常）恢复两者原数组引用，`Solve` 直接读取这两项配置。启用 CZM 时，力学从上一次接受态出发，使用本候选的电热右端状态与实际步长（秒）。正时长步接受时同时发布力学状态，截止细分丢弃候选或求解失败时仍保留此前的接受态。`variables["history"]` 保存输出历史，`variables["czm_workspace"]` 仅为会话缓存，不进入物理 checkpoint。BC 每次求解入口计算，不缓存。
-- 循环通过 `final_state → initial_state` 传递，损伤跨周期累积；温度随接受态逐步、逐相位及逐周期继承，不重置温度。
+- 单次、半循环和完整循环统一调用 `Solve(case)`。`case.opt.cycle === nothing` 时使用算例初态，单次结果按需返回独立的 `final_state`。配置 `CycleOption` 时，相位层将上一段的 `PhaseResult.final_state` 交给下一段，继承浓度、温度、力学历史及全局时间。半循环在放电和第一次静置结束后返回两段结果，容量比与 SOH 按完整循环汇总。
 - 电流直接读取 `case.opt.Current`：相位作用域保存原函数，放电沿用原波形、充电仅反号、静置置零，退出（含异常）恢复原函数；不在步内改写 `opt.time/dt`。
 - 力学/CZM 直接继承热网格实际角节点；禁止独立 `nθ_czm` 或重造角度数组。`thermal_elem_map` 由共享角段的父子拓扑构造。
 - 极耳使用各自螺旋线的累计卷绕角：正极耳绑定原始 inner 链，负极耳绑定原始 outer 链；同一角度对应不同物理位置，不统一两者参考或跨圈折返改变圈号。锚点有效范围由各自真实链首末角确定，宽度窗口另须完整落在链内；窗口方向与两种网格映射见 [PROJECT_REFERENCE.md](PROJECT_REFERENCE.md#极耳累计角与锚点范围)。

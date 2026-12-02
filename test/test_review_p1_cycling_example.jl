@@ -17,7 +17,7 @@ short_cycle = JuBat.CycleOption(n_cycles=1,
     dt_cycle=[0.01, 0.01])
 
 if mode == "failure"
-    # Invalid SOC now fails during parameter setup, before main or solve_cycling.
+    # Invalid SOC fails during parameter setup, before the example calls Solve.
     p = JuBat.ChooseCell("Jellyroll")
     p.NE.cs0, p.PE.cs0 = JuBat.compute_cs0_from_soc(p, 1.1)
     actual = main(; param_dim=p, cycle_opt=short_cycle, plot_results=false)

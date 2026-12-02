@@ -144,13 +144,14 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
         opt.czm.viscous_tau = parse(Float64, tau_seconds)
     end
 
-    cycle_opt = JuBat.CycleOption(
+    opt.cycle = cycle_opt = JuBat.CycleOption(
         n_cycles = n_cycles,
         t_charge = phase_times.charge,
         t_discharge = phase_times.discharge,
         t_rest1 = phase_times.rest1,
         t_rest2 = phase_times.rest2,
         dt_cycle = dt_cycle,
+        save_detailed = export_field,
     )
 
     println("OK: 参数设置完成")
@@ -230,8 +231,7 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     profile_on = get(ENV, "JUBAT_PROFILE", "0") == "1"
     local result
     try
-        solve_fn = () -> JuBat.solve_cycling(case, cycle_opt, mechanical_seed; variables=runtime,
-            save_detailed = export_field)
+        solve_fn = () -> JuBat.Solve(case; mechanical_seed, variables=runtime)
         if profile_on
             Profile.init(n = 10_000_000, delay = 0.01)
             result = Profile.@profile solve_fn()
@@ -239,7 +239,7 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
             result = solve_fn()
         end
     catch err
-        println("\n[诊断] solve_cycling 失败，原位状态转储：")
+        println("\n[诊断] 循环 Solve 失败，原位状态转储：")
         println("  错误: " * first(sprint(showerror, err), 200))
         mech = runtime["accepted"].mech
         u = mech.u_prev

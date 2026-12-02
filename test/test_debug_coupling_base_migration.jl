@@ -110,8 +110,8 @@ end
     @testset "source and model legality gates remain unconditional" begin
         for debug in (false,true)
             @test_throws ArgumentError JuBat.Solve(simple_case(debug;invalid_window=true))
-            @test_throws TypeError JuBat.Solve(simple_case(debug);initial_state=Dict{String,Any}())
-            @test_throws TypeError JuBat.Solve(simple_case(debug);initial_state=Dict{String,Any}("y"=>1.0))
+            @test_throws MethodError JuBat.solve_segment(simple_case(debug),Dict{String,Any}())
+            @test_throws MethodError JuBat.solve_segment(simple_case(debug),Dict{String,Any}("y"=>1.0))
             case=simple_case(debug)
             mesh=JuBat.jellyroll_collector_seed_mesh(case.param;nθ=8,czm_enabled=false,gsorder=2)
             case=JuBat.setup_thermal2D_mesh(case,mesh)

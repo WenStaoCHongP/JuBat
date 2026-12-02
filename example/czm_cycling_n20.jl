@@ -158,7 +158,7 @@ function main()
         isempty(tau_seconds) ? "关" : tau_seconds)
     println("  工况: " * join(case_ids, ","))
 
-    # 单循环全历史采集（对每个 solve_cycling 调用生效）
+    # 为每个工况采集第一圈的全历史。
     ENV["JUBAT_SNAPSHOT_CYCLES"] = "1"
 
     mesh_data = nothing
@@ -348,12 +348,14 @@ function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
     local result = nothing
     status = "OK"
     err_msg = ""
+    cycle_opt.save_detailed = true
+    case.opt.cycle = cycle_opt
     try
-        result = JuBat.solve_cycling(case, cycle_opt, mechanical_seed; variables=runtime, save_detailed = true)
+        result = JuBat.Solve(case; mechanical_seed, variables=runtime)
     catch err
         status = "失败"
         err_msg = first(sprint(showerror, err), 160)
-        println("  [诊断] Case $(tc.id) solve_cycling 失败: $err_msg")
+        println("  [诊断] Case $(tc.id) 循环 Solve 失败: $err_msg")
         mech = runtime["accepted"].mech
         if mech.gp_damage_states !== nothing
             gp = mech.gp_damage_states

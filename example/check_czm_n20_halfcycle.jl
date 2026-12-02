@@ -1,4 +1,3 @@
-# Observer diagnostics are retired; retain production phase results, accepted states and configured snapshots.
 #= Case 2 of czm_cycling_n20: one discharge/rest half-cycle, no charge phase.
 
 Usage: julia -t1 --startup-file=no --project=. example/check_czm_n20_halfcycle.jl RUN_ID [--source-metadata-only] [--mix-heat] [--damage-onset]
@@ -104,10 +103,14 @@ function main()
         n_theta=20,n_cycles=1,iter_method="gp_basic",tau_seconds="5",mixing_heat=mixing_heat,
         cell_type=cell_type,pcc_strength_Pa=pcc_strength_Pa)
     case=setup.case
+    cycle_opt=setup.cycle_opt
+    cycle_opt.half_cycle=true
+    cycle_opt.verbose=false
+    case.opt.cycle=cycle_opt
     metadata=Dict("head"=>head,"julia_version"=>string(VERSION),
         "julia_threads"=>Threads.nthreads(),"external_JUBAT_removed"=>external,
         "OPENBLAS_NUM_THREADS"=>ENV["OPENBLAS_NUM_THREADS"],"GKSwstype"=>ENV["GKSwstype"],
-        "phase_order"=>["discharge","rest1"],"requested_seconds"=>[1800.0,600.0],
+        "phase_order"=>["discharge","rest1"],"requested_seconds"=>[cycle_opt.t_discharge,cycle_opt.t_rest1],
         "source_evidence_mode"=>metadata_only ? "metadata_only" : "diff_and_parent_script",
         "workspace_diff_path"=>metadata_only ? normpath(joinpath(@__DIR__,"..","docs","validation","task75","candidate_final.diff")) : "",
         "case"=>2,"cell_type"=>cell_type,"mixing_heat"=>case.opt.mix,
@@ -115,45 +118,47 @@ function main()
             "K_n_Pa_per_m"=>ip.K_n,"K_t_Pa_per_m"=>ip.K_t,
             "G_c_J_per_m2"=>ip.G_c,"G_c_t_J_per_m2"=>ip.G_c_t)
             for (name,ip) in (("PCC",case.param_dim.PCC),("NCC",case.param_dim.NCC))),
-        "dt_cycle_seconds"=>[1.0,10.0],"SOC_init"=>setup.initial_soc,"current_discharge_A"=>5.0)
+        "dt_cycle_seconds"=>cycle_opt.dt_cycle,"SOC_init"=>setup.initial_soc,"current_discharge_A"=>5.0)
     open(io->TOML.print(io,metadata),joinpath(outdir,"run_metadata.toml"),"w")
     savebin(joinpath(outdir,"configuration.bin"),(param_dim=case.param_dim,param=case.param,opt=case.opt,
-        cycle_opt=setup.cycle_opt,mesh=case.mesh,tab_case=tc))
+        cycle_opt,mesh=case.mesh,tab_case=tc))
     open(joinpath(outdir,"configuration.txt"),"w") do io
         println(io,"Baseline Case 2; tab.h=",h_tab)
         println(io,"Parameters/option values are stored without truncation in configuration.bin.")
         println(io,"Options:");dump(io,case.opt;maxdepth=8)
         println(io,"Dimensional parameters:");dump(io,case.param_dim;maxdepth=8)
     end
-    # Exactly the fresh solve_cycling initial-state construction, without running
-    # either of its later charge/rest2 phases.
-    initial=(y=copy(JuBat.ModelInitialisation_MultiSPMe(case)),
-        mech=deepcopy(setup.mechanical_seed),t_global=0.0)
-    runtime=Dict{String,Any}("accepted"=>deepcopy(initial))
-    export_state(outdir,"initial",initial,case)
+    runtime=Dict{String,Any}()
     snaps=JuBat.CZMSnapshot[]
-    current_label=Ref("discharge")
+    current_label=Ref(:discharge)
     summary=open(joinpath(outdir,"phase_summary.csv"),"w")
     println(summary,"phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,V_start_valid,V_end_valid,capacity_Ah,termination_reason,T_max_K,T_mean_end_K,D_max_element,D_mean_element,D_max_gp,Dv_max_gp,n_fractured_gp,hoop_min_Pa,hoop_max_Pa,shear_min_Pa,shear_max_Pa,recovered_element_vm_max_history_Pa,n_recorded_times")
-    try
-        state=initial
-        for (label,kind,duration) in (("discharge",JuBat.PHASE_DISCHARGE,1800.0),("rest1",JuBat.PHASE_REST,600.0))
-            current_label[]=label
-            println("HALFCYCLE phase=",label," start=",state.t_global," requested_s=",duration)
-            flush(stdout)
-            r=JuBat.solve_phase(case,kind,duration,state;dt_range=[1.0,10.0],
-                czm_snapshots=snaps,czm_cycle=1,czm_phase=label,variables=runtime)
-            savebin(joinpath(outdir,label*"_phase_result.bin"),r)
-            state=r.final_state
-            export_state(outdir,label,state,case)
-            metrics=phase_metrics(case,label,r)
-            println(summary,join(metrics,","));flush(summary)
-            println("HALFCYCLE completed ",metrics);flush(stdout)
+    phase_started = (_, name, state) -> begin
+        current_label[]=name
+        if name === :discharge
+            export_state(outdir,"initial",state,case)
         end
+        duration=name === :discharge ? cycle_opt.t_discharge : cycle_opt.t_rest1
+        println("HALFCYCLE phase=",name," start=",state.t_global," requested_s=",duration)
+        flush(stdout)
+    end
+    phase_completed = (_, name, r) -> begin
+        label=string(name)
+        savebin(joinpath(outdir,label*"_phase_result.bin"),r)
+        export_state(outdir,label,r.final_state,case)
+        metrics=phase_metrics(case,label,r)
+        println(summary,join(metrics,","));flush(summary)
+        println("HALFCYCLE completed ",metrics);flush(stdout)
+    end
+    try
+        JuBat.Solve(case; mechanical_seed=setup.mechanical_seed, variables=runtime,
+            czm_snapshots=snaps, phase_started, phase_completed)
         savebin(joinpath(outdir,"czm_snapshots.bin"),snaps)
         write(joinpath(outdir,"completion.txt"),"SUCCESS: discharge and rest1 only; no charge/rest2 run.\n")
     catch err
-        savebin(joinpath(outdir,"last_accepted.bin"),runtime["accepted"])
+        if haskey(runtime,"accepted")
+            savebin(joinpath(outdir,"last_accepted.bin"),runtime["accepted"])
+        end
         savebin(joinpath(outdir,"czm_snapshots.bin"),snaps)
         open(joinpath(outdir,"failure.txt"),"w") do io
             println(io,"phase=",current_label[])

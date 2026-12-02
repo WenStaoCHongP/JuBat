@@ -136,7 +136,7 @@ reference = mode == "candidate" ? deserialize(reference_file) : Dict{String,Any}
             end
         end
         y0 = heterogeneous_state(c,0.0)
-        result = JuBat.Solve(c; initial_state=(y=y0,mech=nothing,t_global=0.0),
+        result = JuBat.solve_segment(c, (y=y0,mech=nothing,t_global=0.0);
             return_final_state=true)
         key = "multi_solve_" * mechanics
         stable = Dict(k=>v for (k,v) in scientific_result(result) if startswith(k,"thermal2D ") ||
@@ -163,7 +163,7 @@ end
         y = JuBat.ModelInitialisation(c)
         y[c.index["temperature"]] .+= 0.01
         M,K,F,vars,phi = JuBat.CallModel(c,y,0.0;jacobi="update",mech=nothing)
-        result = JuBat.Solve(c;initial_state=(y=y,mech=nothing,t_global=0.0),return_final_state=true)
+        result = JuBat.solve_segment(c,(y=y,mech=nothing,t_global=0.0);return_final_state=true)
         tag = "single_" * mechanics
         observed[tag] = (M=M,K=K,F=F,vars=vars,phi=phi,result=scientific_result(result))
         if mode == "candidate"

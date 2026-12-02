@@ -61,7 +61,7 @@ end
         old=(y=[-99.0],mech=nothing,t_global=-1.0);h=Dict("sentinel"=>[42.0]);cache=Ref(7)
         rt=Dict{String,Any}("accepted"=>old,"history"=>h,"czm_workspace"=>cache);shots=JuBat.CZMSnapshot[]
         expected=kind=="gp" ? ArgumentError : ErrorException
-        @test_throws expected JuBat.Solve(c;initial_state=bad,variables=rt,czm_snapshots=shots)
+        @test_throws expected JuBat.solve_segment(c,bad;variables=rt,czm_snapshots=shots)
         @test rt["accepted"]===old && rt["history"]===h && rt["czm_workspace"]===cache
         @test h==Dict("sentinel"=>[42.0]) && isempty(shots)
     end
