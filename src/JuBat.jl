@@ -40,7 +40,7 @@ include("CyclePostProcess.jl")  # 循环结果汇总与终止判据
 
 export Assemble, ElectrodeDiffusion, ElectrolyteDiffusion, PostProcessing, SetCase, SetMesh, ChooseCell
 export Mesh1D, Mesh2D, GetGS, LagrangeBasis, GSweight, ShapeFunction1D, NormaliseParam, StandardVariables
-export SPM, Solve, SPMe, ModelInitialisation
+export SPM, Solve, solve_thermal, SPMe, ModelInitialisation
 export ModelInitialisation_MultiSPMe, extract_element_state, get_thermal_dofs
 export update_state
 export CohesiveElementGeom, CZMAssemblyWorkspace, CZMWorkspace

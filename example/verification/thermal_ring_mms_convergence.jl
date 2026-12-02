@@ -360,7 +360,7 @@ function solve_for_ntheta(param_dim, ntheta, dr, model)
         end
     end
 
-    result = JuBat.Solve(case;
+    result = JuBat.solve_thermal(case;
         thermal_variables=variables,
         thermal_update_fn=update_fn,
         thermal_record=false,
@@ -423,7 +423,7 @@ function run_case(param_dim, ntheta, dr, model, label)
         end
     end
 
-    result = JuBat.Solve(case;
+    result = JuBat.solve_thermal(case;
         thermal_variables=variables,
         thermal_update_fn=update_fn,
         thermal_record=false,
@@ -526,7 +526,7 @@ function run_case_data(param_dim, ntheta, dr, model)
         end
     end
 
-    result = JuBat.Solve(case;
+    result = JuBat.solve_thermal(case;
         thermal_variables=variables,
         thermal_update_fn=update_fn,
         thermal_record=false,

@@ -6,9 +6,15 @@ in seconds and volts when there are accepted states on both sides.
 and each subsequent accepted state. Treat its borrowed inputs as read-only.
 `retain_history=false` retains the initial and latest columns in the result.
 """
-function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,return_final_state::Bool=false,thermal_variables::Union{Dict{String,Any},Nothing}=nothing,thermal_update_fn::Union{Function,Nothing}=nothing,thermal_record::Bool=false,polar_mesh_data::Any=nothing,czm_snapshots::Union{Vector{CZMSnapshot},Nothing}=nothing,czm_cycle::Int=1,czm_phase::String="unknown",phase_type::Union{Nothing,PhaseType}=nothing,variables::Dict{String,Any}=Dict{String,Any}(),
+function Solve(case::Case;
+        initial_state::Union{NamedTuple,Nothing}=nothing, return_final_state::Bool=false,
+        czm_snapshots::Union{Vector{CZMSnapshot},Nothing}=nothing, czm_cycle::Int=1,
+        czm_phase::String="unknown", phase_type::Union{Nothing,PhaseType}=nothing,
+        variables::Dict{String,Any}=Dict{String,Any}(),
         voltage_cutoff_tolerance_s::Union{Real,Nothing}=nothing, accepted_step_callback=nothing,
         retain_history::Bool=true)
+    case.opt.model == "thermal" &&
+        throw(ArgumentError("Use solve_thermal for pure thermal cases."))
     locate_cutoff = voltage_cutoff_tolerance_s !== nothing
     same_state_output = locate_cutoff || accepted_step_callback !== nothing
     if same_state_output
@@ -21,83 +27,6 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
         phase_type === PHASE_DISCHARGE && case.opt.dtType == "auto" ||
             throw(ArgumentError("voltage cutoff localization requires adaptive discharge"))
     end
-    if case.opt.model == "thermal"
-            if thermal_variables === nothing
-                error("Solve: model==\"thermal\" requires thermal_variables keyword argument")
-            end
-            t0 = case.opt.time[1]/case.param.scale.t0
-            t_end = case.opt.time[end]/case.param.scale.t0
-            dt = case.opt.dt[1]/case.param.scale.t0
-            vars = thermal_variables
-            update_fn = thermal_update_fn
-            record = thermal_record
-
-            if case.opt.solveType == "Crank-Nicolson"
-                theta = 0.5
-            elseif case.opt.solveType == "forward"
-                theta = 0.0
-            elseif case.opt.solveType == "backward"
-                theta = 1.0
-            else
-                error("Error: $(case.opt.solveType) difference scheme has not been implemented!\n")
-            end
-
-            mesh = case.mesh["thermal2D"]
-            nnode = mesh.nlen
-            T_nodes = vars["thermal2D temperature at nodes"]
-
-            times = collect(range(t0, step=dt, length=Int(cld(t_end - t0, dt)) + 1))
-            T_hist = if record
-                zeros(Float64, nnode, length(times))
-            else
-                zeros(Float64, 0, 0)
-            end
-            record && (T_hist[:, 1] .= T_nodes)
-
-            update_fn !== nothing && update_fn(t0, vars)
-            if case.opt.thermalmodel == "ring2D_polar"
-                MT_old, KT_old, FT_old = ThermalPolar2D_Ring(case, vars, polar_mesh_data)
-            elseif case.opt.thermalmodel == "ring2D"
-                MT_old, KT_old, FT_old = ThermalDistributed2D_Ring(case, vars)
-                KT_old, FT_old = ThermalRing2D_BC(KT_old, FT_old, case, vars["thermal2D outer_nodes"], t0)
-            elseif case.opt.thermalmodel == "distributed2D"
-                MT_old, KT_old, FT_old = ThermalDistributed2D(case, vars)
-                KT_old, FT_old = ThermalDistributed2D_BC(KT_old, FT_old, case, t0)
-            else
-                throw(ArgumentError("Unsupported pure thermal model: $(case.opt.thermalmodel)"))
-            end
-
-            for step in 1:(length(times) - 1)
-                t = times[step + 1]
-                update_fn !== nothing && update_fn(t, vars)
-
-                if case.opt.thermalmodel == "ring2D_polar"
-                    MT_new, KT_new, FT_new = ThermalPolar2D_Ring(case, vars, polar_mesh_data)
-                elseif case.opt.thermalmodel == "ring2D"
-                    MT_new, KT_new, FT_new = ThermalDistributed2D_Ring(case, vars)
-                    KT_new, FT_new = ThermalRing2D_BC(KT_new, FT_new, case, vars["thermal2D outer_nodes"], t)
-                elseif case.opt.thermalmodel == "distributed2D"
-                    MT_new, KT_new, FT_new = ThermalDistributed2D(case, vars)
-                    KT_new, FT_new = ThermalDistributed2D_BC(KT_new, FT_new, case, t)
-                else
-                    throw(ArgumentError("Unsupported pure thermal model: $(case.opt.thermalmodel)"))
-                end
-
-                A = MT_new - theta * dt * KT_new
-                rhs = (MT_new + (1.0 - theta) * dt * KT_old) * T_nodes +
-                      dt * (theta * FT_new + (1.0 - theta) * FT_old)
-                T_nodes = A \ rhs
-                vars["thermal2D temperature at nodes"] = T_nodes
-
-                record && (T_hist[:, step + 1] .= T_nodes)
-
-                KT_old = KT_new
-                FT_old = FT_new
-            end
-
-            result = (time = times, T_nodes = T_nodes, T_hist = T_hist)
-            return result
-        end
     # Normalize the physical input window once; never overwrite param.
     v_l, v_h = case.param.cell.v_l / case.param.scale.phi, case.param.cell.v_h / case.param.scale.phi
     isfinite(v_l) && isfinite(v_h) && v_l < v_h ||

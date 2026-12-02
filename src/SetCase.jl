@@ -26,11 +26,18 @@ function SetCase(param_dim::Params, opt::Option, y0::Array=[])
         param_dim.PCC.rho_contact !== nothing && param_dim.NCC.rho_contact !== nothing ||
             throw(ArgumentError("electrical contact requires PCC/NCC.rho_contact"))
     end
-    if opt.model != "SPMe" &&
+    if opt.model != "SPMe" && opt.model != "thermal" &&
         (param_dim.NE.i0 !== nothing || param_dim.PE.i0 !== nothing)
         throw(ArgumentError("a complete exchange-current law requires SPMe"))
     end
     param = NormaliseParam(param_dim)
+
+    if opt.model == "thermal"
+        # The caller installs the selected thermal mesh before solving.
+        mesh = Dict{String,Any}()
+        index = Dict{String,Union{Array{Int64},Int64}}()
+        return Case(param_dim, param, opt, mesh, index)
+    end
 
     # |--negative--|--separator--|--positive--|
     if opt.model == "SPM" || opt.model == "SPMe"

@@ -240,7 +240,7 @@ function run_ring_simulation(jellyroll_result)
 
     println("开始圆环热模型时间推进...")
 
-    ring_sol = JuBat.Solve(case_ring;
+    ring_sol = JuBat.solve_thermal(case_ring;
         thermal_variables=variables,
         thermal_update_fn=update_heat_source,
         thermal_record=true,

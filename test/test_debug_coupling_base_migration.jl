@@ -116,7 +116,9 @@ end
             mesh=JuBat.jellyroll_collector_seed_mesh(case.param;nθ=8,czm_enabled=false,gsorder=2)
             case=JuBat.setup_thermal2D_mesh(case,mesh)
             case.opt.model="thermal"
-            @test_throws KeyError JuBat.Solve(case;thermal_variables=Dict{String,Any}())
+            @test_throws ArgumentError JuBat.Solve(case)
+            @test_throws UndefKeywordError JuBat.solve_thermal(case)
+            @test_throws KeyError JuBat.solve_thermal(case;thermal_variables=Dict{String,Any}())
         end
     end
 end

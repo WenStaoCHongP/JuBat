@@ -1,3 +1,83 @@
+"""
+    solve_thermal(case; thermal_variables, thermal_update_fn=nothing,
+                  thermal_record=false, polar_mesh_data=nothing)
+
+Advance a pure thermal case. The optional callback receives normalized time and
+the supplied variables before each assembly, including the initial assembly.
+The solver updates the nodal temperature in `thermal_variables` and returns
+`(time, T_nodes, T_hist)`, with a 0 × 0 history when recording is disabled.
+Only the polar ring model uses `polar_mesh_data`.
+"""
+function solve_thermal(case::Case;
+    thermal_variables::Dict{String,Any},
+    thermal_update_fn::Union{Function,Nothing}=nothing,
+    thermal_record::Bool=false,
+    polar_mesh_data=nothing,
+)
+    case.opt.model == "thermal" || throw(ArgumentError("solve_thermal requires case.opt.model == \"thermal\""))
+
+    t0 = case.opt.time[1] / case.param.scale.t0
+    t_end = case.opt.time[end] / case.param.scale.t0
+    dt = case.opt.dt[1] / case.param.scale.t0
+    vars = thermal_variables
+
+    if case.opt.solveType == "Crank-Nicolson"
+        theta = 0.5
+    elseif case.opt.solveType == "forward"
+        theta = 0.0
+    elseif case.opt.solveType == "backward"
+        theta = 1.0
+    else
+        error("Error: $(case.opt.solveType) difference scheme has not been implemented!\n")
+    end
+
+    mesh = case.mesh["thermal2D"]
+    T_nodes = vars["thermal2D temperature at nodes"]
+    times = collect(range(t0, step=dt, length=Int(cld(t_end - t0, dt)) + 1))
+    T_hist = if thermal_record
+        zeros(Float64, mesh.nlen, length(times))
+    else
+        zeros(Float64, 0, 0)
+    end
+    thermal_record && (T_hist[:, 1] .= T_nodes)
+
+    thermal_update_fn !== nothing && thermal_update_fn(t0, vars)
+    _, KT_old, FT_old = assemble_pure_thermal(case, vars, t0, polar_mesh_data)
+
+    for step in 1:(length(times) - 1)
+        t = times[step + 1]
+        thermal_update_fn !== nothing && thermal_update_fn(t, vars)
+        MT_new, KT_new, FT_new = assemble_pure_thermal(case, vars, t, polar_mesh_data)
+
+        A = MT_new - theta * dt * KT_new
+        rhs = (MT_new + (1.0 - theta) * dt * KT_old) * T_nodes +
+              dt * (theta * FT_new + (1.0 - theta) * FT_old)
+        T_nodes = A \ rhs
+        vars["thermal2D temperature at nodes"] = T_nodes
+        thermal_record && (T_hist[:, step + 1] .= T_nodes)
+
+        KT_old = KT_new
+        FT_old = FT_new
+    end
+
+    return (time = times, T_nodes = T_nodes, T_hist = T_hist)
+end
+
+function assemble_pure_thermal(case, vars, t, polar_mesh_data)
+    if case.opt.thermalmodel == "ring2D_polar"
+        return ThermalPolar2D_Ring(case, vars, polar_mesh_data)
+    elseif case.opt.thermalmodel == "ring2D"
+        MT, KT, FT = ThermalDistributed2D_Ring(case, vars)
+        KT, FT = ThermalRing2D_BC(KT, FT, case, vars["thermal2D outer_nodes"], t)
+    elseif case.opt.thermalmodel == "distributed2D"
+        MT, KT, FT = ThermalDistributed2D(case, vars)
+        KT, FT = ThermalDistributed2D_BC(KT, FT, case, t)
+    else
+        throw(ArgumentError("Unsupported pure thermal model: $(case.opt.thermalmodel)"))
+    end
+    return MT, KT, FT
+end
+
 function ThermalLumped(case::Case, variables::Dict{String, Union{Array{Float64},Float64}})
     param = case.param
     t = variables["time"]

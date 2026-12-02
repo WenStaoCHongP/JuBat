@@ -22,21 +22,15 @@ const Q0 = 2.0e5  # 均匀体积热源 [W/m³]
 
 function run_thermal_case(param_dim, nθ)
     opt = JuBat.Option()
-    opt.model = "SPMe"
+    opt.model = "thermal"
     opt.thermalmodel = "distributed2D"
     opt.solveType = "Crank-Nicolson"
     opt.time = [0.0, 3600]
     opt.dt = [5, 5]
-    opt.gsorder = 2
-    opt.Nn = 5; opt.Ns = 3; opt.Np = 5
-    opt.Nrn = 5; opt.Nrp = 5
 
     case = JuBat.SetCase(param_dim, opt)
     mesh_data = JuBat.jellyroll_collector_seed_mesh(case.param; nθ=nθ, gsorder=2)
     case = JuBat.setup_thermal2D_mesh(case, mesh_data)
-
-    # 切换为纯热模式
-    case.opt.model = "thermal"
 
     mesh = case.mesh["thermal2D"]
     ne = size(mesh.element, 1)
@@ -54,7 +48,7 @@ function run_thermal_case(param_dim, nθ)
     end
 
     solve_t0 = time_ns()
-    result = JuBat.Solve(case;
+    result = JuBat.solve_thermal(case;
         thermal_variables=variables,
         thermal_update_fn=update_fn,
         thermal_record=true)

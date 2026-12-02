@@ -39,7 +39,7 @@ end
     mesh=c.mesh["thermal2D"]
     vars=Dict{String,Any}("thermal2D temperature at nodes"=>fill(c.param.cell.T0,mesh.nlen),"heat_source_fields"=>zeros(size(mesh.element,1)))
     t=copy(c.opt.time);d=copy(c.opt.dt)
-    r=JuBat.Solve(c;thermal_variables=vars,thermal_record=true)
+    r=JuBat.solve_thermal(c;thermal_variables=vars,thermal_record=true)
     @test length(r.time)>=3 && all(isfinite,r.T_nodes)
     @test size(r.T_hist,1)==mesh.nlen
     @test c.opt.time==t && c.opt.dt==d

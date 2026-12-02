@@ -25,7 +25,8 @@ opt.solveType = "Crank-Nicolson"
 ```
 
 本分支开发范围为 SPMe + 二维热 + CZM；P2D 虽有初始化分支，但尚未适配分流求解器。
-`model="thermal"` 是 `Solve` 的独立纯热入口，需传入 `thermal_variables`，不属于上述电化学初始化。
+独立纯热算例先设置 `opt.model = "thermal"` 并调用 `JuBat.SetCase(param_dim, opt)`，再挂接实际热网格，用独立字典提供归一化的节点初温和热源。
+调用 `JuBat.solve_thermal(case; thermal_variables=variables)`，极坐标环模型另传 `polar_mesh_data`。
 非法值显式报错，不自动改写或使用默认值替代。
 
 单 SPMe + `distributed2D` 组合已移除；二维 SPMe 耦合需在配置中显式设置 `per_element_spme=true`，并使用 `ModelInitialisation_MultiSPMe` 初始化。
