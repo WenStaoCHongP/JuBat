@@ -133,4 +133,4 @@ binder = Binder()
 scale = Scale()
 
 # assemble to "param_dim"
-param_dim = Params(PE, NE, EL, SP, cell, NCC, PCC, tab, binder, scale)
+param_dim = Params(PE, NE, EL, SP, cell, PCC, NCC, tab, binder, scale)

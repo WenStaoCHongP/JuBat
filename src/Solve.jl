@@ -562,7 +562,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     if case.opt.per_element_spme && case.opt.thermalmodel == "distributed2D"
         Tref = case.param_dim.scale.T_ref
         result["thermal2D final temperature at nodes [K]"] = T_nodes_carry .* Tref
-        result["thermal2D nodes xy [m]"] = case.mesh["thermal2D"].node
+        result["thermal2D nodes xy [m]"] = case.mesh["thermal2D"].node .* case.param.scale.L
     end
     print("finish the simulation\n")
     if return_final_state

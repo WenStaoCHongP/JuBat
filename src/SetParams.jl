@@ -480,6 +480,7 @@ function NormaliseParam(param_dim::Params)
         param.EL.tplus = (x, T) -> Base.invokelatest(param_dim.EL.tplus, x * param.scale.ce, T * param.scale.T_ref)
     end
     param.EL.ce0 = param_dim.EL.ce0 / param.scale.ce
+    param.EL.Eac_D = param_dim.EL.Eac_D / param.scale.R / param.scale.T_ref
 
     # cell
     param.cell.cooling_surface = param_dim.cell.cooling_surface / param_dim.cell.area
