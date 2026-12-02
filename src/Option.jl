@@ -6,9 +6,9 @@ using Parameters
     n_cycles::Int64 = 50                    # 循环次数
     # 各阶段时长 (s)
     t_charge::Float64 = 3600.0              # 充电时长
-    t_rest1::Float64 = 600.0                # 充电后静置
+    t_rest1::Float64 = 600.0                # 第一个带载相位后静置
     t_discharge::Float64 = 3600.0           # 放电时长
-    t_rest2::Float64 = 600.0                # 放电后静置
+    t_rest2::Float64 = 600.0                # 第二个带载相位后静置
     # 时间步长
     dt_cycle::Vector{Float64} = [1.0, 10.0] # [dt_min, dt_max]
 end
@@ -82,6 +82,7 @@ end
     collector_seeded::Bool = false     # use collector-seeded band mesh semantics (layer_weights)
     foil_collection_enabled::Bool = false # include (s,z) collector foil Joule heat
     foil_collection_nz::Int = 8         # axial intervals across the foil height
+    foil_collection_negative_return::Symbol = :tab # :tab or :equipotential (local return with no negative weld)
     per_element_spme::Bool = false     # allow passing per-element I_app and T to SPMe
     czm::CzmOptions = CzmOptions()     # CZM (Cohesive Zone Model) 模块选项（嵌套收敛，2026-08-30 重构）
     debug_coupling::Bool = false       # enable coupling diagnostic checks and detailed logs

@@ -8,12 +8,12 @@ gp_basic + 粘性 τ=5 s，geo/J2 关闭），在 nθ=20 粗网格上按极耳�
 
 ════════════════════════════════════════════════════════════════════════
 极耳工况设计矩阵（9 工况，独立 7 个：Case 4 ≡ 2 ≡ 8 基准重复）
-（W 基准 4 mm、L 基准 0.75×9.9 mm=7.425 mm、面积 W×L=29.7 mm²；rng=螺旋累计角范围）
+（W 基准 4 mm、L 基准 0.75×9.9 mm=7.425 mm、面积 W×L=29.7 mm²；rng=由半径差计算的名义累计角范围）
 
   组别     Case  n_pos  θ_pos                        W[mm]  L[mm]    说明
-  位置     1     1      10%·rng（螺旋起始，内层）      4.0    7.425   单耳位置扫描
-           2     1      50%·rng（螺旋中间，基准）      4.0    7.425   ≡ Case 4/8
-           3     1      90%·rng（螺旋末端，外层）      4.0    7.425
+  位置     1     1      10%·rng（靠内）      4.0    7.425   单耳位置扫描
+           2     1      50%·rng（名义基准）      4.0    7.425   ≡ Case 4/8
+           3     1      90%·rng（靠外）      4.0    7.425
   数量     4     1      50%·rng                       4.0    7.425   ≡ Case 2
            5     3      50%·rng ± 25%·rng, 50%·rng    4.0    L/3     等间距覆盖 rng/2
            6     5      50%·rng + k·rng/8 (k=−2..2)   4.0    L/5     等间距覆盖 rng/2
@@ -81,6 +81,7 @@ struct TabCase
 end
 
 const L_BASE = 0.75 * 9.9e-3     # 7.425 mm 基准总长
+const TAB_CASE_VOLTAGE_LIMITS = (low=2.5, high=4.2)
 const TAB_CASES = [
     TabCase(1, "位置", 1, 4e-3, L_BASE,       :t10, nothing, "单耳@螺旋起始（内层10%）"),
     TabCase(2, "位置", 1, 4e-3, L_BASE,       :t50, nothing, "单耳@螺旋中间（基准）"),
@@ -100,8 +101,7 @@ theta_pos_for(kind::Symbol, rng::Float64) = kind == :t10 ? [0.10rng] :
     kind == :n5 ? [0.50rng + k * rng / 8 for k in -2:2] :
     error("未知 theta_kind=$kind")
 
-# 螺旋累计角范围（无量纲）：外表面最外节点的 theta_cum = (Rout−a)/b 上界，
-# 与网格生成器同参数式；θ_pos 按其分数取值
+# 正极耳设计使用名义累计角跨度 (Rout−Rin)/b 的分数；焊窗方向按实际 seed 链中点判定。
 function spiral_theta_range(param_dim)
     b = param_dim.cell.layer / (2π)
     return (param_dim.cell.Rout - param_dim.cell.Rin) / b
@@ -110,7 +110,7 @@ end
 function apply_tab_design!(param_dim, tc::TabCase, thetas::Vector{Float64}, h_tab::Float64)
     t = param_dim.tab
     t.theta_pos = thetas
-    # 本研究原 44π 折返后的外链位置改为显式累计角；其他设计位置可直接修改此参数。
+    # 当前算例直接将负极耳设角放在外链末端，焊窗沿角度减小方向铺设。
     t.theta_neg = [42π]
     t.width = tc.W
     t.length = tc.L                       # 每耳长度（R 逐耳用）
@@ -214,7 +214,10 @@ end
 
 function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
         outdir::String, mesh_data; n_theta, n_cycles, iter_method, tau_seconds, mixing_heat=false, cell_type="Jellyroll", pcc_strength_Pa=6.97e6,
-        phase_times=(discharge=1800.0, rest1=600.0, charge=1800.0, rest2=600.0), dt_cycle=[1.0, 10.0])
+        phase_times=(discharge=1800.0, rest1=600.0, charge=1800.0, rest2=600.0), dt_cycle=[1.0, 10.0],
+        pcc_interface=(pcc_strength_Pa, 2.4e16, 50.6), ncc_interface=(7.82e6, 1.2e16, 12.4),
+        negative_angles=nothing, contact_resistance=false, foil_collection=false,
+        foil_negative_return=:tab, initial_soc=0.65, param_dim=JuBat.ChooseCell(cell_type))
     casedir = joinpath(outdir, "case$(tc.id)")
     mkpath(casedir)
     println("\n" * "-"^78)
@@ -223,26 +226,16 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
         tc.W * 1e3, tc.L * 1e3, tc.note)
 
     # 1. 参数：电化学/热/CZM 同调试口径 + 极耳工况设计
-    param_dim = JuBat.ChooseCell(cell_type)
-    initial_soc = 0.65
     param_dim.NE.cs0, param_dim.PE.cs0 = JuBat.compute_cs0_from_soc(param_dim, initial_soc)
-    param_dim.cell.v_l = 2.5
-    param_dim.cell.v_h = 4.2
-    # PE-PCC 界面：强度 [Pa]、刚度 [Pa/m]、断裂能 [J/m²]
-    param_dim.PCC.σ_max = pcc_strength_Pa
-    param_dim.PCC.τ_max = pcc_strength_Pa
-    param_dim.PCC.K_n = 2.4e16
-    param_dim.PCC.K_t = 2.4e16
-    param_dim.PCC.G_c = 50.6
-    param_dim.PCC.G_c_t = 50.6
-    # NE-NCC 界面：强度 [Pa]、刚度 [Pa/m]、断裂能 [J/m²]
-    param_dim.NCC.σ_max = 7.82e6
-    param_dim.NCC.τ_max = 7.82e6
-    param_dim.NCC.K_n = 1.2e16
-    param_dim.NCC.K_t = 1.2e16
-    param_dim.NCC.G_c = 12.4
-    param_dim.NCC.G_c_t = 12.4
-    for ip in (param_dim.PCC, param_dim.NCC)
+    param_dim.cell.v_l = TAB_CASE_VOLTAGE_LIMITS.low
+    param_dim.cell.v_h = TAB_CASE_VOLTAGE_LIMITS.high
+    # 每组三个量纲输入依次为法/切共用的峰值牵引、初始刚度和断裂能。
+    for (ip, interface) in ((param_dim.PCC, pcc_interface), (param_dim.NCC, ncc_interface))
+        interface === nothing && continue  # Use the already configured material parameter set.
+        strength, stiffness, fracture_energy = interface
+        ip.σ_max = ip.τ_max = strength
+        ip.K_n = ip.K_t = stiffness
+        ip.G_c = ip.G_c_t = fracture_energy
         ip.δ_0 = ip.σ_max / ip.K_n
         ip.δ_0_t = ip.τ_max / ip.K_t
         ip.δ_c = 2.0 * ip.G_c / ip.σ_max
@@ -257,6 +250,10 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
             label, ip.σ_max * 1e-6, ip.τ_max * 1e-6, ip.K_n, ip.K_t, ip.G_c, ip.G_c_t)
     end
     apply_tab_design!(param_dim, tc, thetas, h_tab)
+    if negative_angles !== nothing
+        param_dim.tab.theta_neg = negative_angles
+        param_dim.tab.area = (length(thetas) + length(negative_angles)) * tc.W * tc.L
+    end
 
     opt = JuBat.Option()
     i = 5.0
@@ -279,10 +276,13 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
     opt.cool_method = "tab"          # 极耳体冷却 + I²R 产热（本研究的物理通道）
     opt.per_element_spme = true
     opt.mix = mixing_heat
+    opt.foil_collection_enabled = foil_collection
+    opt.foil_collection_negative_return = foil_negative_return
 
     opt.debug_coupling = false
     opt.debug_log_path = joinpath(casedir, "simple_coupling_debug.log")
     opt.czm.enabled = true
+    opt.czm.contact_resistance_enabled = contact_resistance
     opt.czm.model = "mix"
     opt.czm.fix_inner = false
     opt.czm.iter_method = iter_method
@@ -336,7 +336,7 @@ function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
 
 
     # 极耳窗口节点组核对（空组=极耳物理静默，必须在结果中可见）
-    pos_groups, neg_groups = JuBat.jellyroll_tab_node_groups(mesh_th, case.param)
+    pos_groups, neg_groups = JuBat.jellyroll_tab_node_groups(mesh_th, case.param, case.mesh["thermal2D seed theta"])
     n_pos_nodes = sum(length, pos_groups; init=0)
     n_neg_nodes = sum(length, neg_groups; init=0)
     @printf("  极耳窗口节点: pos %s / neg %s（空组=该耳静默）\n",

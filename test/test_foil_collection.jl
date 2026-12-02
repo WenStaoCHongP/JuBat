@@ -3,7 +3,8 @@ using LinearAlgebra: dot
 include(joinpath(@__DIR__, "..", "src", "JuBat.jl"))
 using .JuBat
 
-function foil_fixture(param; enabled, negative_angle=nothing, positive_angles=nothing, cool_method="tab")
+function foil_fixture(param; enabled, negative_angle=nothing, positive_angles=nothing, cool_method="tab",
+        negative_return=:tab)
     p = deepcopy(param)
     if negative_angle !== nothing
         p.tab.theta_neg = [negative_angle]
@@ -13,7 +14,8 @@ function foil_fixture(param; enabled, negative_angle=nothing, positive_angles=no
     end
     o = JuBat.Option(model="SPMe", Nn=3, Ns=2, Np=3, Nrn=4, Nrp=4,
         thermalmodel="distributed2D", thermal_enabled=true, per_element_spme=true,
-        foil_collection_enabled=enabled, mechanicalmodel="none", cool_method=cool_method)
+        foil_collection_enabled=enabled, foil_collection_negative_return=negative_return,
+        mechanicalmodel="none", cool_method=cool_method)
     o.Current = _ -> 0.5
     o.time = [0.0, 0.01]
     o.dt = [0.01, 0.01]
@@ -108,7 +110,7 @@ param = JuBat.ChooseCell("Jellyroll")
     y_legacy = JuBat.ModelInitialisation_MultiSPMe(legacy)
     _, _, F_legacy, _, _ = JuBat.CallModel(legacy, y_legacy, 0.0; jacobi="update")
     @test all(isfinite, F_legacy)
-    @test_throws r"negative tab 1 anchor .* is outside the seed chain" foil_fixture(param; enabled=true)
+    @test_throws r"negative tab 1 anchor .* is outside the seed chain" foil_fixture(param; enabled=true, negative_angle=44π)
 end
 
 @testset "Insulated gap between two narrow welds in one seed segment" begin
@@ -233,7 +235,7 @@ end
     expected_tab = power_to_load .* (sheets.positive.tab_heat_weights * pos_W +
                                      sheets.negative.tab_heat_weights * neg_W)
     legacy_tab = zeros(mesh.nlen)
-    pos_groups, neg_groups = JuBat.jellyroll_tab_node_groups(mesh, c.param)
+    pos_groups, neg_groups = JuBat.jellyroll_tab_node_groups(mesh, c.param, seed.theta)
     for (groups, R) in zip((pos_groups, neg_groups), tab_R), group in groups
         weights = JuBat.nodal_arc_weights(mesh, group)
         legacy_tab[group] .+= (power_to_load * R * (current_scale * sum(branch) / length(groups))^2) .*
@@ -275,4 +277,36 @@ end
     expected_circulation = power_to_load * tab_R[1] .*
         (sheets.positive.tab_heat_weights * (current_scale .* circulating_ears).^2)
     @test F_circulation - F_no_tab_heat ≈ expected_circulation rtol=1e-7
+end
+
+@testset "Equipotential negative foil returns branch current locally" begin
+    p = deepcopy(param)
+    p.tab.theta_neg = Float64[]
+    @test_throws ArgumentError foil_fixture(p; enabled=true)
+    @test_throws ArgumentError foil_fixture(p; enabled=true, negative_return=:equipotential, negative_angle=42π)
+    c, _ = foil_fixture(p; enabled=true, negative_return=:equipotential, positive_angles=[23π, 15π])
+    sheets = c.mesh["thermal2D foil sheets"]
+    @test sheets.negative === nothing
+    y = JuBat.ModelInitialisation_MultiSPMe(c)
+    _, _, _, vars, _ = JuBat.CallModel(c, y, 0.0; jacobi="update")
+    branch = vars["thermal2D element branch current"]
+    tab_currents = vars["thermal2D positive tab currents"]
+    @test isempty(vars["thermal2D negative tab currents"])
+    @test length(tab_currents) == 2
+    @test sum(tab_currents) ≈ 0.5 / c.param.scale.I_typ rtol=1e-9
+    @test tab_currents ≈ reverse(reference_weld_currents(sheets.positive, branch, true)) rtol=1e-9
+    solution = JuBat.foil_sheet_potential(sheets.positive, branch)
+    q = vars["thermal2D q_foil_collection"]
+    volume = c.mesh["thermal2D element area"] .* c.param.cell.width
+    @test dot(q, volume) ≈ dot(solution.potential, solution.injection) rtol=1e-9
+
+    # Changing the thermal boundary isolates the positive ears' Joule load.
+    _, _, F_tab = JuBat.ThermalDistributed2D(c, vars)
+    c.opt.cool_method = "none"
+    _, _, F_no_tab = JuBat.ThermalDistributed2D(c, vars)
+    dim = c.param_dim
+    positive_R = dim.tab.length / (dim.tab.sig_pos * dim.tab.width * dim.tab.thickness)
+    watts = positive_R .* (c.param.scale.I_typ .* tab_currents).^2
+    expected = sheets.positive.tab_heat_weights * watts / (c.param.scale.P_ref * c.param.cell.width)
+    @test F_tab - F_no_tab ≈ expected rtol=1e-8
 end

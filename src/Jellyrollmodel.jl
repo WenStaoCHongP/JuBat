@@ -159,7 +159,7 @@ function jellyroll_collector_seed_mesh(param; nθ::Int=360, gsorder::Int=2, phas
     end
 
     # 识别极耳节点（使用未合并网格）
-    pos_tab_nodes, neg_tab_nodes = jellyroll_tab_node_indices(mesh_unmerged, param)
+    pos_tab_nodes, neg_tab_nodes = jellyroll_tab_node_indices(mesh_unmerged, param, theta)
 
     # 合并重合节点生成备选热网格
     node_orig = mesh_unmerged.node
@@ -343,19 +343,16 @@ end
 # ========================================================================
 
 """
-    jellyroll_tab_node_indices(mesh, param) -> (pos_indices, neg_indices)
-
-识别受极耳影响的节点索引。
-
-# 返回
-- `(pos_indices::Vector{Int}, neg_indices::Vector{Int})`
-    jellyroll_tab_node_groups(mesh, param) -> (pos_groups, neg_groups)
+    jellyroll_tab_node_groups(mesh, param, theta) -> (pos_groups, neg_groups)
 
 逐极耳（逐 theta 角度）返回节点组：pos_groups[k] 为 theta_pos[k] 窗口内节点（升序），
-neg_groups 同理。跨组去重沿用 jellyroll_tab_node_indices 的 keep-first 语义（先出现的
-角度优先）；窗口算法与其逐字相同（任务 50 多极耳拓展）。
+neg_groups 同理。同极性窗口共享节点时，按输入顺序归入首个覆盖它的窗口。
+`theta` 为 seed 构网角；锚点位于链角度中点之前时
+窗口沿角度增加铺设，之后沿角度减小铺设，恰在中点时向两侧各铺一半弧长。弧长沿各自螺旋线：
+正极 `r=Rin+bθ`，负极 `r=Rin+layer+bθ`。热节点按半径反算角度；
+历史整匝折返使用该扫描范围，完整焊窗的链内检查由集流箔路径执行。
 """
-function jellyroll_tab_node_groups(mesh, param)
+function jellyroll_tab_node_groups(mesh, param, theta)
     @assert mesh.dimension == 2 "jellyroll_tab_node_groups 仅适用于 2D 网格"
 
     a = param.cell.Rin
@@ -369,7 +366,40 @@ function jellyroll_tab_node_groups(mesh, param)
     theta_cum_in = [(hypot(mesh.node[i,1], mesh.node[i,2]) - a) / b for i in 1:nn]
     theta_cum_out = [(hypot(mesh.node[i,1], mesh.node[i,2]) - a - t_repeat) / b for i in 1:nn]
 
-    function collect_window(theta_cum, thetas, leading::Bool)
+    # 从 theta0 沿 dir（+1 角度增加，-1 角度减小）铺设弧长 len 所需的角度增量。
+    function arc_extent(a_s, theta0, len, dir)
+        function arc(d)
+            if dir > 0
+                return spiral_arc_length(a_s, b, theta0, theta0 + d)
+            else
+                return spiral_arc_length(a_s, b, theta0 - d, theta0)
+            end
+        end
+        hi = max(1e-6, len / max(1e-12, hypot(a_s + b * theta0, b)))
+        for _ in 1:100
+            if arc(hi) >= len
+                break
+            end
+            hi *= 2.0
+        end
+
+        lo = 0.0
+        # 反算端点恰落在网格节点时，按弧长残差过早停止可能使闭窗边缘偏内。
+        for _ in 1:80
+            mid = lo + (hi - lo) / 2
+            if mid == lo || mid == hi
+                break
+            end
+            if arc(mid) < len
+                lo = mid
+            else
+                hi = mid
+            end
+        end
+        return lo + (hi - lo) / 2
+    end
+
+    function collect_window(theta_cum, thetas, a_s)
         groups = Vector{Vector{Int}}()
         seen = Set{Int}()
         theta_min, theta_max = minimum(theta_cum), maximum(theta_cum)
@@ -378,34 +408,18 @@ function jellyroll_tab_node_groups(mesh, param)
             while theta0 > theta_max; theta0 -= 2.0 * pi; end
             while theta0 < theta_min; theta0 += 2.0 * pi; end
 
-            delta_theta = 0.0
+            theta_start, theta_end = theta0, theta0
             if tw > 1e-12 && b > 0.0
-                u0 = a + b * theta0
-                F(u) = (u * sqrt(u^2 + b^2) + b^2 * asinh(u / b)) / (2.0 * b)
-                s0 = F(u0)
-
-                hi = max(1e-6, tw / max(1e-12, sqrt(u0^2 + b^2)))
-                for _ in 1:100
-                    (F(u0 + b * hi) - s0) >= tw && break
-                    hi *= 2.0
+                side = tab_window_side(theta0, first(theta), last(theta))
+                if side > 0
+                    theta_end = theta0 + arc_extent(a_s, theta0, tw, 1)
+                elseif side < 0
+                    theta_start = theta0 - arc_extent(a_s, theta0, tw, -1)
+                else
+                    theta_start = theta0 - arc_extent(a_s, theta0, tw / 2, -1)
+                    theta_end = theta0 + arc_extent(a_s, theta0, tw / 2, 1)
                 end
-
-                lo = 0.0
-                tol_bsearch = max(1e-12, tw * 1e-9)
-                for _ in 1:80
-                    mid = 0.5 * (lo + hi)
-                    sval = F(u0 + b * mid) - s0
-                    if abs(sval - tw) <= tol_bsearch
-                        delta_theta = mid
-                        break
-                    end
-                    sval < tw ? (lo = mid) : (hi = mid)
-                end
-                delta_theta == 0.0 && (delta_theta = 0.5 * (lo + hi))
             end
-
-            theta_start = leading ? theta0 : theta0 - delta_theta
-            theta_end = leading ? theta0 + delta_theta : theta0
             # Absorb inverse-coordinate rounding at closed endpoints, not physical tab width.
             theta_tol = 8eps(Float64) * max(1.0, abs(theta_start), abs(theta_end))
             group = Int[]
@@ -421,15 +435,30 @@ function jellyroll_tab_node_groups(mesh, param)
         return groups
     end
 
-    pos_groups = collect_window(theta_cum_in, param.tab.theta_pos, true)
-    neg_groups = collect_window(theta_cum_out, param.tab.theta_neg, false)
+    pos_groups = collect_window(theta_cum_in, param.tab.theta_pos, a)
+    neg_groups = collect_window(theta_cum_out, param.tab.theta_neg, a + t_repeat)
     return pos_groups, neg_groups
 end
 
+# 锚点相对 seed 链角度中点的位置：1 在中点前，-1 在中点后，0 恰在中点（容许角坐标舍入）。
+function tab_window_side(anchor, theta_first, theta_last)
+    mid = theta_first + (theta_last - theta_first) / 2
+    if abs(anchor - mid) <= 8eps(Float64) * max(1.0, abs(mid))
+        return 0
+    elseif anchor < mid
+        return 1
+    else
+        return -1
+    end
+end
+
 """
+    jellyroll_tab_node_indices(mesh, param, theta) -> (pos_indices, neg_indices)
+
+汇总各极性所有窗口覆盖的热节点索引。
 """
-function jellyroll_tab_node_indices(mesh, param)
-    pos_groups, neg_groups = jellyroll_tab_node_groups(mesh, param)
+function jellyroll_tab_node_indices(mesh, param, theta)
+    pos_groups, neg_groups = jellyroll_tab_node_groups(mesh, param, theta)
     pos_idx = reduce(vcat, pos_groups; init=Int[])
     neg_idx = reduce(vcat, neg_groups; init=Int[])
     return unique(pos_idx), unique(neg_idx)
@@ -494,6 +523,7 @@ function setup_thermal2D_mesh(case, mesh_data; use_merged::Union{Bool,Nothing}=n
     end
 
     case_new.mesh["thermal2D"] = mesh_th
+    case_new.mesh["thermal2D seed theta"] = mesh_data.theta
 
     areas, layer_weights = jellyroll_element_properties(mesh_th, case_new.param)
 
@@ -507,7 +537,7 @@ function setup_thermal2D_mesh(case, mesh_data; use_merged::Union{Bool,Nothing}=n
     if case_new.opt.foil_collection_enabled
         case_new.mesh["thermal2D foil sheets"] =
             jellyroll_foil_sheets(mesh_data, case_new.param, case_new.opt.foil_collection_nz, use_merged,
-                case_new.opt.cool_method == "tab")
+                case_new.opt.cool_method == "tab"; negative_return=case_new.opt.foil_collection_negative_return)
     end
     initialize_thermal_matrices!(case_new)
     case_new.mesh["thermal2D boundary edges"] = boundary_cache
@@ -566,37 +596,47 @@ function spiral_arc_length(a, b, theta_lo, theta_hi)
         b * atanh(b * dtheta / (h0 + h1))
 end
 
-function foil_tab_windows(theta, anchors, a, b, width, leading, name)
+function foil_tab_windows(theta, anchors, a, b, width, name)
     isempty(anchors) && throw(ArgumentError("foil collection requires a $name tab"))
     windows = Tuple{Float64,Float64}[]
     for (k, anchor) in enumerate(anchors)
         first(theta) <= anchor <= last(theta) || throw(ArgumentError(
             "foil collection: $name tab $k anchor $anchor is outside the seed chain"))
-        edge = leading ? last(theta) : first(theta)
-        lo, hi = minmax(anchor, edge)
-        span = spiral_arc_length(a, b, lo, hi)
-        isfinite(span) && width <= span || throw(ArgumentError(
-            "foil collection: $name tab $k window extends outside the seed chain"))
-        if width == span
-            push!(windows, (lo, hi))
-            continue
+        side = tab_window_side(anchor, first(theta), last(theta))
+        if side > 0
+            push!(windows, (anchor, foil_tab_tip(theta, anchor, a, b, width, true, name, k)))
+        elseif side < 0
+            push!(windows, (foil_tab_tip(theta, anchor, a, b, width, false, name, k), anchor))
+        else
+            push!(windows, (foil_tab_tip(theta, anchor, a, b, width / 2, false, name, k),
+                foil_tab_tip(theta, anchor, a, b, width / 2, true, name, k)))
         end
-
-        for _ in 1:60
-            mid = lo + (hi - lo) / 2
-            length_at_mid = leading ? spiral_arc_length(a, b, anchor, mid) :
-                spiral_arc_length(a, b, mid, anchor)
-            if (length_at_mid < width) == leading
-                lo = mid
-            else
-                hi = mid
-            end
-        end
-        tip = lo + (hi - lo) / 2
-        tip != anchor || throw(ArgumentError("foil collection: $name tab $k width is below angular resolution"))
-        push!(windows, minmax(anchor, tip))
     end
     return windows
+end
+
+# 自 anchor 沿 seed 链铺设弧长 len 后的端点角；forward 为沿角度增加方向。
+function foil_tab_tip(theta, anchor, a, b, len, forward, name, k)
+    edge = forward ? last(theta) : first(theta)
+    lo, hi = minmax(anchor, edge)
+    span = spiral_arc_length(a, b, lo, hi)
+    isfinite(span) && len <= span || throw(ArgumentError(
+        "foil collection: $name tab $k window extends outside the seed chain"))
+    len == span && return edge
+
+    for _ in 1:60
+        mid = lo + (hi - lo) / 2
+        length_at_mid = forward ? spiral_arc_length(a, b, anchor, mid) :
+            spiral_arc_length(a, b, mid, anchor)
+        if (length_at_mid < len) == forward
+            lo = mid
+        else
+            hi = mid
+        end
+    end
+    tip = lo + (hi - lo) / 2
+    tip != anchor || throw(ArgumentError("foil collection: $name tab $k width is below angular resolution"))
+    return tip
 end
 
 function foil_tab_heat_weights(theta, windows, chain, nnode, a, b)
@@ -617,7 +657,12 @@ function foil_tab_heat_weights(theta, windows, chain, nnode, a, b)
     return sparse(nodes, ears, weights, nnode, length(windows))
 end
 
-function jellyroll_foil_sheets(seed::JellyrollMesh, param, nz, use_merged, require_tab_heat)
+function jellyroll_foil_sheets(seed::JellyrollMesh, param, nz, use_merged, require_tab_heat;
+        negative_return::Symbol=:tab)
+    negative_return in (:tab, :equipotential) || throw(ArgumentError(
+        "foil collection negative return must be :tab or :equipotential"))
+    negative_return === :equipotential && !isempty(param.tab.theta_neg) && throw(ArgumentError(
+        "equipotential negative foil requires an empty negative tab layout"))
     theta = seed.theta
     a, b = param.cell.Rin, param.cell.layer / (2pi)
     height, width = param.cell.width, param.tab.width
@@ -640,7 +685,7 @@ function jellyroll_foil_sheets(seed::JellyrollMesh, param, nz, use_merged, requi
         conductivity = area_ratio * collector.sig * collector.thickness
         isfinite(conductivity) && conductivity > 0 || throw(ArgumentError(
             "foil collection: $name foil requires positive finite sheet conductivity"))
-        windows = foil_tab_windows(theta, anchors, a + tab_offset, b, width, leading, name)
+        windows = foil_tab_windows(theta, anchors, a + tab_offset, b, width, name)
         windows = [(snap_to_seed(lo), snap_to_seed(hi)) for (lo, hi) in windows]
         all(w -> w[1] < w[2], windows) ||
             throw(ArgumentError("foil collection: $name tab width is below seed angular resolution"))
@@ -696,8 +741,14 @@ function jellyroll_foil_sheets(seed::JellyrollMesh, param, nz, use_merged, requi
         return (; sheet..., tab_heat_weights)
     end
 
-    return (positive=build_sheet(param.tab.theta_pos, 0.0, p_offset, p, true, "positive", seed.inner_nodes),
-        negative=build_sheet(param.tab.theta_neg, param.cell.layer, n_offset, n, false, "negative", seed.outer_nodes))
+    positive = build_sheet(param.tab.theta_pos, 0.0, p_offset, p, true, "positive", seed.inner_nodes)
+    # An equipotential return closes each branch locally at zero in-plane voltage drop.
+    negative = if negative_return === :equipotential
+        nothing
+    else
+        build_sheet(param.tab.theta_neg, param.cell.layer, n_offset, n, false, "negative", seed.outer_nodes)
+    end
+    return (; positive, negative)
 end
 
 # ========================================================================

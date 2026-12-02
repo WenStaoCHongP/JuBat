@@ -126,9 +126,9 @@ tab.width = 4e-3
 tab.length = 0.75 * 9.9e-3
 tab.area = tab.width * tab.length * 2
 tab.h = 10. 
-# specify tab angles on circumference (radians)
-tab.theta_pos = [15π]  #none or [1，... ,15π...]
-tab.theta_neg = [44π]
+# 极耳设角为各自螺旋链的累计卷绕角 [rad]。42π 对应 czm_cycling_n20.jl Case 2 的外链末端。
+tab.theta_pos = [15π]
+tab.theta_neg = [42π]
 # Jellyroll 已配置极耳电阻产热参数（任务 50）
 # 参照：Li 2021 实测 LG M50T 极耳 165 µm × 3.5 mm × 11 mm（正 Al/负镀镍铜），
 # 验算 R_pos≈0.54 mΩ、R_neg≈0.32 mΩ（5 A 各 ~13/8 mW）；纯镍负耳应设 sig_neg≈1.43e7

@@ -199,7 +199,7 @@ end
 # ========================================================================
 
 """
-    solve_cycling(case, cycle_opt, mechanical_seed; verbose=true)
+    solve_cycling(case, cycle_opt, mechanical_seed; verbose=true, charge_first=false)
 
 执行完整的充放电循环仿真。
 
@@ -207,16 +207,24 @@ end
 - `case`: JuBat Case对象
 - `cycle_opt`: CycleOption 循环参数
 - `mechanical_seed`: 仅用于新会话初始化的只读力学种子；入口复制，推进只读 accepted
+- `charge_first`: 每圈先充电再放电；两次静置仍按相位顺序使用 `t_rest1`、`t_rest2`
 
 # 返回
 - `CyclingResult`: 循环结果汇总
 """
-function solve_cycling(case::Case, cycle_opt::CycleOption, mechanical_seed=nothing;verbose::Bool=true, save_detailed::Bool=false,variables::Dict{String,Any}=Dict{String,Any}())
+function solve_cycling(case::Case, cycle_opt::CycleOption, mechanical_seed=nothing;
+        verbose::Bool=true, save_detailed::Bool=false, variables::Dict{String,Any}=Dict{String,Any}(),
+        charge_first::Bool=false, phase_completed=nothing)
     if case.opt.czm.enabled
         case.mesh["czm"] # Enabled mechanics requires its real topology.
     end
     n_cycles = cycle_opt.n_cycles
     result = CyclingResult(n_cycles)
+    charge = (:charge, PHASE_CHARGE, cycle_opt.t_charge, "充电")
+    discharge = (:discharge, PHASE_DISCHARGE, cycle_opt.t_discharge, "放电")
+    first_active, second_active = charge_first ? (charge, discharge) : (discharge, charge)
+    phases = (first_active, (:rest1, PHASE_REST, cycle_opt.t_rest1, "静置1"),
+              second_active, (:rest2, PHASE_REST, cycle_opt.t_rest2, "静置2"))
 
     # 2026-09-26 逐元素全历史导出：JUBAT_SNAPSHOT_CYCLES="1,5,10,30,50,100" 指定
     # 采集逐机械步 CZMSnapshot 的循环号；其余循环不采集（仅逐循环/逐相位汇总 CSV）。
@@ -239,7 +247,7 @@ function solve_cycling(case::Case, cycle_opt::CycleOption, mechanical_seed=nothi
         @printf("  循环次数: %d\n", n_cycles)
         @printf("  负极初始浓度 cs0: %.1f mol/m³\n", case.param_dim.NE.cs0)
         @printf("  正极初始浓度 cs0: %.1f mol/m³\n", case.param_dim.PE.cs0)
-        println("  循环顺序: 放电 → 静置 → 充电 → 静置")
+        println("  循环顺序: ", first_active[4], " → 静置 → ", second_active[4], " → 静置")
         @printf("  放电: %.0fs, 截止 %.2fV\n", cycle_opt.t_discharge, case.param.cell.v_l)
         @printf("  充电: %.0fs, 截止 %.2fV\n", cycle_opt.t_charge, case.param.cell.v_h)
         @printf("  静置: %.0fs + %.0fs\n", cycle_opt.t_rest1, cycle_opt.t_rest2)
@@ -294,111 +302,40 @@ function solve_cycling(case::Case, cycle_opt::CycleOption, mechanical_seed=nothi
             0.0
         )
         
-        # ============ 阶段1: 放电 ============
-        # 循环顺序：放电 → 静置 → 充电 → 静置
-        # （适配Jellyroll参数的初始高SOC状态）
-        if verbose
-            print("  [放电] ")
-        end
-        
-        discharge_result = solve_phase(
-            case, PHASE_DISCHARGE,
-            cycle_opt.t_discharge,
-            current_state;
-            dt_range=cycle_opt.dt_cycle,variables=variables,
-            czm_snapshots=cycle_snaps, czm_cycle=cycle, czm_phase="discharge"
-        )
-        cycle_result.discharge = discharge_result
-        current_state = discharge_result.final_state
-        
-        if verbose
-            @printf("%.1fs, %s→%s, %.3fAh (%s)\n",
-                    discharge_result.duration, phase_voltage_label(discharge_result.V_start),
-                    phase_voltage_label(discharge_result.V_end), discharge_result.capacity,
-                    discharge_result.terminated_by)
-        end
-        
-        # ============ 阶段2: 静置1 ============
-        # 静置阶段：电化学状态继承上一步，以0电流继续锂扩散
-        if cycle_opt.t_rest1 > 0
-            # 静置时间 > 0：执行静置阶段，继续锂扩散过程
-            if verbose
-                print("  [静置1] 状态继承+锂扩散 ")
+        for (name, phase_type, duration, label) in phases
+            is_rest = phase_type == PHASE_REST
+            if is_rest && !(duration > 0)
+                verbose && println("  [", label, "] 跳过 (t=0，无扩散)")
+                continue
             end
-            
-            rest1_result = solve_phase(
-                case, PHASE_REST,
-                cycle_opt.t_rest1,
-                current_state;  # 继承上一步状态
-                    dt_range=cycle_opt.dt_cycle,variables=variables,
-                czm_snapshots=cycle_snaps, czm_cycle=cycle, czm_phase="rest1"
+
+            if verbose
+                print("  [", label, "] ")
+                is_rest && print("状态继承+锂扩散 ")
+            end
+            phase_result = solve_phase(
+                case, phase_type, duration, current_state;
+                dt_range=cycle_opt.dt_cycle, variables=variables,
+                czm_snapshots=cycle_snaps, czm_cycle=cycle, czm_phase=string(name)
             )
-            cycle_result.rest1 = rest1_result
-            current_state = rest1_result.final_state
-            
+            setproperty!(cycle_result, name, phase_result)
+            current_state = phase_result.final_state
+            phase_completed === nothing || phase_completed(cycle, name, phase_result)
+
             if verbose
-                @printf("%.1fs, T_max=%.2fK\n", rest1_result.duration, rest1_result.T_max)
-            end
-        else
-            # 静置时间 = 0：跳过静置阶段，直接继承上一阶段状态
-            # current_state 保持不变（无扩散过程）
-            
-            if verbose
-                println("  [静置1] 跳过 (t=0，无扩散)")
-            end
-        end
-        
-        # ============ 阶段3: 充电 ============
-        if verbose
-            print("  [充电] ")
-        end
-        
-        charge_result = solve_phase(
-            case, PHASE_CHARGE,
-            cycle_opt.t_charge,
-            current_state;
-            dt_range=cycle_opt.dt_cycle,variables=variables,
-            czm_snapshots=cycle_snaps, czm_cycle=cycle, czm_phase="charge"
-        )
-        cycle_result.charge = charge_result
-        current_state = charge_result.final_state
-        
-        if verbose
-            @printf("%.1fs, %s→%s, %.3fAh (%s)\n",
-                    charge_result.duration, phase_voltage_label(charge_result.V_start),
-                    phase_voltage_label(charge_result.V_end), charge_result.capacity,
-                    charge_result.terminated_by)
-        end
-        
-        # ============ 阶段4: 静置2 ============
-        if cycle_opt.t_rest2 > 0
-            # 静置时间 > 0：执行静置阶段，继续锂扩散过程
-            if verbose
-                print("  [静置2] 状态继承+锂扩散 ")
-            end
-            
-            rest2_result = solve_phase(
-                case, PHASE_REST,
-                cycle_opt.t_rest2,
-                current_state;  # 继承上一步状态
-                    dt_range=cycle_opt.dt_cycle,variables=variables,
-                czm_snapshots=cycle_snaps, czm_cycle=cycle, czm_phase="rest2"
-            )
-            cycle_result.rest2 = rest2_result
-            current_state = rest2_result.final_state
-            if verbose
-                @printf("%.1fs, T_max=%.2fK\n", rest2_result.duration, rest2_result.T_max)
-            end
-        else
-            # 静置时间 = 0：跳过静置阶段，无扩散过程
-            # current_state 保持不变（无扩散过程）
-            if verbose
-                println("  [静置2] 跳过 (t=0，无扩散)")
+                if is_rest
+                    @printf("%.1fs, T_max=%.2fK\n", phase_result.duration, phase_result.T_max)
+                else
+                    @printf("%.1fs, %s→%s, %.3fAh (%s)\n",
+                            phase_result.duration, phase_voltage_label(phase_result.V_start),
+                            phase_voltage_label(phase_result.V_end), phase_result.capacity,
+                            phase_result.terminated_by)
+                end
             end
         end
-        
+
         # ============ 循环汇总与后处理 ============
-        postprocess_cycle_result!(cycle_result, charge_result, discharge_result,
+        postprocess_cycle_result!(cycle_result, cycle_result.charge, cycle_result.discharge,
                                   cycle_result.rest1, cycle_result.rest2, current_state.mech)
         append_cycle_result!(result, cycle, cycle_result; save_detailed=save_detailed)
         initial_capacity, current_soh = update_soh_and_capacity!(result, cycle, cycle_result, initial_capacity)

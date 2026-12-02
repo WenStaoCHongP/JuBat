@@ -1,4 +1,26 @@
-function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,return_final_state::Bool=false,thermal_variables::Union{Dict{String,Any},Nothing}=nothing,thermal_update_fn::Union{Function,Nothing}=nothing,thermal_record::Bool=false,polar_mesh_data::Any=nothing,czm_snapshots::Union{Vector{CZMSnapshot},Nothing}=nothing,czm_cycle::Int=1,czm_phase::String="unknown",phase_type::Union{Nothing,PhaseType}=nothing,variables::Dict{String,Any}=Dict{String,Any}())
+"""
+With `voltage_cutoff_tolerance_s`, adaptive distributed-SPMe discharge locates
+the lower cutoff using endpoint voltage and reports a `voltage_cutoff_bracket`
+in seconds and volts when there are accepted states on both sides.
+`accepted_step_callback(case, state, assembly; initial)` observes the initial
+and each subsequent accepted state. Treat its borrowed inputs as read-only.
+`retain_history=false` retains the initial and latest columns in the result.
+"""
+function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,return_final_state::Bool=false,thermal_variables::Union{Dict{String,Any},Nothing}=nothing,thermal_update_fn::Union{Function,Nothing}=nothing,thermal_record::Bool=false,polar_mesh_data::Any=nothing,czm_snapshots::Union{Vector{CZMSnapshot},Nothing}=nothing,czm_cycle::Int=1,czm_phase::String="unknown",phase_type::Union{Nothing,PhaseType}=nothing,variables::Dict{String,Any}=Dict{String,Any}(),
+        voltage_cutoff_tolerance_s::Union{Real,Nothing}=nothing, accepted_step_callback=nothing,
+        retain_history::Bool=true)
+    locate_cutoff = voltage_cutoff_tolerance_s !== nothing
+    same_state_output = locate_cutoff || accepted_step_callback !== nothing
+    if same_state_output
+        case.opt.model == "SPMe" && case.opt.per_element_spme && case.opt.thermalmodel == "distributed2D" ||
+            throw(ArgumentError("accepted-step output requires distributed SPMe"))
+        (!case.opt.czm.enabled || case.opt.czm.update_interval == 1) ||
+            throw(ArgumentError("accepted-step output requires a mechanical solve on every time step"))
+    end
+    if locate_cutoff
+        phase_type === PHASE_DISCHARGE && case.opt.dtType == "auto" ||
+            throw(ArgumentError("voltage cutoff localization requires adaptive discharge"))
+    end
     if case.opt.model == "thermal"
             if thermal_variables === nothing
                 error("Solve: model==\"thermal\" requires thermal_variables keyword argument")
@@ -86,6 +108,11 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
         RunTime = case.opt.time / case.param.scale.t0
         t0 = RunTime[1]
         t_end = RunTime[end]
+    cutoff_dt = locate_cutoff ? Float64(voltage_cutoff_tolerance_s) / case.param.scale.t0 : 0.0
+    if locate_cutoff
+        isfinite(cutoff_dt) && 0 < cutoff_dt / 2 && t_end + cutoff_dt / 2 > t_end ||
+            throw(ArgumentError("voltage cutoff tolerance must permit a positive half step at the phase end"))
+    end
 
     # 判断是否启用多SPMe模式：与 CallModel 保持一致，由 per_element_spme 控制
     multi_spme_enabled = case.opt.per_element_spme
@@ -136,7 +163,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
 
     dt = dt_min
     # 计算预期时间步数，添加安全限制避免内存溢出
-    num_estimated = round(Int64, (t_end - t0)/dt * 1.5)
+    num_estimated = retain_history ? round(Int64, (t_end - t0)/dt * 1.5) : 0
     # 限制最大预分配步数（避免内存溢出）
     max_steps = if multi_spme_enabled
         50000
@@ -227,6 +254,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     # The BE startup changes physical chemistry/temperature, so it is a real
     # first interval. Keep the original state/history at the actual start.
     dt_init = min(1e-8,RunTime[vt]-t0,t_end-t0)
+    locate_cutoff && (dt_init = min(dt_init, cutoff_dt / 2))
     dt_init = min(t0+dt_init,RunTime[vt],t_end)-t0
     initial_trial = if dt_init > 0.0
         y_c = (M_old - K_old * dt_init) \ (M_old * y0[vc] + F_old * dt_init)
@@ -241,6 +269,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     variables["history"]=history
     czm_workspace===nothing || (variables["czm_workspace"]=czm_workspace)
     variables["accepted"]=candidate
+    accepted_step_callback === nothing || accepted_step_callback(case, candidate, step_variables; initial=true)
     y_old=candidate.y
     first_step=true
     if case.opt.jacobi == "constant"
@@ -249,10 +278,13 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
 
     print( "start to solve the problem \n")
 
-    termination_reason = "time_limit"  # 默认终止原因
+    cutoff_bracket = nothing
+    refining_cutoff = false
+    accepted_voltage = V_init
+    termination_reason = locate_cutoff && voltage_valid && V_init <= v_l ? "voltage_cutoff_low" : "time_limit"
 
     # run the model
-    while t < t_end
+    while t < t_end && termination_reason == "time_limit"
         # 电化学步
         y_old=variables["accepted"].y
         t_start=t
@@ -302,6 +334,9 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             step_variables["thermal2D temperature at nodes"] = T_nodes
         end
         error_y = ErrorEstimation(case, y_old, y_new, dt_min/h_used)
+        # Preserve reduced steps near the lower voltage cutoff.
+        near_cutoff = locate_cutoff && (refining_cutoff ||
+            (accepted_voltage - v_l) * case.param.scale.phi < 0.05)
         if !first_step && error_y > 2 * case.opt.dtThreshold && case.opt.dtType == "auto" && t_candidate >= t_start + dt_min * 4
             # reduce dt to dt/2 and recaculate y_new
             dt = h_used/2
@@ -311,7 +346,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             # of this same candidate transaction.
             V_cell=step_variables["cell voltage"]
             candidate_reason="time_limit"
-            if voltage_valid
+            if voltage_valid && !locate_cutoff
                 if V_cell<v_l
                     candidate_reason="voltage_cutoff_low"
                 elseif V_cell>v_h
@@ -368,10 +403,41 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
                 end
             end
 
+            output_variables = step_variables
+            if same_state_output
+                _, _, _, output_variables, _ = CallModel(case, y_new, t_candidate;
+                    jacobi="update", mech=candidate_mech)
+                timing_call_count += 1
+                accumulate_callmodel_timing!(timing_totals, output_variables)
+                right_voltage_valid = require_terminal_voltage(case, output_variables)
+                if locate_cutoff && right_voltage_valid
+                    right_voltage = output_variables["cell voltage"]
+                    if right_voltage <= v_l
+                        if h_used > cutoff_dt
+                            refining_cutoff = true
+                            dt = h_used / 2
+                            continue
+                        end
+                        cutoff_bracket = (before_s=a.t_global, before_V=accepted_voltage * case.param.scale.phi,
+                            after_s=phase_time_origin+(t_candidate-t0)*case.param.scale.t0,
+                            after_V=right_voltage * case.param.scale.phi)
+                        candidate_reason = "voltage_cutoff_low"
+                    elseif right_voltage > v_h
+                        candidate_reason = "voltage_cutoff_high"
+                    end
+                    terminal = terminal || candidate_reason != "time_limit"
+                end
+                # The operator still consumes its original assembly. Only the
+                # reported fields are synchronized here with committed mechanics.
+                for (key, value) in step_variables
+                    startswith(key, "czm ") && (output_variables[key] = value)
+                end
+            end
+
             step_variables["time"]=t_candidate
-            record_history = case.opt.outputType == "auto" || t_candidate==RunTime[vt] || terminal
+            record_history = !retain_history || case.opt.outputType == "auto" || t_candidate==RunTime[vt] || terminal
             if record_history
-                candidate_stress===nothing || write_macro_stress!(step_variables,1,candidate_stress)
+                candidate_stress===nothing || write_macro_stress!(output_variables,1,candidate_stress)
                 if t_candidate==RunTime[vt]
                     vt=min(vt+1,length(RunTime))
                 end
@@ -383,9 +449,9 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
                 if error_y < 0.5 * case.opt.dtThreshold
                     dt = min(dt * 2, dt_max)
                 elseif error_y >= 1.5 * case.opt.dtThreshold
-                    dt = dt_min
+                    dt = near_cutoff ? min(dt, dt_min) : dt_min
                 elseif error_y > case.opt.dtThreshold
-                    dt = max(dt / 2, dt_min)
+                    dt = max(dt / 2, min(dt, dt_min))
                 end
             end
 
@@ -411,9 +477,9 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
                         ((1-theta_used) * left_sources.contact + theta_used * right.contact))
                 all(isfinite, budget.charge) && all(isfinite, budget.collector) && all(isfinite, budget.contact) ||
                     error("non-finite accepted assembly charge or dissipated energy")
-                step_variables["thermal2D transferred charge"] = budget.charge
-                step_variables["thermal2D collector dissipated energy"] = budget.collector
-                step_variables["thermal2D contact dissipated energy"] = budget.contact
+                output_variables["thermal2D transferred charge"] = budget.charge
+                output_variables["thermal2D collector dissipated energy"] = budget.collector
+                output_variables["thermal2D contact dissipated energy"] = budget.contact
                 (right, budget)
             else
                 (nothing, nothing)
@@ -424,8 +490,9 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
                 T_nodes_carry
             end
             if record_history
-                Variable_update!(variables["history"],step_variables,v+1;debug_coupling=case.opt.debug_coupling)
-                v += 1
+                v_next = retain_history ? v+1 : 2
+                Variable_update!(variables["history"],output_variables,v_next;debug_coupling=case.opt.debug_coupling)
+                v = v_next
             end
             variables["accepted"]=candidate
             pending_dt=candidate_pending_dt
@@ -439,8 +506,10 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
             left_sources=prepared_sources
             phase_budget=prepared_budget
             t=t_candidate
+            accepted_voltage=output_variables["cell voltage"]
             first_step=false
             termination_reason=candidate_reason
+            accepted_step_callback === nothing || accepted_step_callback(case, candidate, output_variables; initial=false)
             terminal && break
         end
 
@@ -487,6 +556,7 @@ function Solve(case::Case;initial_state::Union{NamedTuple,Nothing}=nothing,retur
     end
 
     result["termination_reason"] = termination_reason
+    locate_cutoff && (result["voltage_cutoff_bracket"] = cutoff_bracket)
 
     # 附加热相关历史数据
     if case.opt.per_element_spme && case.opt.thermalmodel == "distributed2D"

@@ -67,11 +67,14 @@ function ThermalDistributed2D(case::Case, variables::Dict{String,<:Any})
             variables["thermal2D negative tab currents"] = foil.tab_currents.negative
             tab = case.param.tab
             sheets = case.mesh["thermal2D foil sheets"]
-            all(x -> isfinite(x) && x > 0, (tab.length, tab.thickness, tab.sig_pos, tab.sig_neg)) ||
-                throw(ArgumentError("tab heat requires positive finite tab length, thickness, and conductivities"))
+            all(x -> isfinite(x) && x > 0, (tab.length, tab.thickness)) ||
+                throw(ArgumentError("tab heat requires positive finite tab length and thickness"))
             for (sheet, current, conductivity) in
                     ((sheets.positive, foil.tab_currents.positive, tab.sig_pos),
                      (sheets.negative, foil.tab_currents.negative, tab.sig_neg))
+                sheet === nothing && continue
+                isfinite(conductivity) && conductivity > 0 ||
+                    throw(ArgumentError("tab heat requires positive finite conductivity"))
                 sheet.tab_heat_weights === nothing && throw(ArgumentError(
                     "tab heat requires distinct weld windows on each foil; overlapping or touching windows found"))
                 resistance = tab.length / (conductivity * tab.width * tab.thickness)
@@ -159,12 +162,19 @@ function foil_collection_heat_components(case::Case, I_branch)
     all(isfinite, I_branch) || throw(ArgumentError("foil collection requires finite branch current"))
 
     positive = foil_sheet_power(sheets.positive, I_branch)
-    negative = foil_sheet_power(sheets.negative, -I_branch)
     volume = areas .* case.param.cell.width
-    along_s = (positive.along_s .+ negative.along_s) ./ volume
-    along_z = (positive.along_z .+ negative.along_z) ./ volume
+    along_s, along_z = positive.along_s, positive.along_z
+    negative_tab_currents = Float64[]
+    if sheets.negative !== nothing
+        negative = foil_sheet_power(sheets.negative, -I_branch)
+        along_s .+= negative.along_s
+        along_z .+= negative.along_z
+        negative_tab_currents = negative.tab_currents
+    end
+    along_s ./= volume
+    along_z ./= volume
     all(isfinite, along_s) && all(isfinite, along_z) || error("non-finite foil collection heat source")
-    tab_currents = (positive=positive.tab_currents, negative=negative.tab_currents)
+    tab_currents = (positive=positive.tab_currents, negative=negative_tab_currents)
     return (; along_s, along_z, tab_currents)
 end
 
@@ -266,7 +276,8 @@ function apply_cool_method(K, F, mesh, case, t::Float64)
         end
         return K, F
     elseif cool_method == "tab"
-        pos_idx, neg_idx = jellyroll_tab_node_indices(mesh, case.param)
+        seed_theta = case.mesh["thermal2D seed theta"]
+        pos_idx, neg_idx = jellyroll_tab_node_indices(mesh, case.param, seed_theta)
         tab_nodes = unique(vcat(pos_idx, neg_idx))
         if isempty(tab_nodes)
             return K, F
@@ -294,7 +305,7 @@ function apply_cool_method(K, F, mesh, case, t::Float64)
         I_star = case.opt.Current(t * case.param.scale.t0) / case.param.scale.I_typ
         R_pos = param.tab.length / (param.tab.sig_pos * param.tab.width * tstar)
         R_neg = param.tab.length / (param.tab.sig_neg * param.tab.width * tstar)
-        pos_groups, neg_groups = jellyroll_tab_node_groups(mesh, param)
+        pos_groups, neg_groups = jellyroll_tab_node_groups(mesh, param, seed_theta)
         for (groups, R_tab) in ((pos_groups, R_pos), (neg_groups, R_neg))
             n_ears = length(groups)
             n_ears > 0 || continue
