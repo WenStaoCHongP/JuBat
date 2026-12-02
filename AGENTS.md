@@ -37,7 +37,9 @@ JuBat：Julia 的 Jellyroll SPMe–二维热–CZM 耦合模型。此文件是�
 - 极耳使用各自螺旋线的累计卷绕角：正极耳绑定原始 inner 链，负极耳绑定原始 outer 链；同一角度对应不同物理位置，不统一两者参考或跨圈折返改变圈号。锚点有效范围由各自真实链首末角确定，宽度窗口另须完整落在链内；约定与当前源码差异见 [PROJECT_REFERENCE.md](PROJECT_REFERENCE.md#极耳累计角与锚点范围)。
 - 层序 PE→PCC→PE→SP→NE→NCC→NE→SP。cohesive 为 2 种材料类型（PE_PCC/NE_NCC）、每重复单元 4 个真实面、离散数 `4*(length(theta)-1)`；`phi_pairs` 为跨匝配对，不计入 cohesive 数。
 - CZM 配置用 `opt.czm.*`；网格生成关键字仍为 `czm_enabled`。边界的外/内圈、起/终点与 a/b 特殊端点语义必须分别核对；CZM 与 bonded 路径保持同语义，计数按实际网格验证。
-- 未启用 CZM 时（`opt.czm.enabled=false`，建网用 `czm_enabled=false`），须保持 `opt.czm.contact_resistance_enabled=false`。只有启用 CZM 并建立相应内聚力网格后，才可显式开启接触电阻反馈。启用 CZM 后，接触电阻反馈仍默认关闭。
+- 未启用 CZM 时（`opt.czm.enabled=false`，建网用 `czm_enabled=false`），不设置 `opt.czm.contact_resistance_enabled`，沿用其默认关闭状态。只有同时启用 CZM 并以 `czm_enabled=true` 建立相应内聚力网格时，才可显式开启接触电阻反馈。启用 CZM 后，接触电阻反馈仍默认关闭。
+- CZM 启用物理时间黏性且 `opt.czm.viscous_tau > 0` 时，设置 `opt.czm.iter_method = "gp_basic"`，使损伤按每个接受时间步松弛一次。n20 固定黏性预设使用 `opt.czm.viscous_enabled = true`、`opt.czm.viscous_tau = 5.0`（秒）和 `gp_basic`；运行该预设时沿用这组配置。
+- 重放 CZM 非几何弧长失败步时，选用目标运行由 `save_czm_step_snapshot` 生成的原始快照（当前格式 v3），使用生成时的 Git 提交、`src/` 工作区状态、项目环境和 Julia 版本。历史快照回到生成它的版本与环境中重放；保存时随快照记录格式和来源，供复现核对。
 - `Current` 默认零电流，带载必须显式设置。`soh` 属于 `CyclingResult.soh`，不是单次求解 result 字典键。结果键、单位、CSV 列及有效状态语义属于公开契约。
 
 ## 3. 验证门与当前基线边界

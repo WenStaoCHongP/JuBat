@@ -24,21 +24,34 @@ end
 # Synthetic contact parameters test the implementation, not an M50 calibration.
 function contact_case(; enabled=true)
     p = JuBat.ChooseCell("Jellyroll")
-    p.PCC.rho_contact, p.NCC.rho_contact = 2e-5, 3e-5
     o = JuBat.Option(model="SPMe", Nn=3, Ns=2, Np=3, Nrn=4, Nrp=4,
         thermalmodel="distributed2D", thermal_enabled=true, per_element_spme=true)
     o.mechanicalmodel="none"; o.Current=_ -> 0.5
     o.time=[0.0, 0.03]; o.dt=[0.01, 0.01]; o.dtType="constant"
-    o.czm.contact_resistance_enabled=enabled
-    # Frozen prescribed initial damage is a supported electrical mode; no mechanical history is reconstructed.
-    o.czm.enabled=false
+    if enabled
+        p.PCC.rho_contact, p.NCC.rho_contact = 2e-5, 3e-5
+        o.czm.enabled=true
+        o.czm.contact_resistance_enabled=true
+    end
     c = JuBat.SetCase(p, o)
-    md = JuBat.jellyroll_collector_seed_mesh(c.param; nθ=8, gsorder=2, czm_enabled=true)
+    md = JuBat.jellyroll_collector_seed_mesh(c.param; nθ=8, gsorder=2, czm_enabled=o.czm.enabled)
     c = JuBat.setup_thermal2D_mesh(c, md)
-    c.mesh["czm"] = JuBat.create_czm_mesh(md.czm_submesh, c.mesh["thermal2D"])
+    if o.czm.enabled
+        submesh = md.czm_submesh
+        cm = JuBat.create_czm_mesh(submesh, c.mesh["thermal2D"])
+        bonded = submesh.mesh_bonded
+        c.mesh["czm"] = cm
+        c.mesh["mechanical boundary nodes"] = (
+            bonded=JuBat.mechanical_boundary_nodes(bonded, bonded.element, submesh, c.param),
+            czm=JuBat.mechanical_boundary_nodes(cm, cm.bulk_element, submesh, c.param),
+        )
+    else
+        @test !o.czm.contact_resistance_enabled && md.czm_submesh === nothing && !haskey(c.mesh,"czm")
+    end
     return c
 end
 
+# Prescribe GP damage on a real CZM mesh for assembly and time-stepping tests.
 function prescribed_damage(c, value)
     cm=c.mesh["czm"]; ms=JuBat.MechState(cm)
     weights=JuBat.NCweight(cm.czm_submesh.mesh_bonded.gs.order)[1]
@@ -236,7 +249,7 @@ function run_contact_tests()
             off=contact_case(;enabled=false)
             yo=JuBat.ModelInitialisation_MultiSPMe(off)
             for current in (0.5,-0.5)
-                _,_,_,v,_=assembly(off,yo,pristine,current)
+                _,_,_,v,_=assembly(off,yo,nothing,current)
                 @test all(iszero,v["thermal2D collector voltage drop"])
                 @test v["thermal2D branch terminal voltage"]==v["thermal2D electrochemical voltage"]
                 @test maximum(abs.(v["thermal2D branch terminal voltage"].-v["cell voltage"]))<=1e-8
@@ -250,13 +263,22 @@ function run_contact_tests()
             end
         end
 
-        @testset "F8 accepted quadrature, PP units and signed electrode inventory" begin
+        @testset "F8 accepted quadrature, PP units and signed electrode inventory ($initial)" for initial in (:pristine, :prescribed)
             for applied in (0.5,-0.5)
-                ms=prescribed_damage(c,(e,k,_,_)->k==:PE_PCC ? 0.4*e/ne : 0.2)
                 c.opt.Current=_ -> applied
-                rt=Dict{String,Any}()
-                result=JuBat.Solve(c;initial_state=(y=copy(y),mech=ms,t_global=0.0),
-                    variables=rt,return_final_state=true)
+                result=if initial == :prescribed
+                    ms=prescribed_damage(c,(e,k,_,_)->k==:PE_PCC ? 0.4*e/ne : 0.2)
+                    damaged=JuBat.Solve(c;initial_state=(y=y,mech=ms,t_global=0.0),return_final_state=true)
+                    @test damaged["thermal2D positive contact damage used"][:,1] ≈ [0.4*e/ne for e in 1:ne]
+                    @test damaged["thermal2D negative contact damage used"][:,1] ≈ fill(0.2,ne)
+                    before=ms.gp_damage_states
+                    after=damaged["final_state"].mech.gp_damage_states
+                    @test axes(after)==axes(before) && all(after[i].D >= before[i].D for i in eachindex(before))
+                    damaged
+                else
+                    JuBat.Solve(c;return_final_state=true)
+                end
+                @test result["final_state"].mech.mechanics_initialized
                 @test result["termination_reason"]=="time_limit"
                 t=vec(result["time [s]"]); nt=length(t)
                 @test nt>=4 && isapprox(t[end],c.opt.time[end];rtol=8eps(Float64))
@@ -283,6 +305,7 @@ function run_contact_tests()
                         @test b[:,j] ≈ expected rtol=256eps(Float64) atol=0
                     end
                 end
+                @test sum(result["thermal2D contact dissipated energy [J]"][:,end])>0
                 Q=result["thermal2D transferred charge [C]"][:,end]
                 beta=result["thermal2D branch material fraction"][:,1]
                 for (electrode,el,sgn,cscale) in (("negative",pd.NE,-1,p.scale.cn_max),("positive",pd.PE,1,p.scale.cp_max))
@@ -311,7 +334,7 @@ else
         redirect_stdout(io) do
             redirect_stderr(io) do
                 println("Julia ",VERSION,"; threads=",Threads.nthreads(),"; synthetic rho_contact; ntheta=8; 0.03 s")
-                println("Scope: G1-G5 and fixed-damage accepted C/J quadrature. Dynamic contact events, rollback and event-step convergence (G6) are not covered.")
+                println("Scope: G1-G5 contact assembly, plus accepted C/J quadrature and inventory with CZM and feedback on from pristine and prescribed-damage initial states.")
                 run_contact_tests()
             end
         end
