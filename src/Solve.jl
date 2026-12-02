@@ -5,6 +5,7 @@ in seconds and volts when there are accepted states on both sides.
 `accepted_step_callback(case, state, assembly; initial)` observes the initial
 and each subsequent accepted state. Treat its borrowed inputs as read-only.
 `retain_history=false` retains the initial and latest columns in the result.
+Enabled CZM advances with each accepted interval using its actual duration.
 """
 function Solve(case::Case;
         initial_state::Union{NamedTuple,Nothing}=nothing, return_final_state::Bool=false,
@@ -20,8 +21,6 @@ function Solve(case::Case;
     if same_state_output
         case.opt.model == "SPMe" && case.opt.per_element_spme && case.opt.thermalmodel == "distributed2D" ||
             throw(ArgumentError("accepted-step output requires distributed SPMe"))
-        (!case.opt.czm.enabled || case.opt.czm.update_interval == 1) ||
-            throw(ArgumentError("accepted-step output requires a mechanical solve on every time step"))
     end
     if locate_cutoff
         phase_type === PHASE_DISCHARGE && case.opt.dtType == "auto" ||
@@ -77,9 +76,6 @@ function Solve(case::Case;
     phase_time_origin=global_time
     a=(y=y0,mech=mech0,t_global=global_time)
     mech0===nothing || require_mechanical_load_history(mech0)
-    # Scheduling is phase-local; every accepted physical interval is consumed.
-    pending_dt=0.0
-    mechanical_step_count=0
     if case.opt.solveType == "Crank-Nicolson"
         theta = 0.5
     elseif case.opt.solveType == "forward"
@@ -166,17 +162,14 @@ function Solve(case::Case;
         Float64[]
     end
 
-    # CZM 与宏观应力状态。latest_macro_stress 只在实际力学求解后刷新，
-    # 其间的输出列保持最近一次有效解，禁止把预分配零当作应力结果。
+    # 相位初态的宏观应力仅在已继承有效力学解时输出。
     czm_active = case.opt.czm.enabled
     macro_stress_active = czm_active && (case.opt.czm.j2_plasticity || !(case.opt.czm.geo_nonlinear || case.opt.czm.winding_prestress))
-    latest_macro_stress = if !macro_stress_active
-        nothing
-    elseif !a.mech.mechanics_initialized
-        nothing
-    else
+    initial_macro_stress = if macro_stress_active && a.mech.mechanics_initialized
         compute_macro_stress(case.mesh["czm"], case.param, a.mech;
             plasticity=case.opt.czm.j2_plasticity)
+    else
+        nothing
     end
 
     vc = 1:size(M_old,1)
@@ -192,7 +185,7 @@ function Solve(case::Case;
     else
         nothing
     end
-    latest_macro_stress===nothing || write_macro_stress!(step_variables,1,latest_macro_stress)
+    initial_macro_stress===nothing || write_macro_stress!(step_variables,1,initial_macro_stress)
     candidate=(y=copy(y0),mech=a.mech,t_global=phase_time_origin)
     Variable_update!(history,step_variables,v;debug_coupling=case.opt.debug_coupling)
     variables["history"]=history
@@ -270,9 +263,6 @@ function Solve(case::Case;
             # reduce dt to dt/2 and recaculate y_new
             dt = h_used/2
         else
-            # Cutoff decisions belong to accepted candidates. Determine the
-            # terminal interval before mechanics so its pending time is part
-            # of this same candidate transaction.
             V_cell=step_variables["cell voltage"]
             candidate_reason="time_limit"
             if voltage_valid && !locate_cutoff
@@ -286,49 +276,40 @@ function Solve(case::Case;
                     candidate_reason="phase_target_high"
                 end
             end
-            terminal=t_candidate==t_end || candidate_reason!="time_limit"
-            # Mechanics consumes this candidate's right-end state; its dt
-            # accumulates accepted intervals before the unified publication.
+            # Keep the right-end mechanical trial separate until cutoff refinement accepts it.
             a=variables["accepted"]
             candidate_mech=a.mech
-            candidate_stress=latest_macro_stress
+            candidate_stress=nothing
             prepared_snapshot=nothing
-            next_count=mechanical_step_count
-            candidate_pending_dt=pending_dt
             if czm_active
-                next_count += 1
-                candidate_pending_dt += h_used
-                if next_count % case.opt.czm.update_interval == 0 || terminal
-                    candidate_mech=deepcopy(a.mech)
-                    t_czm_ns = time_ns()
-                    try
-                        czm_result = update_czm_damage!(case, candidate_mech, y_new;
-                            dt_seconds=candidate_pending_dt * case.param.scale.t0,
-                            sample_time_seconds=phase_time_origin+(t_candidate-t0)*case.param.scale.t0,
-                            czm_workspace=variables["czm_workspace"])
-                        mechanical_dt_s=candidate_pending_dt * case.param.scale.t0
-                        candidate_pending_dt=0.0
-                        step_variables = czm_output_to_variables(czm_result, step_variables;
-                            committed_states=candidate_mech.damage_states)
-                        δ_max_n_vals = [s.δ_max_n for s in candidate_mech.damage_states]
-                        step_variables["czm δ_max_n"] = [maximum(δ_max_n_vals)]
-                        step_variables["czm δ_mean_n"] = [mean(δ_max_n_vals)]
+                candidate_mech=deepcopy(a.mech)
+                mechanical_dt_s=h_used * case.param.scale.t0
+                t_czm_ns = time_ns()
+                try
+                    czm_result = update_czm_damage!(case, candidate_mech, y_new;
+                        dt_seconds=mechanical_dt_s,
+                        sample_time_seconds=phase_time_origin+(t_candidate-t0)*case.param.scale.t0,
+                        czm_workspace=variables["czm_workspace"])
+                    step_variables = czm_output_to_variables(czm_result, step_variables;
+                        committed_states=candidate_mech.damage_states)
+                    δ_max_n_vals = [s.δ_max_n for s in candidate_mech.damage_states]
+                    step_variables["czm δ_max_n"] = [maximum(δ_max_n_vals)]
+                    step_variables["czm δ_mean_n"] = [mean(δ_max_n_vals)]
 
-                        if czm_snapshots !== nothing
-                            prepared_snapshot = CZMSnapshot(czm_result,candidate_mech,case.mesh["czm"],case.param;
-                                time_s=(t_candidate-t0) * case.param.scale.t0,
-                                mechanical_dt_s=mechanical_dt_s,cycle=czm_cycle,phase=czm_phase,
-                                method=case.opt.czm.iter_method,czm_model=case.opt.czm.model,
-                                plasticity=case.opt.czm.j2_plasticity,czm_workspace=variables["czm_workspace"])
-                        end
-                    finally
-                        timing_totals["czm"] += (time_ns() - t_czm_ns) * 1e-9
+                    if czm_snapshots !== nothing
+                        prepared_snapshot = CZMSnapshot(czm_result,candidate_mech,case.mesh["czm"],case.param;
+                            time_s=(t_candidate-t0) * case.param.scale.t0,
+                            mechanical_dt_s=mechanical_dt_s,cycle=czm_cycle,phase=czm_phase,
+                            method=case.opt.czm.iter_method,czm_model=case.opt.czm.model,
+                            plasticity=case.opt.czm.j2_plasticity,czm_workspace=variables["czm_workspace"])
                     end
-                    if macro_stress_active
-                        candidate_stress = compute_macro_stress(
-                            case.mesh["czm"], case.param, candidate_mech;
-                            plasticity=case.opt.czm.j2_plasticity)
-                    end
+                finally
+                    timing_totals["czm"] += (time_ns() - t_czm_ns) * 1e-9
+                end
+                if macro_stress_active
+                    candidate_stress = compute_macro_stress(
+                        case.mesh["czm"], case.param, candidate_mech;
+                        plasticity=case.opt.czm.j2_plasticity)
                 end
             end
 
@@ -354,7 +335,6 @@ function Solve(case::Case;
                     elseif right_voltage > v_h
                         candidate_reason = "voltage_cutoff_high"
                     end
-                    terminal = terminal || candidate_reason != "time_limit"
                 end
                 # The operator still consumes its original assembly. Only the
                 # reported fields are synchronized here with committed mechanics.
@@ -363,6 +343,7 @@ function Solve(case::Case;
                 end
             end
 
+            terminal = t_candidate == t_end || candidate_reason != "time_limit"
             step_variables["time"]=t_candidate
             record_history = !retain_history || case.opt.outputType == "auto" || t_candidate==RunTime[vt] || terminal
             if record_history
@@ -424,10 +405,7 @@ function Solve(case::Case;
                 v = v_next
             end
             variables["accepted"]=candidate
-            pending_dt=candidate_pending_dt
-            mechanical_step_count=next_count
             prepared_snapshot===nothing || push!(czm_snapshots,prepared_snapshot)
-            latest_macro_stress=candidate_stress
             T_nodes_carry=prepared_T_nodes
             y_old=candidate.y
             K_old=prepared_K_old; F_old=prepared_F_old

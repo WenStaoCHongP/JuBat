@@ -62,9 +62,10 @@ for label in ("discharge","rest1")
     phase=phase_results[label];sr=phase.solve_result;t=vec(sr["time [s]"])
     phase_snaps=filter(s->s.phase==label,snaps)
     snap_times=[s.time_s for s in phase_snaps]
-    @assert config.opt.czm.update_interval==1
     @assert length(phase_snaps)==length(t)-1
     @assert snap_times==t[2:end]
+    @assert all(isapprox(s.mechanical_dt_s, dt; rtol=0, atol=8eps(max(abs(t[end]), 1.0)))
+        for (s, dt) in zip(phase_snaps, diff(t)))
     @assert t[1]==0.0 && t[end]==phase.duration
     @assert phase.final_state.t_global==phase.t_end==phase.t_start+phase.duration
     @assert isapprox(t[2],36e-6;rtol=0,atol=1e-15)

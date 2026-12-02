@@ -7,7 +7,7 @@ mode = ARGS[1]
 tag = length(ARGS) > 1 ? ARGS[2] : "candidate"
 include(joinpath(ROOT, "example", mode * ".jl"))
 
-# One mechanical snapshot per phase: equal local timestamps cannot identify phases.
+# Equal phase durations create repeated local timestamps across phases.
 times = (discharge=0.5, rest1=0.5, charge=0.5, rest2=0.5)
 if length(ARGS) > 2 && ARGS[3] == "unequal"
     times = (discharge=1.0, rest1=0.5, charge=1.5, rest2=1.0)
@@ -51,20 +51,25 @@ cr = only(result.cycle_results)
 phase_results = [getproperty(cr, Symbol(p)) for p in phases]
 snaps = result.czm_snapshots
 # Independent expectation: every mechanical step matches the real accepted
-# output column (update_interval=1), including a tiny final solver step.
+# output column after the phase start, including a tiny final solver step.
 expected_phase = String[]
 expected_time = Float64[]
+expected_dt = Float64[]
 for (label, ph) in zip(phases, phase_results)
     @test ph.duration == getproperty(times, Symbol(label))
-    for t in vec(ph.solve_result["time [s]"])[2:end]
+    phase_times = vec(ph.solve_result["time [s]"])
+    for (t, dt) in zip(phase_times[2:end], diff(phase_times))
         push!(expected_phase, label)
         push!(expected_time, ph.t_start + t)
+        push!(expected_dt, dt)
     end
 end
 
 @testset failfast=true "Real four-phase CSV timeline and values: $mode / $tag" begin
     @test length(snaps) == length(expected_time)
     @test [s.phase for s in snaps] == expected_phase
+    @test all(>(0.0), expected_dt)
+    @test all(near.(getproperty.(snaps, :mechanical_dt_s), expected_dt))
     @test all(diff(expected_time) .>= 0)
     ps = rows("phase_summary.csv")
     @test [p.phase for p in ps] == collect(phases)
@@ -134,7 +139,6 @@ end
             end
         end
         @test offset==length(stress)
-        @test length(filter(f->endswith(f,".csv"),readdir(dir)))==14
     else
         manifest=Dict(r.key=>string(r.value) for r in rows("case_manifest.csv"))
         maxima=[maximum(s.damage) for s in snaps]
@@ -150,7 +154,18 @@ end
         @test length(rows("mesh_nodes.csv"))==case.mesh["thermal2D"].nlen
         @test length(rows("mesh_elements.csv"))==size(case.mesh["thermal2D"].element,1)
         @test !isempty(rows("tab_nodes.csv"))
-        @test length(filter(f->endswith(f,".csv"),readdir(dir)))==15
     end
+    common_tables = ("bulk_plastic_history.csv", "cohesive_gp_history.csv", "cycle_summary.csv",
+        "damage_history_cyc1.csv", "damage_visc_history_cyc1.csv", "element_map.csv", "fractured_history_cyc1.csv",
+        "phase_summary.csv", "sep_n_history_cyc1.csv", "sep_t_history_cyc1.csv",
+        "traction_n_history_cyc1.csv", "traction_t_history_cyc1.csv")
+    example_tables = if mode == "czm_cycling"
+        ("cohesive_damage.csv", "element_currents.csv", "element_strain.csv", "element_stress.csv",
+            "mechanical_boundary.csv", "node_displacement.csv", "node_temperature.csv", "thermal_parameters.csv")
+    else
+        ("case_manifest.csv", "cloud_current.csv", "cloud_damage.csv", "cloud_temperature.csv",
+            "mesh_elements.csv", "mesh_nodes.csv", "tab_nodes.csv")
+    end
+    @test Set(filter(endswith(".csv"), readdir(dir))) == Set((common_tables..., example_tables...))
 end
 println("CSV_TIMELINE_VALIDATED ", dir)

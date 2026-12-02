@@ -138,7 +138,6 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     opt.czm.tol = 1e-3
     opt.czm.geo_nonlinear = false   # 调试口径：geo/J2 成对关闭（D-B3-1）
     opt.czm.j2_plasticity = false
-    opt.czm.update_interval = 1
     tau_seconds = get(ENV, "JUBAT_CZM_TAU_SECONDS", "")
     if !isempty(tau_seconds)
         opt.czm.viscous_enabled = true

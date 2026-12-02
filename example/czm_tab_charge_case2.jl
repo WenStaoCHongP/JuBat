@@ -33,7 +33,7 @@ function tab_charge_case2(outdir=joinpath("D:/OneDrive/Desktop/output/data", "cz
         dt_min_s=opt.dt[1], dt_max_s=opt.dt[2], dt_type=opt.dtType, integration=opt.solveType,
         CZM=opt.czm.enabled, interface_scale=interface_scale, CZM_method=opt.czm.iter_method,
         CZM_viscous_tau_s=opt.czm.viscous_tau, CZM_load_steps=opt.czm.load_steps, CZM_tol=opt.czm.tol,
-        CZM_max_iter=opt.czm.max_iter, CZM_update_interval=opt.czm.update_interval,
+        CZM_max_iter=opt.czm.max_iter, CZM_update_interval=1,
         mix=opt.mix, contact_resistance=opt.czm.contact_resistance_enabled,
         foil_collection=opt.foil_collection_enabled, foil_negative_return=opt.foil_collection_negative_return)
     write_result_csv(joinpath(outdir, "run_config.csv"), cfg)

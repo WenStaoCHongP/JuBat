@@ -305,7 +305,7 @@ end
 # 参数
 - `case`: Case 对象（需已设置 czm_mesh 和 mech）
 - `y`: 本步候选右端的电化学与热状态
-- `dt_seconds`: 自上次机械推进累计的实际秒数
+- `dt_seconds`: 本次候选步的实际时长（秒）
 - `sample_time_seconds`: 载荷采样的全局物理秒数
 
 # 返回

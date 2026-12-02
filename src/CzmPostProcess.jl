@@ -34,7 +34,7 @@ mutable struct CZMSnapshot
     iterations::Int
     residual_norm::Float64
     method::String                      # "basic", "load_substep", or "arc_length"
-    mechanical_dt_s::Float64            # actual accumulated mechanical interval [s]
+    mechanical_dt_s::Float64            # actual duration of this accepted step [s]
     czm_model::String                   # model used by this accepted step
     gp_damage_states::Matrix{DamageState} # copied accepted history, indexed (COH element, GP)
     gp_points::Vector{Float64}          # actual NCweight point order

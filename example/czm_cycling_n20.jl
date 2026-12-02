@@ -291,7 +291,6 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
     opt.czm.tol = 1e-3
     opt.czm.geo_nonlinear = false
     opt.czm.j2_plasticity = false
-    opt.czm.update_interval = 1
     if !isempty(tau_seconds)
         opt.czm.viscous_enabled = true
         opt.czm.viscous_tau = parse(Float64, tau_seconds)

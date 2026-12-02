@@ -50,7 +50,9 @@ CZM 接口：
 
 Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`thermalmodel="distributed2D"`、`per_element_spme=true`、`mechanicalmodel="full"`、`czm.enabled=true`。电流、时间、步长与边界须显式匹配工况；这些不是全局默认值。
 
-`Option` 与 `CzmOptions` 的字段、默认值和校验均以 [src/Option.jl](src/Option.jl) 为入口。常查项：`model`、`update_interval`、`iter_method`、`max_iter/tol`、`load_steps`、`arc_length_alpha`、`viscous_enabled`、`viscous_tau`、`geo_nonlinear`、`winding_prestress`、`j2_plasticity`、`area_loss_enabled`、`continuous_feedback`。
+`Option` 与 `CzmOptions` 的字段、默认值和校验均以 [src/Option.jl](src/Option.jl) 为入口。常查项：`model`、`iter_method`、`max_iter/tol`、`load_steps`、`arc_length_alpha`、`viscous_enabled`、`viscous_tau`、`geo_nonlinear`、`winding_prestress`、`j2_plasticity`、`area_loss_enabled`、`continuous_feedback`。
+
+启用 CZM 后，每个正时长接受步都推进一次力学。求解使用当前试步的实际时长 `h_used * case.param.scale.t0`（秒），包括启动微步和截短的相位末步。相位起点读取初态或上相位末态，完成电热、力学和截止判定后才发布本步状态和历史快照。
 
 ### 极耳累计角与锚点范围
 

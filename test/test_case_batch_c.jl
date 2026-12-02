@@ -28,12 +28,15 @@ end
     for kind in ("gp","geo")
         c=fixture_c(kind); rt=Dict{String,Any}(); shots=JuBat.CZMSnapshot[]
         r=JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,0.03,nothing;dt_range=[0.01,0.01],variables=rt,czm_snapshots=shots)
+        times=vec(r.solve_result["time [s]"])
         mechanical_dt=[shot.mechanical_dt_s for shot in shots]
-        @test isapprox(mechanical_dt,[0.010036,0.019964];rtol=16eps(Float64),atol=1e-15)
+        @test [shot.time_s for shot in shots]==times[2:end]
+        @test mechanical_dt ≈ diff(times) rtol=0 atol=1e-15
+        @test mechanical_dt ≈ [36e-6,0.01,0.01,0.009964] rtol=0 atol=1e-15
         a=r.final_state
         @test state_numbers(a)==state_numbers(rt["accepted"])
         @test a !== rt["accepted"] && a.y !== rt["accepted"].y && a.mech !== rt["accepted"].mech
-        @test length(shots)==2
+        @test length(shots)==4
         @test shots[1].displacement !== a.mech.u_prev
         @test !isdefined(JuBat,:validate_mechanical_state)
         @test a.mech.mechanics_initialized
@@ -70,11 +73,15 @@ end
 end
 
 @testset "C real mechanical solver failure does not publish snapshots" begin
-    c=fixture_c("geo");c.opt.czm.max_iter=1;c.opt.czm.update_interval=1
-    a=(y=copy((c.opt.per_element_spme ? JuBat.ModelInitialisation_MultiSPMe(c) : JuBat.ModelInitialisation(c))),mech=deepcopy((haskey(c.mesh,"czm") ? JuBat.MechState(c.mesh["czm"]) : nothing)),t_global=0.0);a.y[c.index["thermal2D temperature"]].=1.2
+    c=fixture_c("geo");c.opt.czm.max_iter=1
+    a=(y=JuBat.ModelInitialisation_MultiSPMe(c),mech=JuBat.MechState(c.mesh["czm"]),t_global=0.0)
+    a.y[c.index["thermal2D temperature"]].=1.2
+    before=state_numbers(a)
     rt=Dict{String,Any}();shots=JuBat.CZMSnapshot[]
-    @test_throws ErrorException JuBat.Solve(c;initial_state=a,variables=rt,czm_snapshots=shots)
+    @test_throws "CZM solve did not converge" JuBat.Solve(c;initial_state=a,variables=rt,czm_snapshots=shots)
     @test isempty(shots)
+    @test state_numbers(rt["accepted"])==before
+    @test state_numbers(a)==before
 end
 
 @testset "C cycling uses a copied seed and inherited temperature" begin

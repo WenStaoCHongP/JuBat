@@ -159,10 +159,7 @@ function solve_phase(case::Case, phase_type::PhaseType, t_max::Float64, initial_
     reason in ("time_limit", "phase_target_low", "phase_target_high") ||
         error("$(phase_type) stopped with $(reason); refusing to continue cycling")
 
-    # CZM 损伤已由 Solve 主循环每步更新（Solve.jl:270-285），此处不再冗余调用。
-    # 旧版在此处调用 update_czm_damage!(..., u_czm_prev=nothing) 会导致：
-    #   1. 位移场从零重解，产生不一致的应力-位移解
-    #   2. 每阶段额外浪费 ~12s 计算
+    # 相位末的力学状态来自 Solve 的最后接受步，续算沿用该状态。
 
     phase_data = postprocess_phase_result(
         case, phase_type, solve_result, initial_state,

@@ -25,7 +25,6 @@ end
     enabled::Bool = false                # 是否启用CZM损伤模型
     contact_resistance_enabled::Bool = false # 不可逆损伤控制的电子接触电阻反馈
     model::String = "model1"             # "model1" or "mix"
-    update_interval::Int64 = 1           # CZM损伤更新间隔（时间步数），1=每步更新
     soh_threshold::Float64 = 0.8         # SOH终止阈值，SOH≤此值时终止循环
     fix_inner::Bool = false              # 固定/释放完整物理内圈（含a）
     outer_bc::Symbol = :fixed_xy         # :fixed_xy | :radial_slide（参考径向固定、切向自由）

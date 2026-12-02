@@ -21,7 +21,6 @@ function fixture_c(kind; param=JuBat.ChooseCell("Jellyroll"))
         thermalmodel="distributed2D",thermal_enabled=true,per_element_spme=true)
     opt.mechanicalmodel="none";opt.Current=t->0.5;opt.time=[0.0,0.03];opt.dt=[0.01,0.01];opt.dtType="constant"
     opt.czm.enabled=kind in ("gp","geo")
-    opt.czm.update_interval=2
     opt.czm.iter_method=kind=="gp" ? "gp_basic" : "basic"
     opt.czm.geo_nonlinear=kind=="geo";opt.czm.j2_plasticity=kind=="geo";opt.czm.winding_prestress=kind=="geo"
     c=JuBat.SetCase(p,opt)

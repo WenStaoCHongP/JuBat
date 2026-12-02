@@ -253,12 +253,12 @@ end
     @test all(r.kappa == ps.bulk_kappa[r.bulk_elem_id,r.gp_id] for r in bulk)
 end
 
-@testset "77 Solve snapshot records accumulated mechanical seconds" begin
+@testset "77 Solve snapshots record every accepted interval in physical seconds" begin
     o=JuBat.Option(model="SPMe",Nn=3,Ns=2,Np=3,Nrn=4,Nrp=4,
         thermalmodel="distributed2D",thermal_enabled=true,per_element_spme=true)
     o.mechanicalmodel="none";o.Current=_ -> 0.5;o.time=[0.0,0.025]
     o.dt=[0.01,0.01];o.dtType="constant"
-    o.czm.enabled=true;o.czm.iter_method="gp_basic";o.czm.update_interval=2
+    o.czm.enabled=true;o.czm.iter_method="gp_basic"
     c=JuBat.SetCase(JuBat.ChooseCell("Jellyroll"),o)
     md=JuBat.jellyroll_collector_seed_mesh(c.param;nθ=8,gsorder=2,czm_enabled=true)
     c=JuBat.setup_thermal2D_mesh(c,md)
@@ -270,8 +270,11 @@ end
             c.mesh["czm"].bulk_element,md.czm_submesh,c.param))
     shots=JuBat.CZMSnapshot[];rt=Dict{String,Any}()
     result=JuBat.Solve(c;czm_snapshots=shots,variables=rt,return_final_state=true)
-    @test !isempty(shots)
+    times=vec(result["time [s]"])
     mechanical_seconds=[s.mechanical_dt_s for s in shots]
+    @test [s.time_s for s in shots]==times[2:end]
+    @test mechanical_seconds ≈ diff(times) rtol=0 atol=1e-15
+    @test mechanical_seconds ≈ [36e-6,0.01,0.01,0.004964] rtol=0 atol=1e-15
     @test sum(mechanical_seconds) ≈ 0.025 rtol=16eps(Float64)
     @test shots[end].time_s == 0.025
     @test result["final_state"].t_global == 0.025

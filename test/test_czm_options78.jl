@@ -8,7 +8,7 @@ function options78_opt(; enabled=true)
         thermalmodel="distributed2D",thermal_enabled=true,per_element_spme=true)
     o.mechanicalmodel="none";o.Current=_ -> 0.5;o.time=[0.0,0.025]
     o.dt=[0.01,0.01];o.dtType="constant"
-    o.czm.enabled=enabled;o.czm.iter_method="gp_basic";o.czm.update_interval=2
+    o.czm.enabled=enabled;o.czm.iter_method="gp_basic"
     return o
 end
 
@@ -35,6 +35,10 @@ end
 @testset "Continuous feedback is not a supported option field" begin
     @test !hasfield(JuBat.CzmOptions,:continuous_feedback)
     @test_throws ErrorException setproperty!(JuBat.CzmOptions(),:continuous_feedback,true)
+end
+
+@testset "Mechanics advances on every accepted step by contract" begin
+    @test !hasfield(JuBat.CzmOptions,:update_interval)
 end
 
 @testset "Enabled and disabled mechanics" begin

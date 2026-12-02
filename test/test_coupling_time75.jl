@@ -94,7 +94,7 @@ function mechanical_trace75(stop)
 end
 
 traces=Dict{String,Any}()
-@testset "75 production time and pending mechanical duration" begin
+@testset "75 production time and accepted mechanical duration" begin
     for (name,stop,adaptive) in (("constant_exact",0.03,false),
         ("constant_tail",0.025,false),("adaptive_rejection",0.025,true))
         direct=clock_trace75(clock_case75(;stop,adaptive))
@@ -116,6 +116,7 @@ traces=Dict{String,Any}()
             " seam_stress_difference_Pa=",trace.seam_stress_difference,
             " seam_mechanics_unchanged=",trace.seam_mechanics_unchanged)
         @test isapprox(recorded,integrated;rtol=16eps(Float64),atol=1e-15)
+        @test trace.mechanical_seconds ≈ trace.steps rtol=0 atol=1e-15
         @test trace.seam_stress_difference==0.0 && trace.seam_mechanics_unchanged
     end
     serialize(joinpath(OUT75,"candidate_trace.bin"),traces)
@@ -154,10 +155,9 @@ end
     @test r["termination_reason"]=="voltage_cutoff_low"
     @test last(r["cell voltage [V]"])<4.17
     @test isapprox(last(r["time [s]"]),r["final_state"].t_global;atol=1e-15,rtol=0)
-    # The accepted BE candidate crosses the same physical cutoff, with a
-    # scheduling interval far beyond this first step. Its snapshot records the tail.
+    # The first accepted BE interval crosses the same physical cutoff.
     p=JuBat.ChooseCell("Jellyroll");p.cell.v_l=4.17;p.cell.v_h=4.3
-    c=fixture_c("gp";param=p);c.opt.czm.update_interval=100
+    c=fixture_c("gp";param=p)
     shots=JuBat.CZMSnapshot[]
     r=JuBat.Solve(c;return_final_state=true,czm_snapshots=shots)
     dt=[s.mechanical_dt_s for s in shots]
@@ -167,9 +167,9 @@ end
     @test sum(dt)==r["final_state"].t_global==last(r["time [s]"])
 end
 
-@testset "75 snapshot schedule and successful state history" begin
-    for interval in (1,2,3,100), duration in (0.0,1e-5,0.02,0.025)
-        c=fixture_c("gp");c.opt.czm.update_interval=interval
+@testset "75 one snapshot per accepted mechanical step and valid state history" begin
+    for duration in (0.0,1e-5,0.02,0.025)
+        c=fixture_c("gp")
         rt=Dict{String,Any}();snapshots=JuBat.CZMSnapshot[]
         r=JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,duration,nothing;
             dt_range=[0.01,0.01],variables=rt,czm_snapshots=snapshots)
@@ -178,7 +178,9 @@ end
         recorded=[s.mechanical_dt_s for s in snapshots]
         @test isapprox(sum(recorded;init=0.0),duration;atol=1e-15,rtol=0)
         @test isapprox(sum(steps;init=0.0),duration;atol=1e-15,rtol=0)
-        @test length(snapshots)==cld(length(steps),interval)
+        @test length(snapshots)==length(steps)
+        @test recorded ≈ steps rtol=0 atol=1e-15
+        @test [s.time_s for s in snapshots]==vec(r.solve_result["time [s]"])[2:end]
         @test all(isnan,r.solve_result["diffusion stress xx [Pa]"][:,1])
         if duration>0
             @test all(isfinite,r.solve_result["diffusion stress xx [Pa]"][:,end])

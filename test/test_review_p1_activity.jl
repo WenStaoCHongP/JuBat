@@ -28,7 +28,7 @@ function activity_case(; current=(_->0.5), boundary=:ordinary, mechanics=false, 
     o.mechanicalmodel="none";o.Current=current;o.time=[0.0,0.03]
     o.dt=[0.01,0.01];o.dtType="constant"
     o.czm.enabled=mechanics
-    o.czm.iter_method="gp_basic";o.czm.update_interval=100
+    o.czm.iter_method="gp_basic"
     c=JuBat.SetCase(p,o)
     md=JuBat.jellyroll_collector_seed_mesh(c.param;nθ=8,gsorder=2,czm_enabled=mechanics)
     c=JuBat.setup_thermal2D_mesh(c,md)
@@ -127,6 +127,7 @@ end
         @test result["final_state"].t_global==rt["accepted"].t_global
         @test length(shots)==1
         @test only(shots).time_s==rt["accepted"].t_global
+        @test only(shots).mechanical_dt_s==rt["accepted"].t_global
         @test rt["accepted"].mech.mechanics_initialized
     end
 end
@@ -142,8 +143,11 @@ end
     @test last(result["cell voltage [V]"])<c.param.cell.v_l
     @test last(result["time [s]"])==rt["accepted"].t_global
     @test result["final_state"].t_global==rt["accepted"].t_global
-    @test length(shots)==1
-    @test only(shots).time_s==rt["accepted"].t_global
+    times=vec(result["time [s]"])
+    @test length(shots)>1
+    @test [s.time_s for s in shots]==times[2:end]
+    @test [s.mechanical_dt_s for s in shots] ≈ diff(times) rtol=0 atol=1e-15
+    @test last(shots).time_s==rt["accepted"].t_global
     @test rt["accepted"].mech.mechanics_initialized
 end
 
