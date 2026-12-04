@@ -12,8 +12,8 @@ mutable struct MechanicalCSV
     next_step::Int
 end
 
-function with_mechanical_csv(run, case::Case)
-    case.opt.czm.enabled || return run(nothing)
+function with_mechanical_csv(run, case::Case; kwargs...)
+    case.opt.czm.enabled || return run(nothing; kwargs...)
     directory = case.opt.output_dir
     isempty(strip(directory)) && throw(ArgumentError("CZM requires an explicit case.opt.output_dir"))
     case.mesh["czm"] # Check actual topology before opening output files.
@@ -26,7 +26,7 @@ function with_mechanical_csv(run, case::Case)
             println(io, "cycle,phase,step,time_s,phase_time_s,mechanical_dt_s,", columns)
             flush(io)
         end
-        return run(MechanicalCSV(files, 0))
+        return run(MechanicalCSV(files, 0); kwargs...)
     finally
         foreach(close, files)
     end

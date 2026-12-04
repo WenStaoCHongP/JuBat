@@ -10,9 +10,13 @@ if !("--entry-only" in ARGS)
     seed=(y=copy(JuBat.ModelInitialisation_MultiSPMe(c)),
         mech=JuBat.MechState(c.mesh["czm"]),t_global=0.0)
     seed_before=state_numbers(seed)
-    off=JuBat.solve_segment(c,seed;return_final_state=true)
+    off=JuBat.with_mechanical_csv(c) do csv
+        JuBat.advance_segment(c,seed,csv,1,"single";return_final_state=true)
+    end
     rt=Dict{String,Any}()
-    on=JuBat.solve_segment(c,seed;variables=rt,return_final_state=true)
+    on=JuBat.with_mechanical_csv(c) do csv
+        JuBat.advance_segment(c,seed,csv,1,"single";variables=rt,return_final_state=true)
+    end
     published_times=vec(on["time [s]"])
     @test length(published_times)>1
     @test all(diff(published_times).>0)
@@ -43,11 +47,17 @@ end
         @test [value for row in tail for value in (row.ux_m,row.uy_m)] ≈ a.mech.u_prev .* c.param.scale.L
         @test !isdefined(JuBat,:validate_mechanical_state)
         @test a.mech.mechanics_initialized
-        @test_throws ArgumentError JuBat.solve_segment(c,(;a...,y=reshape(copy(a.y),:,1)))
+        @test_throws ArgumentError JuBat.with_mechanical_csv(c) do csv
+            JuBat.advance_segment(c,(;a...,y=reshape(copy(a.y),:,1)),csv,1,"single")
+        end
         bad=deepcopy(a); bad.y[1]=NaN
-        @test_throws ArgumentError JuBat.solve_segment(c,bad)
+        @test_throws ArgumentError JuBat.with_mechanical_csv(c) do csv
+            JuBat.advance_segment(c,bad,csv,1,"single")
+        end
         bad=(;a...,t_global=NaN)
-        @test_throws ArgumentError JuBat.solve_segment(c,bad)
+        @test_throws ArgumentError JuBat.with_mechanical_csv(c) do csv
+            JuBat.advance_segment(c,bad,csv,1,"single")
+        end
         bad=deepcopy(a)
         if kind=="gp"
             @test all(iszero(s.D) for s in a.mech.gp_damage_states)
@@ -56,7 +66,9 @@ end
             bad.mech.plastic_states=nothing
         end
         history_error=kind=="gp" ? ArgumentError : ErrorException
-        @test_throws history_error JuBat.solve_segment(c,bad)
+        @test_throws history_error JuBat.with_mechanical_csv(c) do csv
+            JuBat.advance_segment(c,bad,csv,1,"single")
+        end
         old=state_numbers(a)
         # Same input physical checkpoint on an independently built Case, with a new workspace.
         fresh=fixture_c(kind); same_rt=Dict{String,Any}(); new_rt=Dict{String,Any}()
@@ -81,7 +93,9 @@ end
     a.y[c.index["thermal2D temperature"]].=1.2
     before=state_numbers(a)
     rt=Dict{String,Any}()
-    @test_throws "CZM solve did not converge" JuBat.solve_segment(c,a;variables=rt)
+    @test_throws "CZM solve did not converge" JuBat.with_mechanical_csv(c) do csv
+        JuBat.advance_segment(c,a,csv,1,"single";variables=rt)
+    end
     row=only(CSV.File(joinpath(c.opt.output_dir,"mechanical_steps.csv")))
     @test row.step==0 && row.time_s==a.t_global && ismissing(row.converged)
     @test state_numbers(rt["accepted"])==before

@@ -1,4 +1,5 @@
 function ModelInitialisation(case::Case)
+    case.opt.per_element_spme && return ModelInitialisation_MultiSPMe(case)
     case.opt.model == "SPMe" && case.opt.thermalmodel == "distributed2D" &&
         throw(ArgumentError("single SPMe with distributed2D is unsupported; set per_element_spme=true and use ModelInitialisation_MultiSPMe"))
     if isempty(case.opt.y0)

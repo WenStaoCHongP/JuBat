@@ -61,7 +61,9 @@ end
         old=(y=[-99.0],mech=nothing,t_global=-1.0);h=Dict("sentinel"=>[42.0]);cache=Ref(7)
         rt=Dict{String,Any}("accepted"=>old,"history"=>h,"czm_workspace"=>cache)
         expected=kind=="gp" ? ArgumentError : ErrorException
-        @test_throws expected JuBat.solve_segment(c,bad;variables=rt)
+        @test_throws expected JuBat.with_mechanical_csv(c) do csv
+            JuBat.advance_segment(c,bad,csv,1,"single";variables=rt)
+        end
         @test rt["accepted"]===old && rt["history"]===h && rt["czm_workspace"]===cache
         @test h==Dict("sentinel"=>[42.0])
         @test isempty(CSV.File(joinpath(c.opt.output_dir,"mechanical_steps.csv")))

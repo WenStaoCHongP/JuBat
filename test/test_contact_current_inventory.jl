@@ -269,7 +269,9 @@ function run_contact_tests()
                 c.opt.Current=_ -> applied
                 result=if initial == :prescribed
                     ms=prescribed_damage(c,(e,k,_,_)->k==:PE_PCC ? 0.4*e/ne : 0.2)
-                    damaged=JuBat.solve_segment(c,(y=y,mech=ms,t_global=0.0);return_final_state=true)
+                    damaged=JuBat.with_mechanical_csv(c) do csv
+                        JuBat.advance_segment(c,(y=y,mech=ms,t_global=0.0),csv,1,"single";return_final_state=true)
+                    end
                     @test damaged["thermal2D positive contact damage used"][:,1] ≈ [0.4*e/ne for e in 1:ne]
                     @test damaged["thermal2D negative contact damage used"][:,1] ≈ fill(0.2,ne)
                     before=ms.gp_damage_states

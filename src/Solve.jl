@@ -24,17 +24,151 @@ function Solve(case::Case; kwargs...)
     case.opt.model == "thermal" &&
         throw(ArgumentError("Use solve_thermal for pure thermal cases."))
     cycle_opt = case.opt.cycle
-    cycle_opt === nothing && return solve_segment(case, nothing; kwargs...)
-    return with_mechanical_csv(case) do csv
-        solve_cycle(case, cycle_opt, csv; kwargs...)
+    if cycle_opt === nothing
+        phase_type = get(kwargs, :phase_type, nothing)::Union{Nothing,PhaseType}
+        return with_mechanical_csv(case) do mechanical_csv
+            advance_segment(case, nothing, mechanical_csv, 1, mechanical_phase_name(phase_type); kwargs...)
+        end
     end
-end
 
-function solve_segment(case::Case, initial_state::Union{NamedTuple,Nothing};
-        phase_type::Union{Nothing,PhaseType}=nothing, kwargs...)
-    return with_mechanical_csv(case) do csv
-        advance_segment(case, initial_state, csv, 1, mechanical_phase_name(phase_type); phase_type, kwargs...)
-    end
+    return with_mechanical_csv(function (mechanical_csv;
+            mechanical_seed=nothing, variables::Dict{String,Any}=Dict{String,Any}(),
+            phase_started=nothing, phase_completed=nothing)
+        if case.opt.czm.enabled
+            case.mesh["czm"] # Enabled mechanics requires its real topology.
+        end
+        (; n_cycles, half_cycle, charge_first, save_detailed, verbose) = cycle_opt
+        if half_cycle
+            n_cycles == 1 && !charge_first ||
+                throw(ArgumentError("half_cycle requires n_cycles=1 and charge_first=false"))
+            all(t -> isfinite(t) && t > 0, (cycle_opt.t_discharge, cycle_opt.t_rest1)) ||
+                throw(ArgumentError("half_cycle requires positive finite t_discharge and t_rest1"))
+        end
+        result = CyclingResult(n_cycles)
+        charge = (:charge, PHASE_CHARGE, cycle_opt.t_charge, "充电")
+        discharge = (:discharge, PHASE_DISCHARGE, cycle_opt.t_discharge, "放电")
+        rest1 = (:rest1, PHASE_REST, cycle_opt.t_rest1, "静置1")
+        first_active, second_active = charge_first ? (charge, discharge) : (discharge, charge)
+        phases = half_cycle ? (discharge, rest1) :
+            (first_active, rest1, second_active, (:rest2, PHASE_REST, cycle_opt.t_rest2, "静置2"))
+
+        # 初始化
+        if verbose
+            println("="^60)
+            println("开始充放电循环仿真")
+            println("="^60)
+            @printf("  循环次数: %d\n", n_cycles)
+            @printf("  负极初始浓度 cs0: %.1f mol/m³\n", case.param_dim.NE.cs0)
+            @printf("  正极初始浓度 cs0: %.1f mol/m³\n", case.param_dim.PE.cs0)
+            if half_cycle
+                println("  相位顺序: 放电 → 静置")
+                @printf("  放电: %.0fs, 截止 %.2fV\n", cycle_opt.t_discharge, case.param.cell.v_l)
+                @printf("  静置: %.0fs\n", cycle_opt.t_rest1)
+            else
+                println("  循环顺序: ", first_active[4], " → 静置 → ", second_active[4], " → 静置")
+                @printf("  放电: %.0fs, 截止 %.2fV\n", cycle_opt.t_discharge, case.param.cell.v_l)
+                @printf("  充电: %.0fs, 截止 %.2fV\n", cycle_opt.t_charge, case.param.cell.v_h)
+                @printf("  静置: %.0fs + %.0fs\n", cycle_opt.t_rest1, cycle_opt.t_rest2)
+            end
+        end
+
+        y0 = copy(ModelInitialisation(case))
+        mech = if mechanical_seed !== nothing
+            deepcopy(mechanical_seed)
+        elseif haskey(case.mesh, "czm")
+            MechState(case.mesh["czm"])
+        else
+            nothing
+        end
+        current_state = (; y=y0, mech, t_global=0.0)
+        variables["accepted"] = current_state
+
+
+        # SOH监控参数
+        soh_threshold = case.opt.czm.soh_threshold
+        initial_capacity = 0.0  # 初始放电容量（第一个循环结束后设置）
+        soh_terminated = false  # SOH终止标志
+
+        # 循环主体
+        for cycle in 1:n_cycles
+            if verbose
+                println("\n" * "-"^40)
+                @printf("循环 %d/%d\n", cycle, n_cycles)
+                println("-"^40)
+            end
+
+            cycle_result = CycleResult(
+                cycle,
+                PhaseResult(), nothing, PhaseResult(), nothing,
+                0.0, 0.0, 0.0,
+                0.0, 0.0, 0,
+                0.0
+            )
+
+            for (name, phase_type, duration, label) in phases
+                is_rest = phase_type == PHASE_REST
+                if is_rest && !(duration > 0)
+                    verbose && println("  [", label, "] 跳过 (t=0，无扩散)")
+                    continue
+                end
+
+                if verbose
+                    print("  [", label, "] ")
+                    is_rest && print("状态继承+锂扩散 ")
+                end
+                phase_started === nothing || phase_started(cycle, name, current_state)
+                phase_result = advance_phase(
+                    case, phase_type, duration, current_state, mechanical_csv, cycle, string(name);
+                    dt_range=cycle_opt.dt_cycle, variables
+                )
+                setproperty!(cycle_result, name, phase_result)
+                current_state = phase_result.final_state
+                phase_completed === nothing || phase_completed(cycle, name, phase_result)
+
+                if verbose
+                    if is_rest
+                        @printf("%.1fs, T_max=%.2fK\n", phase_result.duration, phase_result.T_max)
+                    else
+                        @printf("%.1fs, %s→%s, %.3fAh (%s)\n",
+                                phase_result.duration, phase_voltage_label(phase_result.V_start),
+                                phase_voltage_label(phase_result.V_end), phase_result.capacity,
+                                phase_result.terminated_by)
+                    end
+                end
+            end
+
+            if half_cycle
+                result.half_cycle = (discharge=cycle_result.discharge, rest1=cycle_result.rest1)
+                break
+            end
+
+            # ============ 循环汇总与后处理 ============
+            postprocess_cycle_result!(cycle_result, cycle_result.charge, cycle_result.discharge,
+                                      cycle_result.rest1, cycle_result.rest2, current_state.mech)
+            append_cycle_result!(result, cycle, cycle_result; save_detailed=save_detailed)
+            initial_capacity, current_soh = update_soh_and_capacity!(result, cycle, cycle_result, initial_capacity)
+
+            if verbose
+                print_cycle_summary(cycle, cycle_result, current_soh)
+            end
+
+            should_stop, soh_hit = check_cycle_termination(cycle, cycle_result, current_state.mech, current_soh, soh_threshold; verbose=verbose)
+            if soh_hit
+                soh_terminated = true
+                result.soh_terminated = true
+            end
+            if should_stop
+                break
+            end
+        end
+
+        result.final_mech = deepcopy(current_state.mech)
+        if verbose && !half_cycle
+            print_cycling_summary(result, initial_capacity, soh_terminated)
+        end
+
+        return result
+    end, case; kwargs...)
 end
 
 function mechanical_phase_name(phase_type)
@@ -64,12 +198,12 @@ function advance_segment(case::Case, initial_state::Union{NamedTuple,Nothing},
     v_l, v_h = case.param.cell.v_l / case.param.scale.phi, case.param.cell.v_h / case.param.scale.phi
     isfinite(v_l) && isfinite(v_h) && v_l < v_h ||
         throw(ArgumentError("invalid param.cell.v_l/v_h voltage window"))
-        # Electrochemical time still scaled by t0
-        dt_min = case.opt.dt[1] / case.param.scale.t0
-        dt_max = case.opt.dt[2] / case.param.scale.t0
-        RunTime = case.opt.time / case.param.scale.t0
-        t0 = RunTime[1]
-        t_end = RunTime[end]
+    # Electrochemical time still scaled by t0
+    dt_min = case.opt.dt[1] / case.param.scale.t0
+    dt_max = case.opt.dt[2] / case.param.scale.t0
+    RunTime = case.opt.time / case.param.scale.t0
+    t0 = RunTime[1]
+    t_end = RunTime[end]
     cutoff_dt = locate_cutoff ? Float64(voltage_cutoff_tolerance_s) / case.param.scale.t0 : 0.0
     if locate_cutoff
         isfinite(cutoff_dt) && 0 < cutoff_dt / 2 && t_end + cutoff_dt / 2 > t_end ||
@@ -83,23 +217,27 @@ function advance_segment(case::Case, initial_state::Union{NamedTuple,Nothing},
         case.mesh["czm"] # Enabled mechanics requires its real topology.
     end
     if initial_state === nothing
-        a = initial_coupled_state(case, case.opt.time[1])
+        phase_time_origin = case.opt.time[1]
+        y0 = copy(ModelInitialisation(case))
+        mech = if haskey(case.mesh, "czm")
+            MechState(case.mesh["czm"])
+        else
+            nothing
+        end
     else
-        y = copy(initial_state.y)
+        y0 = copy(initial_state.y)
         mech = deepcopy(initial_state.mech)
-        y isa Vector{Float64} || throw(ArgumentError("restored chemistry must be a Float64 vector"))
+        y0 isa Vector{Float64} || throw(ArgumentError("restored chemistry must be a Float64 vector"))
         if haskey(case.mesh,"czm")
             mech === nothing && throw(ArgumentError("CZM topology requires mechanics"))
         else
             mech === nothing || throw(ArgumentError("mechanics requires CZM topology"))
         end
-        a = (y=y, mech=mech, t_global=initial_state.t_global)
+        phase_time_origin = initial_state.t_global
     end
-    y0 = a.y
     all(isfinite,y0) || throw(ArgumentError("restored chemistry is non-finite"))
-    isfinite(a.t_global) || throw(ArgumentError("non-finite restored global time"))
-    phase_time_origin = a.t_global
-    a.mech === nothing || require_mechanical_load_history(a.mech)
+    isfinite(phase_time_origin) || throw(ArgumentError("non-finite restored global time"))
+    mech === nothing || require_mechanical_load_history(mech)
     if case.opt.solveType == "Crank-Nicolson"
         theta = 0.5
     elseif case.opt.solveType == "forward"
@@ -147,7 +285,7 @@ function advance_segment(case::Case, initial_state::Union{NamedTuple,Nothing},
         return nothing
     end
 
-    M_old, K_old, F_old, step_variables, y_phi= CallModel(case, y0, t; jacobi="update",mech=a.mech)
+    M_old, K_old, F_old, step_variables, y_phi= CallModel(case, y0, t; jacobi="update", mech)
     left_contact_damage = if case.opt.czm.contact_resistance_enabled
         (Dp=copy(step_variables["thermal2D positive contact damage used"]),
             Dn=copy(step_variables["thermal2D negative contact damage used"]))
@@ -189,8 +327,8 @@ function advance_segment(case::Case, initial_state::Union{NamedTuple,Nothing},
 
     # 相位初态的宏观应力仅在已继承有效力学解时输出。
     macro_stress_active = czm_active && (case.opt.czm.j2_plasticity || !(case.opt.czm.geo_nonlinear || case.opt.czm.winding_prestress))
-    initial_macro_stress = if macro_stress_active && a.mech.mechanics_initialized
-        compute_macro_stress(case.mesh["czm"], case.param, a.mech;
+    initial_macro_stress = if macro_stress_active && mech.mechanics_initialized
+        compute_macro_stress(case.mesh["czm"], case.param, mech;
             plasticity=case.opt.czm.j2_plasticity)
     else
         nothing
@@ -210,9 +348,9 @@ function advance_segment(case::Case, initial_state::Union{NamedTuple,Nothing},
         nothing
     end
     initial_macro_stress===nothing || write_macro_stress!(step_variables,1,initial_macro_stress)
-    candidate=(y=copy(y0),mech=a.mech,t_global=phase_time_origin)
+    candidate = (; y=copy(y0), mech, t_global=phase_time_origin)
     initial_csv = if mechanical_csv !== nothing && mechanical_csv.next_step == 0
-        prepare_mechanical_csv_step(case, a.mech, initial_macro_stress; cycle=cycle_index,
+        prepare_mechanical_csv_step(case, mech, initial_macro_stress; cycle=cycle_index,
             phase=phase_name, step=0, time_s=phase_time_origin, phase_time_s=0.0,
             mechanical_dt_s=0.0, workspace=czm_workspace)
     else
@@ -542,22 +680,6 @@ function add_step_callback_diagnostics!(output, assembled, case, prepared_csv)
         ismissing(max_stress) || (output["czm bulk_max_von_Mises [Pa]"] = max_stress)
     end
     return nothing
-end
-
-function initial_coupled_state(case::Case, t_global::Float64, mechanical_seed=nothing)
-    y = copy(if case.opt.per_element_spme
-        ModelInitialisation_MultiSPMe(case)
-    else
-        ModelInitialisation(case)
-    end)
-    mech = if mechanical_seed !== nothing
-        deepcopy(mechanical_seed)
-    elseif haskey(case.mesh, "czm")
-        MechState(case.mesh["czm"])
-    else
-        nothing
-    end
-    return (; y, mech, t_global)
 end
 
 function require_terminal_voltage(case::Case, variables)

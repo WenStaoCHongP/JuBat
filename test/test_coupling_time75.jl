@@ -134,7 +134,7 @@ end
         r=if seed===nothing
             JuBat.Solve(c;variables=rt,return_final_state=true)
         else
-            JuBat.solve_segment(c,seed;variables=rt,return_final_state=true)
+            JuBat.advance_segment(c,seed,nothing,1,"single";variables=rt,return_final_state=true)
         end
         raw=vec(rt["history"]["time"])[1:length(r["time [s]"])]
         steps=diff(raw).*c.param.scale.t0
@@ -193,7 +193,9 @@ end
             @test all(isfinite,r.solve_result["diffusion stress xx [Pa]"][:,end])
             @test last(records).time_s==duration
             bad=deepcopy(r.final_state);bad.mech.last_eigenstrain=nothing
-            @test_throws ArgumentError JuBat.solve_segment(c,bad)
+            @test_throws ArgumentError JuBat.with_mechanical_csv(c) do csv
+                JuBat.advance_segment(c,bad,csv,1,"single")
+            end
             m=c.mesh["czm"];z=zeros(size(m.bulk_element,1))
             load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
                 F_ext=zeros(length(bad.mech.u_prev)),dt_seconds=0.0,sample_time_seconds=bad.t_global)
