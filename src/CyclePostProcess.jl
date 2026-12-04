@@ -1,7 +1,7 @@
 # Cycle-specific result aggregation and termination reporting.
 
 
-function phase_termination_symbol(phase_type::PhaseType, reason::String)
+function phase_termination_symbol(reason::String)
     if reason == "time_limit"
         return :time
     elseif reason == "phase_target_low" || reason == "phase_target_high"
@@ -69,7 +69,7 @@ function postprocess_phase_result(case::Case, phase_type::PhaseType, solve_resul
         D_mean_end = stats.mean_D
     end
 
-    terminated_by = phase_termination_symbol(phase_type, solve_result["termination_reason"])
+    terminated_by = phase_termination_symbol(solve_result["termination_reason"])
     current_A=solve_result["cell current [A]"]
     capacity=sum((0.5*(abs(current_A[k-1])+abs(current_A[k]))*(time_hist[k]-time_hist[k-1])/3600.0 for k in 2:length(time_hist));init=0.0)
 
@@ -129,9 +129,7 @@ function append_cycle_result!(result, cycle, cycle_result; save_detailed::Bool=f
     push!(result.n_fractured, cycle_result.n_fractured)
     push!(result.T_max, cycle_result.T_max)
 
-    if save_detailed
-        push!(result.cycle_results, cycle_result)
-    else
+    if !save_detailed
         # 2026-09-26：非 detailed 也保留相位元数据（相位表与 phase_summary.csv 的
         # 数据源）；剥离重量级 solve_result（全程逐元素历史矩阵，百循环下不可存）
         # 与 final_state（跨相位传递完成后无需保留），
@@ -142,8 +140,8 @@ function append_cycle_result!(result, cycle, cycle_result; save_detailed::Bool=f
             ph.solve_result = nothing
             ph.final_state = nothing
         end
-        push!(result.cycle_results, cycle_result)
     end
+    push!(result.cycle_results, cycle_result)
 
     result.n_cycles = cycle
     return nothing

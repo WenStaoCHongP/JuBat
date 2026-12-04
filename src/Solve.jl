@@ -368,7 +368,6 @@ function advance_segment(case::Case, initial_state::Union{NamedTuple,Nothing},
         add_step_callback_diagnostics!(step_variables, step_variables, case, initial_csv)
         accepted_step_callback(case, candidate, step_variables; initial=true)
     end
-    y_old=candidate.y
     first_step=true
     if case.opt.jacobi == "constant"
         RecordMatrix!(case, M_old, K_old)    # record system matrix information
@@ -578,7 +577,6 @@ function advance_segment(case::Case, initial_state::Union{NamedTuple,Nothing},
             variables["accepted"]=candidate
             prepared_csv === nothing || publish_mechanical_csv_step!(mechanical_csv, prepared_csv.tables)
             T_nodes_carry=prepared_T_nodes
-            y_old=candidate.y
             K_old=prepared_K_old; F_old=prepared_F_old
             left_contact_damage=prepared_contact_damage
             left_sources=prepared_sources

@@ -422,12 +422,9 @@ end
 # 参数
 - `case`: Case对象（包含无量纲参数 param 和选项 opt）
 - `mesh_data`: 由 `jellyroll_collector_seed_mesh` 返回的网格数据
-- `use_merged`: 是否使用合并节点的网格
-  - `nothing`（默认）：根据 CZM 是否启用自动决定
-    - CZM 未启用 → 使用合并网格（保证径向导热路径）
-    - CZM 启用 → 使用未合并网格 + 界面热阻模型
-  - `true`: 强制使用合并网格
-  - `false`: 强制使用未合并网格
+- `use_merged`: 热网格选择，独立于 CZM 开关
+  - `nothing`（默认）或 `true` 使用合并网格，保持径向导热连续
+  - 显式传入 `false` 使用未合并网格
 
 # 说明
 此函数返回新的case对象，保持原case不变。
@@ -444,17 +441,8 @@ case = JuBat.setup_thermal2D_mesh(case, mesh_data)
 function setup_thermal2D_mesh(case, mesh_data; use_merged::Union{Bool,Nothing}=nothing)
     case_new = deepcopy(case)
 
-    # ============== [v2 修订 2026-07-21] 界面热阻暂禁用（spec §2.4，先验证 CZM 本构）==============
-    # 原代码：
-    #     # 根据 CZM 启用状态自动决定是否使用合并网格
-    #     if isnothing(use_merged)
-    #         use_merged = !getfield(case_new.opt, :czm_enabled)
-    #         @debug "Auto-selecting thermal mesh" czm_enabled=case_new.opt.czm.enabled use_merged=use_merged
-    #     end
-    # 替代：强制使用合并网格（径向连续导热），CZM 启用与否不影响热网格选择
-    # =========================================================================================
     if isnothing(use_merged)
-        use_merged = true   # v2 修订：强制合并网格
+        use_merged = true
         @debug "Auto-selecting thermal mesh (v2: forced merged)" czm_enabled=case_new.opt.czm.enabled use_merged=use_merged
     end
 

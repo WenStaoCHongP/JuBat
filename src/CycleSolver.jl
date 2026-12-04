@@ -149,18 +149,17 @@ function advance_phase(case::Case, phase_type::PhaseType, t_max::Float64, initia
     end
 
 
-    phase_state=initial_state
-    D_max_init = if phase_state === nothing || phase_state.mech === nothing
+    D_max_init = if initial_state === nothing || initial_state.mech === nothing
         0.0
     else
-        maximum(s.D for s in phase_state.mech.damage_states)
+        maximum(s.D for s in initial_state.mech.damage_states)
     end
-    D_mean_init = if phase_state === nothing || phase_state.mech === nothing
+    D_mean_init = if initial_state === nothing || initial_state.mech === nothing
         0.0
     else
-        mean(s.D for s in phase_state.mech.damage_states)
+        mean(s.D for s in initial_state.mech.damage_states)
     end
-    solve_result = advance_segment(case, phase_state, mechanical_csv, cycle_index, phase_name;
+    solve_result = advance_segment(case, initial_state, mechanical_csv, cycle_index, phase_name;
         variables, phase_type)
 
     reason = solve_result["termination_reason"]
