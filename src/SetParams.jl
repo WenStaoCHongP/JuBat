@@ -341,18 +341,6 @@ function ChooseCell(CellType::String="LG M50")
     return param_dim
 end
 
-valid_czm_scale(scale::Scale) = all(x -> isfinite(x) && x > 0,
-    (scale.σ_czm, scale.δ_czm, scale.G_czm, scale.K_czm)) &&
-    isapprox(scale.G_czm, scale.σ_czm * scale.δ_czm) &&
-    isapprox(scale.K_czm, scale.σ_czm / scale.δ_czm)
-
-function normalise_optional_mechanical_value(value, reference)
-    iszero(value) && return value
-    # The Float64 slot marks unavailable conversion when a disabled mode has no reference.
-    isfinite(reference) && reference > 0 || return NaN
-    return value / reference
-end
-
 function NormaliseParam(param_dim::Params)
     """
         This is a function to normalise the parameters
@@ -447,11 +435,11 @@ function NormaliseParam(param_dim::Params)
     param.SP.heat_Q = param_dim.SP.heat_Q * param.scale.rho * param.scale.L^3 * param.scale.T_ref / (param.scale.t0 * param.scale.phi * param.scale.I_typ)
     # 宏观模量共享涂层参考尺度，颗粒模量独立归一化。
     E_coat = param.scale.E_coat
-    param.PE.E_coat = normalise_optional_mechanical_value(param_dim.PE.E_coat, E_coat)
-    param.NE.E_coat = normalise_optional_mechanical_value(param_dim.NE.E_coat, E_coat)
-    param.SP.E = normalise_optional_mechanical_value(param_dim.SP.E, E_coat)
-    param.PCC.E = normalise_optional_mechanical_value(param_dim.PCC.E, E_coat)
-    param.NCC.E = normalise_optional_mechanical_value(param_dim.NCC.E, E_coat)
+    param.PE.E_coat = param_dim.PE.E_coat / E_coat
+    param.NE.E_coat = param_dim.NE.E_coat / E_coat
+    param.SP.E = param_dim.SP.E / E_coat
+    param.PCC.E = param_dim.PCC.E / E_coat
+    param.NCC.E = param_dim.NCC.E / E_coat
     param.SP.nu = param_dim.SP.nu
     param.SP.alphaT = param_dim.SP.alphaT * param.scale.T_ref
 
@@ -513,40 +501,46 @@ function NormaliseParam(param_dim::Params)
     
     # 界面律、箔塑性和预应力共享 CZM 应力尺度。
     scale = param.scale
-    param.cell.winding_T_ne = normalise_optional_mechanical_value(param_dim.cell.winding_T_ne, scale.σ_czm)
-    param.cell.winding_T_pe = normalise_optional_mechanical_value(param_dim.cell.winding_T_pe, scale.σ_czm)
-    for (normalized, dimensional) in ((param.PCC, param_dim.PCC), (param.NCC, param_dim.NCC))
-        normalized.sigma_y = normalise_optional_mechanical_value(dimensional.sigma_y, scale.σ_czm)
-        normalized.H = normalise_optional_mechanical_value(dimensional.H, scale.σ_czm)
-        normalized.σ_max = normalise_optional_mechanical_value(dimensional.σ_max, scale.σ_czm)
-        normalized.τ_max = normalise_optional_mechanical_value(dimensional.τ_max, scale.σ_czm)
-        normalized.K_n = normalise_optional_mechanical_value(dimensional.K_n, scale.K_czm)
-        normalized.K_t = normalise_optional_mechanical_value(dimensional.K_t, scale.K_czm)
-        normalized.δ_0 = normalise_optional_mechanical_value(dimensional.δ_0, scale.δ_czm)
-        normalized.δ_c = normalise_optional_mechanical_value(dimensional.δ_c, scale.δ_czm)
-        normalized.δ_0_t = normalise_optional_mechanical_value(dimensional.δ_0_t, scale.δ_czm)
-        normalized.δ_c_t = normalise_optional_mechanical_value(dimensional.δ_c_t, scale.δ_czm)
-        normalized.G_c = normalise_optional_mechanical_value(dimensional.G_c, scale.G_czm)
-        normalized.G_c_t = normalise_optional_mechanical_value(dimensional.G_c_t, scale.G_czm)
-    end
+    param.cell.winding_T_ne = param_dim.cell.winding_T_ne / scale.σ_czm
+    param.cell.winding_T_pe = param_dim.cell.winding_T_pe / scale.σ_czm
 
-    # 以 j_ref=I_typ/A_cell 作单位转换；参考面积不指定真实接触面积或粗化 R_ref。
-    if param_dim.PCC.rho_contact !== nothing
-        param.PCC.rho_contact = param_dim.PCC.rho_contact / (param_dim.scale.R_cell * param_dim.cell.area)
+    param.PCC.sigma_y = param_dim.PCC.sigma_y / scale.σ_czm
+    param.PCC.H = param_dim.PCC.H / scale.σ_czm
+    param.PCC.σ_max = param_dim.PCC.σ_max / scale.σ_czm
+    param.PCC.τ_max = param_dim.PCC.τ_max / scale.σ_czm
+    param.PCC.K_n = param_dim.PCC.K_n / scale.K_czm
+    param.PCC.K_t = param_dim.PCC.K_t / scale.K_czm
+    param.PCC.δ_0 = param_dim.PCC.δ_0 / scale.δ_czm
+    param.PCC.δ_c = param_dim.PCC.δ_c / scale.δ_czm
+    param.PCC.δ_0_t = param_dim.PCC.δ_0_t / scale.δ_czm
+    param.PCC.δ_c_t = param_dim.PCC.δ_c_t / scale.δ_czm
+    param.PCC.G_c = param_dim.PCC.G_c / scale.G_czm
+    param.PCC.G_c_t = param_dim.PCC.G_c_t / scale.G_czm
+
+    param.NCC.sigma_y = param_dim.NCC.sigma_y / scale.σ_czm
+    param.NCC.H = param_dim.NCC.H / scale.σ_czm
+    param.NCC.σ_max = param_dim.NCC.σ_max / scale.σ_czm
+    param.NCC.τ_max = param_dim.NCC.τ_max / scale.σ_czm
+    param.NCC.K_n = param_dim.NCC.K_n / scale.K_czm
+    param.NCC.K_t = param_dim.NCC.K_t / scale.K_czm
+    param.NCC.δ_0 = param_dim.NCC.δ_0 / scale.δ_czm
+    param.NCC.δ_c = param_dim.NCC.δ_c / scale.δ_czm
+    param.NCC.δ_0_t = param_dim.NCC.δ_0_t / scale.δ_czm
+    param.NCC.δ_c_t = param_dim.NCC.δ_c_t / scale.δ_czm
+    param.NCC.G_c = param_dim.NCC.G_c / scale.G_czm
+    param.NCC.G_c_t = param_dim.NCC.G_c_t / scale.G_czm
+
+    for (collector, collector_dim) in ((param.PCC, param_dim.PCC), (param.NCC, param_dim.NCC))
+        # 以 j_ref=I_typ/A_cell 作单位转换；参考面积不指定真实接触面积或粗化 R_ref。
+        if collector_dim.rho_contact !== nothing
+            collector.rho_contact = collector_dim.rho_contact / (param_dim.scale.R_cell * param_dim.cell.area)
+        end
+        collector.h_c0 = collector_dim.h_c0 * param_dim.scale.L / param_dim.scale.lambda
+        collector.k_air = collector_dim.k_air / param_dim.scale.lambda
+        collector.lambda_m = collector_dim.lambda_m / param_dim.scale.L
+        collector.beta = collector_dim.beta
+        collector.threshold = collector_dim.threshold / param_dim.scale.L
     end
-    param.PCC.h_c0 = param_dim.PCC.h_c0 * param_dim.scale.L / param_dim.scale.lambda
-    param.PCC.k_air = param_dim.PCC.k_air / param_dim.scale.lambda
-    param.PCC.lambda_m = param_dim.PCC.lambda_m / param_dim.scale.L
-    param.PCC.beta = param_dim.PCC.beta
-    param.PCC.threshold = param_dim.PCC.threshold / param_dim.scale.L
-    if param_dim.NCC.rho_contact !== nothing
-        param.NCC.rho_contact = param_dim.NCC.rho_contact / (param_dim.scale.R_cell * param_dim.cell.area)
-    end
-    param.NCC.h_c0 = param_dim.NCC.h_c0 * param_dim.scale.L / param_dim.scale.lambda
-    param.NCC.k_air = param_dim.NCC.k_air / param_dim.scale.lambda
-    param.NCC.lambda_m = param_dim.NCC.lambda_m / param_dim.scale.L
-    param.NCC.beta = param_dim.NCC.beta
-    param.NCC.threshold = param_dim.NCC.threshold / param_dim.scale.L
 
     return param
 end

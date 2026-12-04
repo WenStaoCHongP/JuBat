@@ -105,9 +105,9 @@ mutable struct CZMWorkspace
 end
 
 function CZMWorkspace(mesh::CohesiveMesh, param::Params)
-    valid_czm_scale(param.scale) && all(x -> isfinite(x) && x > 0,
+    all(x -> isfinite(x) && x > 0,
         (param.PCC.σ_max, param.PCC.G_c)) ||
-        throw(ArgumentError("CZM requires positive finite PE-PCC strength and fracture energy, and consistent positive finite reference scales"))
+        throw(ArgumentError("CZM requires positive finite PE-PCC strength and fracture energy"))
     isfinite(param.scale.E_coat) && param.scale.E_coat > 0 ||
         throw(ArgumentError("CZM requires a finite positive coating modulus reference scale"))
     return CZMWorkspace(mesh, param, nothing, nothing, nothing, nothing, nothing)
