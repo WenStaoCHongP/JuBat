@@ -26,8 +26,8 @@ function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Noth
     if thermal_distributed
         M_np = case.mesh["SPMe M_np"]
         M_pp = case.mesh["SPMe M_pp"]
-        K_np = electrode_diffusion_stiffness(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn, T)
-        K_pp = electrode_diffusion_stiffness(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp, T)
+        K_np = ElectrodeDiffusion_stiffness(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn, T)
+        K_pp = ElectrodeDiffusion_stiffness(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp, T)
     elseif jacobi == "constant" && case.opt.mechanicalmodel != "full" &&
         haskey(case.mesh, "particle diffusion matrices")
         M_np, K_np, M_pp, K_pp = case.mesh["particle diffusion matrices"]
@@ -45,7 +45,7 @@ function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Noth
     mesh_el = case.mesh["electrolyte"]
     if thermal_distributed
         M_el = case.mesh["SPMe M_el"]
-        K_el = electrolyte_diffusion_stiffness(param, mesh_el, mesh_el.nlen, variables)
+        K_el = ElectrolyteDiffusion_stiffness(param, mesh_el, mesh_el.nlen, variables)
     else
         M_el, K_el = ElectrolyteDiffusion(param, mesh_el, mesh_el.nlen, variables)
         M_el = M_el .* param.scale.te / case.param_dim.scale.t0
@@ -65,12 +65,12 @@ function initialize_spme_matrices!(case::Case)
     mesh_np = case.mesh["negative particle"]
     mesh_pp = case.mesh["positive particle"]
     mesh_el = case.mesh["electrolyte"]
-    case.mesh["SPMe M_np"] = electrode_diffusion_mass(mesh_np, mesh_np.nlen) .* param.scale.ts_n / case.param_dim.scale.t0
-    case.mesh["SPMe M_pp"] = electrode_diffusion_mass(mesh_pp, mesh_pp.nlen) .* param.scale.ts_p / case.param_dim.scale.t0
+    case.mesh["SPMe M_np"] = ElectrodeDiffusion_mass(mesh_np, mesh_np.nlen) .* param.scale.ts_n / case.param_dim.scale.t0
+    case.mesh["SPMe M_pp"] = ElectrodeDiffusion_mass(mesh_pp, mesh_pp.nlen) .* param.scale.ts_p / case.param_dim.scale.t0
     shape_ne = (length(case.mesh["negative electrode"].gs.ele), 1)
     shape_sp = (length(case.mesh["separator"].gs.ele), 1)
     shape_pe = (length(case.mesh["positive electrode"].gs.ele), 1)
-    case.mesh["SPMe M_el"] = electrolyte_diffusion_mass(param, mesh_el, mesh_el.nlen, shape_ne, shape_sp, shape_pe) .* param.scale.te / case.param_dim.scale.t0
+    case.mesh["SPMe M_el"] = ElectrolyteDiffusion_mass(param, mesh_el, mesh_el.nlen, shape_ne, shape_sp, shape_pe) .* param.scale.te / case.param_dim.scale.t0
     return case
 end
 

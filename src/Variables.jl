@@ -35,7 +35,7 @@ const SPME_ELEMENT_MECHANICAL_OUTPUT_KEYS = (
     "positive particle stress coupling diffusion coefficient",
 )
 
-function spme_element_output_keys(case::Case)
+function SPMe_element_output_keys(case::Case)
     if case.opt.mechanicalmodel == "full"
         return (SPME_ELEMENT_CHEMICAL_OUTPUT_KEYS..., SPME_ELEMENT_MECHANICAL_OUTPUT_KEYS...)
     end

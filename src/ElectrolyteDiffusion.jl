@@ -11,12 +11,12 @@ function  ElectrolyteDiffusion(param::Params, mesh::Mesh, mlen::Int64, variables
     ce_n_gs = variables["electrolyte lithium concentration at negative electrode Gauss point"] 
     ce_p_gs = variables["electrolyte lithium concentration at positive electrode Gauss point"] 
     ce_sp_gs = variables["electrolyte lithium concentration at separator Gauss point"]
-    M = electrolyte_diffusion_mass(param, mesh, mlen, size(ce_n_gs), size(ce_sp_gs), size(ce_p_gs))
-    K = electrolyte_diffusion_stiffness(param, mesh, mlen, variables)
+    M = ElectrolyteDiffusion_mass(param, mesh, mlen, size(ce_n_gs), size(ce_sp_gs), size(ce_p_gs))
+    K = ElectrolyteDiffusion_stiffness(param, mesh, mlen, variables)
     return M, K
 end
 
-function electrolyte_diffusion_mass(param::Params, mesh::Mesh, mlen::Int64, shape_ne, shape_sp, shape_pe)
+function ElectrolyteDiffusion_mass(param::Params, mesh::Mesh, mlen::Int64, shape_ne, shape_sp, shape_pe)
     Vi = mesh.element[mesh.gs.ele,:]
     coeff_ne = ones(shape_ne) * param.NE.eps
     coeff_sp = ones(shape_sp) * param.SP.eps
@@ -26,7 +26,7 @@ function electrolyte_diffusion_mass(param::Params, mesh::Mesh, mlen::Int64, shap
     return Assemble(Vi, Vi, mesh.gs.Ni, mesh.gs.Ni, coeff, mlen)
 end
 
-function electrolyte_diffusion_stiffness(param::Params, mesh::Mesh, mlen::Int64, variables::Dict{String, Union{Array{Float64},Float64}})
+function ElectrolyteDiffusion_stiffness(param::Params, mesh::Mesh, mlen::Int64, variables::Dict{String, Union{Array{Float64},Float64}})
     Vi = mesh.element[mesh.gs.ele,:]
     ce_n_gs = variables["electrolyte lithium concentration at negative electrode Gauss point"]
     ce_p_gs = variables["electrolyte lithium concentration at positive electrode Gauss point"]

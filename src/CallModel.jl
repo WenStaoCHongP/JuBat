@@ -171,7 +171,7 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     # 保存辅助变量（用于调试）；M0：体积平均改用 NE/PE 对应 particle 径向网格
     mesh_np = case.mesh["negative particle"]
     mesh_pp = case.mesh["positive particle"]
-    element_output_keys = spme_element_output_keys(case)
+    element_output_keys = SPMe_element_output_keys(case)
     for e in 1:ne
         vars_e = variables_elems[e]
         for key in element_output_keys
@@ -285,7 +285,7 @@ end
 """
 function copy_element_results(case::Case, vars_e)
     result = Dict{String, Union{Array{Float64},Float64}}(
-        key => vars_e[key] for key in spme_element_output_keys(case)
+        key => vars_e[key] for key in SPMe_element_output_keys(case)
     )
     result["cell voltage"] = vars_e["cell voltage"]
     result["temperature"] = vars_e["temperature"]
