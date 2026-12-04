@@ -4,9 +4,9 @@
 
 当前 60 s 文字门：[2026-11-18 工作树基线](baseline/testexample_20261118_edfe77f/README.md)。旧的 2026-10-25 和 2026-11-02 两版 60 s 文字基线已按要求从工作区删除，未另作备份。
 
-当前半循环门：[Case 2，Jellyroll_pyecn，颗粒混合热 ON](baseline/case2_pyecn_mix_on_20261118/README.md)。按用户指定冻结原强度、未起损的放电–静置结果。旧 75 基线及 72 迁移指针已删除；旧 Jellyroll 运行不作新参数的 OFF 对照。
+当前半循环门为[任务 9 的 nθ=20 Case 2 半循环](baseline/case2_pyecn_mix_on_20261203/README.md)。2026-12-03 按用户授权直接冻结源码为 `1bc5831a59cf3488e29a012ae32e2bfab5318077` 的已完成运行。使用 `Jellyroll_pyecn`、原界面强度、颗粒混合热开启，覆盖 1800 s 放电与 600 s 静置，全程未起损。
 
-同一 Jellyroll_pyecn 初态下，混合热 OFF/ON 的半循环峰温分别为 304.8581 K / 306.9804 K；两组接受步均未起损。调整界面强度的起损试验属于不同工况，不覆盖该冻结。
+[2026-11-18 Case 2 冻结](baseline/case2_pyecn_mix_on_20261118/README.md)作为历史参照。同版 `Jellyroll_pyecn` 初态下，混合热 OFF/ON 的半循环峰温分别为 304.8581 K / 306.9804 K，两组接受步均未起损。降低界面强度的独立起损试验及其证据见该历史记录。旧 75 基线及 72 迁移指针已删除。
 
 ## 冻结来源与历史比较
 

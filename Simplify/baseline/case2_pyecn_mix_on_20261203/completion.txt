@@ -1,0 +1,1 @@
+SUCCESS: discharge and rest1 only; no charge/rest2 run.

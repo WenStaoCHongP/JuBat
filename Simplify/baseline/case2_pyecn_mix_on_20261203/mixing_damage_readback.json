@@ -1,0 +1,112 @@
+{
+  "run_id": "case2_20261203_1bc5831_clean",
+  "head": "1bc5831a59cf3488e29a012ae32e2bfab5318077",
+  "manual_solver_rerun": false,
+  "evidence_source_directory": "D:\\Graduate student\\\u5b9e\u9a8c\u6570\u636e\\JuBat_case2_20261203_1bc5831_clean",
+  "evidence_source_sha256": {
+    "case2_step_readback.json": "65ffb96de54c17d32f9c0ff007b7586eb3842e2f33f7f777d03a7d35f6798ca2",
+    "case2_mixing_heat_readback.json": "9045f719206092b1578e43170027fe32a33190b4d9429d3d0b6131855ba67ece"
+  },
+  "expected_cohesive_elements": 1680,
+  "expected_gp_per_positive_step": 3360,
+  "initial": {
+    "step": 0,
+    "time_s": 0,
+    "element_rows": 1680,
+    "gp_rows": 0
+  },
+  "phases": {
+    "discharge": {
+      "phase_end_step": 199,
+      "phase_end_global_s": 1800.0,
+      "recorded_times": 200,
+      "accepted_damage": {
+        "steps": 199,
+        "gp_rows": 668640,
+        "element_rows": 334320,
+        "gp_D_max": 0.0,
+        "gp_D_visc_max": 0.0,
+        "gp_accumulated_damage_max": 0.0,
+        "gp_fractured": 0,
+        "element_D_max": 0.0,
+        "element_D_visc_max": 0.0,
+        "element_accumulated_damage_max": 0.0,
+        "element_fractured": 0
+      },
+      "mixing_heat": {
+        "NE": {
+          "field": "thermal2D Q_mix_NE [W/m3]",
+          "maximum": 14807.985970258249,
+          "minimum": 0.0,
+          "nonzero_cells": 420,
+          "nonzero_points": 83160,
+          "nonzero_times": 198,
+          "shape": [
+            420,
+            200
+          ],
+          "unit": "W/m^3"
+        },
+        "PE": {
+          "field": "thermal2D Q_mix_PE [W/m3]",
+          "maximum": 17841.994824812627,
+          "minimum": 0.0,
+          "nonzero_cells": 420,
+          "nonzero_points": 83160,
+          "nonzero_times": 198,
+          "shape": [
+            420,
+            200
+          ],
+          "unit": "W/m^3"
+        }
+      }
+    },
+    "rest1": {
+      "phase_end_step": 273,
+      "phase_end_global_s": 2400.0,
+      "recorded_times": 75,
+      "accepted_damage": {
+        "steps": 74,
+        "gp_rows": 248640,
+        "element_rows": 124320,
+        "gp_D_max": 0.0,
+        "gp_D_visc_max": 0.0,
+        "gp_accumulated_damage_max": 0.0,
+        "gp_fractured": 0,
+        "element_D_max": 0.0,
+        "element_D_visc_max": 0.0,
+        "element_accumulated_damage_max": 0.0,
+        "element_fractured": 0
+      },
+      "mixing_heat": {
+        "NE": {
+          "field": "thermal2D Q_mix_NE [W/m3]",
+          "maximum": 13044.940191992484,
+          "minimum": 26.075631929440874,
+          "nonzero_cells": 420,
+          "nonzero_points": 31500,
+          "nonzero_times": 75,
+          "shape": [
+            420,
+            75
+          ],
+          "unit": "W/m^3"
+        },
+        "PE": {
+          "field": "thermal2D Q_mix_PE [W/m3]",
+          "maximum": 17766.237691727365,
+          "minimum": 305.6996877084373,
+          "nonzero_cells": 420,
+          "nonzero_points": 31500,
+          "nonzero_times": 75,
+          "shape": [
+            420,
+            75
+          ],
+          "unit": "W/m^3"
+        }
+      }
+    }
+  }
+}

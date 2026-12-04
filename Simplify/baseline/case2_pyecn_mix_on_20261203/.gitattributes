@@ -1,0 +1,4 @@
+*.csv -text
+*.txt -text
+*.toml -text
+*.json -text
