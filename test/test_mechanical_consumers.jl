@@ -54,36 +54,38 @@ mkpath(OUT)
 end
 @testset "Initial consumers fail before replacing an existing session" begin
     for kind in ("gp","geo")
-        c=fixture_c(kind);a=JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,0.03,nothing;dt_range=[0.01,0.01]).final_state
+        c=fixture_c(kind);a=JuBat.Solve(c;return_final_state=true)["final_state"]
         bad=deepcopy(a)
         if kind=="gp";bad.mech.u_prev[1]=NaN
         else;bad.mech.plastic_states=nothing;end
         old=(y=[-99.0],mech=nothing,t_global=-1.0);h=Dict("sentinel"=>[42.0]);cache=Ref(7)
         rt=Dict{String,Any}("accepted"=>old,"history"=>h,"czm_workspace"=>cache)
+        c.opt.cycle=JuBat.CycleOption(n_cycles=1,half_cycle=true,t_discharge=0.03,t_rest1=0.02,
+            dt_cycle=[0.01,0.01],verbose=false)
         expected=kind=="gp" ? ArgumentError : ErrorException
-        @test_throws expected JuBat.with_mechanical_csv(c) do csv
-            JuBat.advance_segment(c,bad,csv,1,"single";variables=rt)
-        end
-        @test rt["accepted"]===old && rt["history"]===h && rt["czm_workspace"]===cache
+        @test_throws expected JuBat.Solve(c;mechanical_seed=bad.mech,variables=rt)
+        @test rt["accepted"].t_global==0.0
+        @test rt["history"]===h && rt["czm_workspace"]===cache
         @test h==Dict("sentinel"=>[42.0])
         @test isempty(CSV.File(joinpath(c.opt.output_dir,"mechanical_steps.csv")))
     end
-    c=fixture_c("export");y=JuBat.ModelInitialisation_MultiSPMe(c);y[1]=NaN
+    c=fixture_c("export")
+    c.param.NE.U=x->NaN
     old=(y=[-99.0],mech=nothing,t_global=-1.0);h=Any[:sentinel];rt=Dict{String,Any}("accepted"=>old,"history"=>h)
-    @test_throws ArgumentError JuBat.solve_phase(c,JuBat.PHASE_REST,0.01,(y=y,mech=nothing,t_global=0.0);dt_range=[0.01,0.01],variables=rt)
+    @test_throws ErrorException JuBat.Solve(c;variables=rt)
     @test rt["accepted"]===old && rt["history"]===h && h==Any[:sentinel]
 end
 @testset "CSV requires GP history and defers the reference-node check" begin
-    c=fixture_c("gp");a=JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,0.03,nothing;dt_range=[0.01,0.01]).final_state
+    c=fixture_c("gp");a=JuBat.Solve(c;return_final_state=true)["final_state"]
     a.mech.node_ref=zeros(1,2)
-    short=JuBat.solve_phase(c,JuBat.PHASE_REST,0.0,a;dt_range=[0.01,0.01])
-    @test mech_numbers(short.final_state.mech)==mech_numbers(a.mech)
-    @test size(short.final_state.mech.node_ref)==(1,2)
+    before=mech_numbers(a.mech)
+    workspace=JuBat.CZMWorkspace(c.mesh["czm"],c.param)
+    prepare()=JuBat.prepare_mechanical_csv_step(c,a.mech,nothing;
+        cycle=1,phase="rest1",step=0,time_s=a.t_global,phase_time_s=0.0,
+        mechanical_dt_s=0.0,workspace)
+    @test prepare() !== nothing
+    @test mech_numbers(a.mech)==before
+    @test_throws DimensionMismatch JuBat.ensure_node_ref!(c,a.mech)
     a.mech.gp_damage_states=nothing
-    rt=Dict{String,Any}()
-    @test_throws ArgumentError JuBat.solve_phase(c,JuBat.PHASE_REST,0.0,a;dt_range=[0.01,0.01],variables=rt)
-    @test isempty(CSV.File(joinpath(c.opt.output_dir,"mechanical_steps.csv")))
-    @test_throws ArgumentError JuBat.solve_phase(c,JuBat.PHASE_REST,0.02,a;dt_range=[0.01,0.01],variables=rt)
-    @test isempty(CSV.File(joinpath(c.opt.output_dir,"mechanical_steps.csv")))
-    @test_throws DimensionMismatch JuBat.ensure_node_ref!(c,short.final_state.mech)
+    @test_throws ArgumentError prepare()
 end

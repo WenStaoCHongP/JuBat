@@ -1,7 +1,7 @@
 using Test, Serialization, Statistics
 
 mode, source_root, reference_file = ARGS
-mode in ("reference", "candidate") || error("expected reference or candidate")
+mode in ("reference", "candidate", "checks") || error("expected reference, candidate or checks")
 include(joinpath(source_root,"src","JuBat.jl"))
 using .JuBat
 
@@ -29,7 +29,7 @@ physical_result(r)=Dict(k=>v for (k,v) in r if !startswith(k,"timing ") || k=="t
 reference=mode=="candidate" ? deserialize(reference_file) : Dict{String,Any}()
 observed=Dict{String,Any}()
 
-@testset "Entry, custom initial state, resume, and thermal output" begin
+@testset "Entry, custom initial state, and thermal output" begin
     for multi in (false,true), custom in (false,true)
         c=cleanup_case(multi,custom)
         opt_y0=c.opt.y0; opt_before=copy(opt_y0)
@@ -38,15 +38,18 @@ observed=Dict{String,Any}()
         retained=Dict(k=>v for (k,v) in vars if k!="thermal2D temperature history")
         fresh=JuBat.Solve(c;return_final_state=true)
         seed=fresh["final_state"]; seed_before=copy(seed.y)
-        resumed=JuBat.advance_segment(c,seed,nothing,1,"single";return_final_state=true)
+        repeated=JuBat.Solve(c;return_final_state=true)
         tag=string(multi,"_",custom)
-        observed[tag]=(variables=retained,fresh=physical_result(fresh),resumed=physical_result(resumed))
-        if mode=="candidate"
-            @test isequal(observed[tag],reference[tag])
+        observed[tag]=(variables=retained,fresh=physical_result(fresh))
+        if mode!="reference"
+            if mode=="candidate"
+                @test isequal(observed[tag], (;reference[tag].variables, reference[tag].fresh))
+            end
             @test !haskey(vars,"thermal2D temperature history")
             @test c.opt.y0===opt_y0 && c.opt.y0==opt_before
             @test seed.y==seed_before
-            @test resumed["final_state"].y !== seed.y
+            @test isequal(physical_result(repeated),physical_result(fresh))
+            @test repeated["final_state"].y !== seed.y
             if multi
                 nodes=fresh["thermal2D temperature at nodes [K]"]
                 elems=fresh["thermal2D temperature [K]"]
@@ -64,9 +67,9 @@ end
     removed=(:Nr_th,:Nθ_th,:n_windings)
     cell=JuBat.Cell()
     observed["cell"]=Dict(string(k)=>getfield(cell,k) for k in fieldnames(JuBat.Cell) if k ∉ removed)
-    if mode=="candidate"
+    if mode!="reference"
         @test all(k ∉ fieldnames(JuBat.Cell) for k in removed)
-        @test isequal(observed["cell"],reference["cell"])
+        mode=="candidate" && @test isequal(observed["cell"],reference["cell"])
     end
 end
 

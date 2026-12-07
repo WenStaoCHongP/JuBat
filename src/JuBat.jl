@@ -77,6 +77,5 @@ export map_czm_damage_to_thermal
 # Cycle solver exports
 export CycleOption, PhaseType, PHASE_CHARGE, PHASE_REST, PHASE_DISCHARGE
 export PhaseResult, CycleResult, CyclingResult
-export solve_phase
 export compute_cs0_from_soc
 end

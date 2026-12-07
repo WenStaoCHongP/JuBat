@@ -5,7 +5,7 @@ using Test, LinearAlgebra, Statistics, Serialization
 # it to hide differences. Independent output assertions below remain useful for the F10 driver.
 # The runner supplies an immutable source snapshot for the reference run.
 mode, source_root, reference_file = ARGS
-mode in ("reference", "candidate") || error("expected reference or candidate")
+mode in ("reference", "candidate", "checks") || error("expected reference, candidate or checks")
 include(joinpath(source_root, "src", "JuBat.jl"))
 using .JuBat
 
@@ -123,8 +123,8 @@ reference = mode == "candidate" ? deserialize(reference_file) : Dict{String,Any}
             M,K,F,vars,phi = JuBat.CallModel(c,y,0.0; jacobi="update",mech=nothing)
             tag = mechanics * string(step)
             observed[tag] = (M=M,K=K,F=F,phi=phi,globals=Dict(k=>vars[k] for k in GLOBAL_KEYS))
-            if mode == "candidate"
-                @test isequal(observed[tag],reference[tag])
+            if mode != "reference"
+                mode == "candidate" && @test isequal(observed[tag],reference[tag])
                 JuBat.Variable_update!(hist,vars,step;debug_coupling=true)
                 output = check_element_outputs(c,y,vars,hist,step)
                 if step == 1
@@ -135,23 +135,42 @@ reference = mode == "candidate" ? deserialize(reference_file) : Dict{String,Any}
                 end
             end
         end
-        y0 = heterogeneous_state(c,0.0)
-        result = JuBat.advance_segment(c, (y=y0,mech=nothing,t_global=0.0),nothing,1,"single";
-            return_final_state=true)
+        # Heterogeneous fields are exercised above at the real assembly boundary.
+        # The coupled run starts from the case's configured initial state.
+        y0 = JuBat.ModelInitialisation_MultiSPMe(c)
+        result = JuBat.Solve(c;return_final_state=true)
         key = "multi_solve_" * mechanics
         stable = Dict(k=>v for (k,v) in scientific_result(result) if startswith(k,"thermal2D ") ||
             k in ("final_state","time [s]","cell current [A]","cell voltage [V]","temperature [K]","termination_reason"))
         observed[key] = stable
         observed[key*"_profile_size"] = size(result["negative particle lithium concentration [mol/m^3]"])
-        if mode == "candidate"
-            @test isequal(stable,reference[key])
+        if mode != "reference"
+            mode == "candidate" && @test isequal(stable,reference[key])
             profile = result["negative particle lithium concentration [mol/m^3]"]
             ne = size(c.mesh["thermal2D"].element,1)
             nt = length(result["time [s]"])
             @test size(profile) == (c.mesh["negative particle"].nlen,ne,nt)
-            @test reference[key*"_profile_size"] != size(profile) # Old representative output is rejected.
+            mode == "candidate" && @test reference[key*"_profile_size"] != size(profile) # Old representative output is rejected.
             for e in 1:ne
                 @test profile[:,e,1] == JuBat.extract_element_state(y0,e,c)[c.index["negative particle lithium concentration"]] .* c.param.scale.cn_max
+            end
+            accepted=NamedTuple[]
+            function record(_case,state,_assembly;initial)
+                push!(accepted,(time=state.t_global, y=copy(state.y), initial=initial))
+            end
+            sampled=JuBat.Solve(c;return_final_state=true,accepted_step_callback=record)
+            @test first(accepted).initial && all(!row.initial for row in accepted[2:end])
+            @test [row.time for row in accepted]==vec(sampled["time [s]"])
+            @test sampled["time [s]"]==result["time [s]"]
+            @test last(accepted).y==sampled["final_state"].y==result["final_state"].y
+            sampled_profile=sampled["negative particle lithium concentration [mol/m^3]"]
+            for (i,row) in enumerate(accepted), e in 1:ne
+                expected=JuBat.extract_element_state(row.y,e,c)[c.index["negative particle lithium concentration"]]
+                @test sampled_profile[:,e,i]==expected .* c.param.scale.cn_max
+                # Each ordinary output after startup uses the preceding accepted concentration.
+                if i<length(accepted)
+                    @test profile[:,e,i+1]==expected .* c.param.scale.cn_max
+                end
             end
         end
     end
@@ -163,11 +182,12 @@ end
         y = JuBat.ModelInitialisation(c)
         y[c.index["temperature"]] .+= 0.01
         M,K,F,vars,phi = JuBat.CallModel(c,y,0.0;jacobi="update",mech=nothing)
-        result = JuBat.advance_segment(c,(y=y,mech=nothing,t_global=0.0),nothing,1,"single";return_final_state=true)
+        c.opt.y0=copy(y)
+        result = JuBat.Solve(c;return_final_state=true)
         tag = "single_" * mechanics
         observed[tag] = (M=M,K=K,F=F,vars=vars,phi=phi,result=scientific_result(result))
-        if mode == "candidate"
-            @test isequal(observed[tag],reference[tag])
+        if mode != "reference"
+            mode == "candidate" && @test isequal(observed[tag],reference[tag])
             @test ndims(result["negative particle lithium concentration [mol/m^3]"]) == 2
             @test ndims(result["negative electrode overpotential [V]"]) == 1
             @test length(result["thermal lumped internal heat [W]"]) == length(result["time [s]"])

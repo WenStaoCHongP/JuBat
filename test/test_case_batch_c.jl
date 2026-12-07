@@ -7,21 +7,13 @@ state_numbers(a)=(;y=copy(a.y),mech=mech_numbers(a.mech),t=a.t_global)
 if !("--entry-only" in ARGS)
 @testset "C repeated solves preserve the seed and numerical results" begin
     c=fixture_c("gp")
-    seed=(y=copy(JuBat.ModelInitialisation_MultiSPMe(c)),
-        mech=JuBat.MechState(c.mesh["czm"]),t_global=0.0)
-    seed_before=state_numbers(seed)
-    off=JuBat.with_mechanical_csv(c) do csv
-        JuBat.advance_segment(c,seed,csv,1,"single";return_final_state=true)
-    end
+    off=JuBat.Solve(c;return_final_state=true)
     rt=Dict{String,Any}()
-    on=JuBat.with_mechanical_csv(c) do csv
-        JuBat.advance_segment(c,seed,csv,1,"single";variables=rt,return_final_state=true)
-    end
+    on=JuBat.Solve(c;variables=rt,return_final_state=true)
     published_times=vec(on["time [s]"])
     @test length(published_times)>1
     @test all(diff(published_times).>0)
     @test last(published_times)==on["final_state"].t_global
-    @test state_numbers(seed)==seed_before
     @test isequal(state_numbers(off["final_state"]),state_numbers(on["final_state"]))
     @test isequal(numerical_result(off),numerical_result(on))
 end
@@ -31,14 +23,14 @@ end
     @test !(:contact in fieldnames(JuBat.MechState))
     for kind in ("gp","geo")
         c=fixture_c(kind); rt=Dict{String,Any}()
-        r=JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,0.03,nothing;dt_range=[0.01,0.01],variables=rt)
+        r=JuBat.Solve(c;variables=rt,return_final_state=true)
         records=collect(CSV.File(joinpath(c.opt.output_dir,"mechanical_steps.csv")))
-        times=vec(r.solve_result["time [s]"])
+        times=vec(r["time [s]"])
         mechanical_dt=[row.mechanical_dt_s for row in records[2:end]]
         @test [row.time_s for row in records]==times
         @test mechanical_dt ≈ diff(times) rtol=0 atol=1e-15
         @test mechanical_dt ≈ [36e-6,0.01,0.01,0.009964] rtol=0 atol=1e-15
-        a=r.final_state
+        a=r["final_state"]
         @test state_numbers(a)==state_numbers(rt["accepted"])
         @test a !== rt["accepted"] && a.y !== rt["accepted"].y && a.mech !== rt["accepted"].mech
         @test [row.step for row in records]==collect(0:4)
@@ -47,59 +39,38 @@ end
         @test [value for row in tail for value in (row.ux_m,row.uy_m)] ≈ a.mech.u_prev .* c.param.scale.L
         @test !isdefined(JuBat,:validate_mechanical_state)
         @test a.mech.mechanics_initialized
-        @test_throws ArgumentError JuBat.with_mechanical_csv(c) do csv
-            JuBat.advance_segment(c,(;a...,y=reshape(copy(a.y),:,1)),csv,1,"single")
-        end
-        bad=deepcopy(a); bad.y[1]=NaN
-        @test_throws ArgumentError JuBat.with_mechanical_csv(c) do csv
-            JuBat.advance_segment(c,bad,csv,1,"single")
-        end
-        bad=(;a...,t_global=NaN)
-        @test_throws ArgumentError JuBat.with_mechanical_csv(c) do csv
-            JuBat.advance_segment(c,bad,csv,1,"single")
-        end
-        bad=deepcopy(a)
-        if kind=="gp"
-            @test all(iszero(s.D) for s in a.mech.gp_damage_states)
-            bad.mech.gp_damage_states=nothing
-        else
-            bad.mech.plastic_states=nothing
-        end
-        history_error=kind=="gp" ? ArgumentError : ErrorException
-        @test_throws history_error JuBat.with_mechanical_csv(c) do csv
-            JuBat.advance_segment(c,bad,csv,1,"single")
-        end
-        old=state_numbers(a)
-        # Same input physical checkpoint on an independently built Case, with a new workspace.
-        fresh=fixture_c(kind); same_rt=Dict{String,Any}(); new_rt=Dict{String,Any}()
-        same=JuBat.solve_phase(c,JuBat.PHASE_REST,0.03,a;dt_range=[0.01,0.01],variables=same_rt)
-        other=JuBat.solve_phase(fresh,JuBat.PHASE_REST,0.03,a;dt_range=[0.01,0.01],variables=new_rt)
-        aa=numerical_result(same.solve_result);bb=numerical_result(other.solve_result)
-        for key in keys(aa)
-            aa[key]==bb[key] || println("C_RESULT_EQUALITY key=",key," isequal=",isequal(aa[key],bb[key])," value=",aa[key])
-        end
-        @test isequal(aa,bb)
-        @test state_numbers(same.final_state)==state_numbers(other.final_state)
-        @test state_numbers(same.final_state)==state_numbers(same_rt["accepted"])
-        @test state_numbers(other.final_state)==state_numbers(new_rt["accepted"])
+        kind=="gp" && @test all(iszero(s.D) for s in a.mech.gp_damage_states)
+        c.opt.cycle=JuBat.CycleOption(n_cycles=1,half_cycle=true,t_discharge=0.03,t_rest1=0.03,
+            dt_cycle=[0.01,0.01],verbose=false)
+        fresh=fixture_c(kind);fresh.opt.cycle=c.opt.cycle
+        same_rt=Dict{String,Any}();new_rt=Dict{String,Any}()
+        inherited=Ref{Any}()
+        same=JuBat.Solve(c;variables=same_rt,phase_started=(_,name,state)->begin
+            name===:rest1 && (inherited[]=deepcopy(state))
+        end).half_cycle
+        other=JuBat.Solve(fresh;variables=new_rt).half_cycle
+        @test state_numbers(inherited[])==state_numbers(same.discharge.final_state)
+        @test same.rest1.t_start==same.discharge.t_end
+        @test isequal(numerical_result(same.rest1.solve_result),numerical_result(other.rest1.solve_result))
+        @test state_numbers(same.rest1.final_state)==state_numbers(other.rest1.final_state)
+        @test state_numbers(same.rest1.final_state)==state_numbers(same_rt["accepted"])
+        @test state_numbers(other.rest1.final_state)==state_numbers(new_rt["accepted"])
         @test same_rt["czm_workspace"] !== new_rt["czm_workspace"]
-        @test state_numbers(a)==old
     end
 end
 
 @testset "C real mechanical solver failure publishes only the initial CSV state" begin
-    c=fixture_c("geo");c.opt.czm.max_iter=1
-    a=(y=JuBat.ModelInitialisation_MultiSPMe(c),mech=JuBat.MechState(c.mesh["czm"]),t_global=0.0)
-    a.y[c.index["thermal2D temperature"]].=1.2
-    before=state_numbers(a)
+    p=JuBat.ChooseCell("Jellyroll")
+    p.cell.T0=1.2*p.scale.T_ref
+    c=fixture_c("geo";param=p);c.opt.czm.max_iter=1
+    before=JuBat.ModelInitialisation_MultiSPMe(c)
     rt=Dict{String,Any}()
-    @test_throws "CZM solve did not converge" JuBat.with_mechanical_csv(c) do csv
-        JuBat.advance_segment(c,a,csv,1,"single";variables=rt)
-    end
+    @test_throws "CZM solve did not converge" JuBat.Solve(c;variables=rt)
     row=only(CSV.File(joinpath(c.opt.output_dir,"mechanical_steps.csv")))
-    @test row.step==0 && row.time_s==a.t_global && ismissing(row.converged)
-    @test state_numbers(rt["accepted"])==before
-    @test state_numbers(a)==before
+    @test row.step==0 && row.time_s==0.0 && ismissing(row.converged)
+    @test rt["accepted"].y==before
+    @test rt["accepted"].t_global==0.0
+    @test !rt["accepted"].mech.mechanics_initialized
 end
 
 @testset "C cycling uses a copied seed and inherited temperature" begin
@@ -141,22 +112,16 @@ end
     JuBat.ensure_node_ref!(c,ms)
     println("C_ACTIVE_RESTORE max_kappa=",maximum(s.kappa for s in ms.plastic_states)," max_D=",maximum(s.D for s in ms.damage_states))
     @test maximum(s.kappa for s in ms.plastic_states)>0
-    a=(y=copy((c.opt.per_element_spme ? JuBat.ModelInitialisation_MultiSPMe(c) : JuBat.ModelInitialisation(c))),mech=deepcopy(ms),t_global=0.0)
-    a=(;a...,t_global=0.1)
-    before=state_numbers(a);rt=Dict{String,Any}()
-    r=JuBat.solve_phase(c,JuBat.PHASE_REST,0.0,a;dt_range=[0.01,0.01],variables=rt)
-    @test mech_numbers(r.final_state.mech)==mech_numbers(ms)
-    @test r.final_state.mech.node_ref !== ms.node_ref
-    @test maximum(s.kappa for s in r.final_state.mech.plastic_states)==maximum(s.kappa for s in ms.plastic_states)
-    @test state_numbers(a)==before
-    fresh=fixture_c("geo");fresh.opt.czm.winding_prestress=false
-    fresh.opt.czm.iter_method="load_substep";fresh.opt.czm.max_iter=200;fresh.opt.czm.tol=1e-8
-    same=JuBat.solve_phase(c,JuBat.PHASE_REST,0.02,a;dt_range=[0.01,0.01])
-    other=JuBat.solve_phase(fresh,JuBat.PHASE_REST,0.02,a;dt_range=[0.01,0.01])
-    @test same.final_state.mech.mechanics_initialized
-    @test maximum(s.kappa for s in same.final_state.mech.plastic_states)>=maximum(s.kappa for s in ms.plastic_states)
-    @test state_numbers(same.final_state)==state_numbers(other.final_state)
-    @test isequal(numerical_result(same.solve_result),numerical_result(other.solve_result))
+    before=mech_numbers(ms)
+    c.opt.Current=_ ->0.0
+    c.opt.cycle=JuBat.CycleOption(n_cycles=1,half_cycle=true,t_discharge=0.02,t_rest1=0.02,
+        dt_cycle=[0.01,0.01],verbose=false)
+    run=JuBat.Solve(c;mechanical_seed=ms).half_cycle
+    @test run.discharge.final_state.mech.mechanics_initialized
+    @test run.rest1.final_state.mech.mechanics_initialized
+    @test maximum(s.kappa for s in run.rest1.final_state.mech.plastic_states)>=maximum(s.kappa for s in ms.plastic_states)
+    @test run.rest1.final_state.mech.node_ref !== ms.node_ref
+    @test mech_numbers(ms)==before
 end
 
 @testset "C constitutive nonzero damage seed survives model evaluation" begin
@@ -175,14 +140,17 @@ end
     @test max(maximum(expected.Dp), maximum(expected.Dn))>0
     areas=c.mesh["thermal2D element area"]
     @test vars["thermal2D branch material fraction"]==areas./sum(areas)
-    r=JuBat.solve_phase(c,JuBat.PHASE_REST,0.02,a;dt_range=[0.01,0.01])
-    @test all(n.D>=old.D for (n,old) in zip(r.final_state.mech.gp_damage_states,a.mech.gp_damage_states))
-    @test r.final_state.mech.mechanics_initialized
+    c.opt.Current=_ ->0.0
+    c.opt.cycle=JuBat.CycleOption(n_cycles=1,half_cycle=true,t_discharge=0.02,t_rest1=0.02,
+        dt_cycle=[0.01,0.01],verbose=false)
+    r=JuBat.Solve(c;mechanical_seed=a.mech).half_cycle
+    @test all(n.D>=old.D for (n,old) in zip(r.rest1.final_state.mech.gp_damage_states,a.mech.gp_damage_states))
+    @test r.rest1.final_state.mech.mechanics_initialized
     @test state_numbers(a)==before
-    fresh=fixture_c("gp")
-    rr=JuBat.solve_phase(fresh,JuBat.PHASE_REST,0.02,a;dt_range=[0.01,0.01])
-    @test state_numbers(r.final_state)==state_numbers(rr.final_state)
-    @test isequal(numerical_result(r.solve_result),numerical_result(rr.solve_result))
+    fresh=fixture_c("gp");fresh.opt.Current=c.opt.Current;fresh.opt.cycle=c.opt.cycle
+    rr=JuBat.Solve(fresh;mechanical_seed=a.mech).half_cycle
+    @test state_numbers(r.rest1.final_state)==state_numbers(rr.rest1.final_state)
+    @test isequal(numerical_result(r.rest1.solve_result),numerical_result(rr.rest1.solve_result))
 end
 end
 

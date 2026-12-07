@@ -269,9 +269,14 @@ function run_contact_tests()
                 c.opt.Current=_ -> applied
                 result=if initial == :prescribed
                     ms=prescribed_damage(c,(e,k,_,_)->k==:PE_PCC ? 0.4*e/ne : 0.2)
-                    damaged=JuBat.with_mechanical_csv(c) do csv
-                        JuBat.advance_segment(c,(y=y,mech=ms,t_global=0.0),csv,1,"single";return_final_state=true)
-                    end
+                    charge_first=applied<0
+                    c.opt.Current=_ -> abs(applied)
+                    stop=c.opt.time[end]
+                    c.opt.cycle=JuBat.CycleOption(;n_cycles=1,charge_first, t_charge=stop,t_discharge=stop,
+                        t_rest1=0.0,t_rest2=0.0,dt_cycle=vec(copy(c.opt.dt)),verbose=false,save_detailed=true)
+                    cycle=only(JuBat.Solve(c;mechanical_seed=ms).cycle_results)
+                    c.opt.cycle=nothing
+                    damaged=(charge_first ? cycle.charge : cycle.discharge).solve_result
                     @test damaged["thermal2D positive contact damage used"][:,1] ≈ [0.4*e/ne for e in 1:ne]
                     @test damaged["thermal2D negative contact damage used"][:,1] ≈ fill(0.2,ne)
                     before=ms.gp_damage_states

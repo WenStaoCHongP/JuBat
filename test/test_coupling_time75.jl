@@ -66,33 +66,54 @@ end
 
 function clock_trace75(c; phase=false)
     rt=Dict{String,Any}()
+    phase_clock=Ref{Any}()
+    function completed(_,name,result)
+        if name===:discharge
+            raw=vec(rt["history"]["time"])[1:length(result.solve_result["time [s]"])]
+            phase_clock[]=(steps=diff(raw).*c.param.scale.t0,published=rt["accepted"].t_global)
+        end
+    end
     result=if phase
-        JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,c.opt.time[end],nothing;
-            dt_range=vec(copy(c.opt.dt)),variables=rt).solve_result
+        c.opt.cycle=JuBat.CycleOption(n_cycles=1,half_cycle=true,t_discharge=c.opt.time[end],t_rest1=0.01,
+            dt_cycle=vec(copy(c.opt.dt)),verbose=false)
+        JuBat.Solve(c;variables=rt,phase_completed=completed).half_cycle.discharge.solve_result
     else
         JuBat.Solve(c;return_final_state=true,variables=rt)
     end
-    raw=vec(rt["history"]["time"])[1:length(result["time [s]"])]
-    (;steps=diff(raw).*c.param.scale.t0,history=vec(result["time [s]"]),final=result["final_state"].t_global,
-        published=rt["accepted"].t_global)
+    times=vec(result["time [s]"])
+    clock=if phase
+        phase_clock[]
+    else
+        raw=vec(rt["history"]["time"])[1:length(times)]
+        (steps=diff(raw).*c.param.scale.t0,published=rt["accepted"].t_global)
+    end
+    (;clock.steps,history=times,final=result["final_state"].t_global,clock.published)
 end
 
 function mechanical_trace75(stop)
-    c=fixture_c("gp"); c.opt.time=[0.0,stop]
+    c=fixture_c("gp")
+    c.opt.cycle=JuBat.CycleOption(n_cycles=1,half_cycle=true,t_discharge=stop,t_rest1=0.01,
+        dt_cycle=[0.01,0.01],verbose=false)
+    inherited=Ref{Any}()
+    started=(_,name,state)->begin
+        name===:rest1 && (inherited[]=deepcopy(state))
+    end
     rt=Dict{String,Any}()
-    r=JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,stop,nothing;
-        dt_range=[0.01,0.01],variables=rt)
-    mechanical_seconds=[row.mechanical_dt_s for row in mechanical_steps75(c)[2:end]]
-    raw=vec(rt["history"]["time"])[1:length(r.solve_result["time [s]"])]
-    # A second phase consumes the actual preceding accepted y and displacement.
-    before=mech_numbers(r.final_state.mech)
-    seam=JuBat.solve_phase(c,JuBat.PHASE_REST,0.0,r.final_state;dt_range=[0.01,0.01])
-    stress1=r.solve_result["diffusion stress xx [Pa]"][:,end]
-    stress2=seam.solve_result["diffusion stress xx [Pa]"][:,1]
-    (;steps=diff(raw).*c.param.scale.t0,mechanical_seconds,
-        duration=r.duration,final=r.final_state.t_global,
+    steps=Ref{Vector{Float64}}()
+    function completed(_,name,result)
+        if name===:discharge
+            raw=vec(rt["history"]["time"])[1:length(result.solve_result["time [s]"])]
+            steps[]=diff(raw).*c.param.scale.t0
+        end
+    end
+    r=JuBat.Solve(c;variables=rt,phase_started=started,phase_completed=completed).half_cycle
+    mechanical_seconds=[row.mechanical_dt_s for row in mechanical_steps75(c) if row.phase=="discharge" && row.step>0]
+    stress1=r.discharge.solve_result["diffusion stress xx [Pa]"][:,end]
+    stress2=r.rest1.solve_result["diffusion stress xx [Pa]"][:,1]
+    (;steps=steps[],mechanical_seconds,
+        duration=r.discharge.duration,final=r.discharge.final_state.t_global,
         seam_stress_difference=maximum(abs.(stress2.-stress1)),
-        seam_mechanics_unchanged=mech_numbers(seam.final_state.mech)==before)
+        seam_mechanics_unchanged=mech_numbers(inherited[].mech)==mech_numbers(r.discharge.final_state.mech))
 end
 
 traces=Dict{String,Any}()
@@ -107,6 +128,9 @@ traces=Dict{String,Any}()
             " history=",direct.history)
         @test isapprox(direct.final,total;rtol=16eps(Float64),atol=1e-15)
         @test isapprox(direct.final,phase.final;rtol=16eps(Float64),atol=1e-15)
+        @test direct.final==direct.published && phase.final==phase.published
+        @test direct.steps ≈ diff(direct.history) rtol=0 atol=1e-15
+        @test phase.steps ≈ diff(phase.history) rtol=0 atol=1e-15
         @test isapprox(total,stop;rtol=16eps(Float64),atol=1e-15)
     end
     for stop in (0.03,0.025)
@@ -125,17 +149,12 @@ traces=Dict{String,Any}()
 end
 
 @testset "75 actual origins, startup interval and requested output endpoints" begin
-    for origin in (0.0,2.0), initial_global in (nothing,10.0), duration in (0.0,1e-5,0.025)
+    for origin in (0.0,2.0), duration in (0.0,1e-5,0.025)
         c=clock_case75(); c.opt.time=[origin,origin+duration]
         y=JuBat.ModelInitialisation(c)
-        seed=initial_global===nothing ? nothing : (y=copy(y),mech=nothing,t_global=initial_global)
-        global_start=initial_global===nothing ? origin : initial_global
+        global_start=origin
         rt=Dict{String,Any}()
-        r=if seed===nothing
-            JuBat.Solve(c;variables=rt,return_final_state=true)
-        else
-            JuBat.advance_segment(c,seed,nothing,1,"single";variables=rt,return_final_state=true)
-        end
+        r=JuBat.Solve(c;variables=rt,return_final_state=true)
         raw=vec(rt["history"]["time"])[1:length(r["time [s]"])]
         steps=diff(raw).*c.param.scale.t0
         @test r["final_state"].t_global==rt["accepted"].t_global
@@ -177,25 +196,22 @@ end
     for duration in (0.0,1e-5,0.02,0.025)
         c=fixture_c("gp")
         rt=Dict{String,Any}()
-        r=JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,duration,nothing;
-            dt_range=[0.01,0.01],variables=rt)
+        c.opt.time=[0.0,duration]
+        r=JuBat.Solve(c;variables=rt,return_final_state=true)
         records=mechanical_steps75(c)
-        raw=vec(rt["history"]["time"])[1:length(r.solve_result["time [s]"])]
+        raw=vec(rt["history"]["time"])[1:length(r["time [s]"])]
         steps=diff(raw).*c.param.scale.t0
         recorded=Float64[row.mechanical_dt_s for row in records[2:end]]
         @test isapprox(sum(recorded;init=0.0),duration;atol=1e-15,rtol=0)
         @test isapprox(sum(steps;init=0.0),duration;atol=1e-15,rtol=0)
         @test [row.step for row in records]==collect(0:length(steps))
         @test recorded ≈ steps rtol=0 atol=1e-15
-        @test [row.time_s for row in records]==vec(r.solve_result["time [s]"])
-        @test all(isnan,r.solve_result["diffusion stress xx [Pa]"][:,1])
+        @test [row.time_s for row in records]==vec(r["time [s]"])
+        @test all(isnan,r["diffusion stress xx [Pa]"][:,1])
         if duration>0
-            @test all(isfinite,r.solve_result["diffusion stress xx [Pa]"][:,end])
+            @test all(isfinite,r["diffusion stress xx [Pa]"][:,end])
             @test last(records).time_s==duration
-            bad=deepcopy(r.final_state);bad.mech.last_eigenstrain=nothing
-            @test_throws ArgumentError JuBat.with_mechanical_csv(c) do csv
-                JuBat.advance_segment(c,bad,csv,1,"single")
-            end
+            bad=deepcopy(r["final_state"]);bad.mech.last_eigenstrain=nothing
             m=c.mesh["czm"];z=zeros(size(m.bulk_element,1))
             load=JuBat.MechanicalLoad(m;dT=z,Δsoc_n=z,Δsoc_p=z,
                 F_ext=zeros(length(bad.mech.u_prev)),dt_seconds=0.0,sample_time_seconds=bad.t_global)

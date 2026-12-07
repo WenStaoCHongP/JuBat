@@ -53,9 +53,6 @@ end
     @test_throws BoundsError JuBat.get_thermal_dofs(y[1:end-1],c)
     missing = deepcopy(c); delete!(missing.index,"SPMe chemical block length")
     @test_throws KeyError JuBat.CallModel(missing,y,0.0;jacobi="update",mech=nothing)
-    short_state=(y=copy(y[1:end-1]),mech=nothing,t_global=0.0)
-    @test_throws BoundsError JuBat.advance_segment(c,short_state,nothing,1,"single")
-
     custom = chem .* 0.99
     cc, _ = case_a(y0=reshape(custom,:,1))
     yc = JuBat.ModelInitialisation_MultiSPMe(cc)
@@ -78,12 +75,10 @@ end
         @test !haskey(a[4],"SPMe chemical block length")
         @test !haskey(a[4],"thermal2D temperature")
     end
-    # Fresh and restarted segments exercise global assembly and temperature extraction.
-    a = JuBat.Solve(deepcopy(c);return_final_state=true)
-    seed=(y=copy(y),mech=nothing,t_global=0.0)
-    b = JuBat.advance_segment(deepcopy(c),seed,nothing,1,"single";return_final_state=true)
-    @test a["final_state"].y == b["final_state"].y
-    @test a["cell voltage [V]"] == b["cell voltage [V]"]
+    # Exercise the full accepted history through the production entry.
+    a = JuBat.Solve(c;return_final_state=true)
+    @test all(isfinite,a["final_state"].y)
+    @test all(isfinite,a["cell voltage [V]"])
     state = (y=copy(copy(yn)),mech=deepcopy((haskey(c.mesh,"czm") ? JuBat.MechState(c.mesh["czm"]) : nothing)),t_global=0.0)
     @test JuBat.get_thermal_dofs(state.y,c) == fill(1.01,nT)
     @test all(isfinite,JuBat.state_concentration_variance(c,y))

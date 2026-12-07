@@ -12,29 +12,29 @@ if !("--dt-scope-only" in ARGS)
     @test !(:reset_T_before_charge in fieldnames(JuBat.CycleOption))
     @test !(:I_charge in fieldnames(JuBat.CycleOption))
     @test !(:I_discharge in fieldnames(JuBat.CycleOption))
-    c=fixture_c("export");wave=t->0.5+2t;c.opt.Current=wave;T0=c.param.cell.T0
-    a=(y=copy((c.opt.per_element_spme ? JuBat.ModelInitialisation_MultiSPMe(c) : JuBat.ModelInitialisation(c))),mech=deepcopy((haskey(c.mesh,"czm") ? JuBat.MechState(c.mesh["czm"]) : nothing)),t_global=0.0);idx=c.index["thermal2D temperature"]
-    a.y[idx].=T0+0.02
-    for (phase,sgn) in ((JuBat.PHASE_DISCHARGE,1),(JuBat.PHASE_REST,0),(JuBat.PHASE_CHARGE,-1))
-        before=copy(a.y);runtime=Dict{String,Any}()
-        r=JuBat.solve_phase(c,phase,0.03,a;dt_range=[0.01,0.01],variables=runtime)
-        @test c.opt.Current===wave
+    p=JuBat.ChooseCell("Jellyroll")
+    p.NE.cs0,p.PE.cs0=JuBat.compute_cs0_from_soc(p,0.65)
+    p.cell.T0+=0.02*p.scale.T_ref
+    c=fixture_c("export";param=p);wave=t->0.5+2t;c.opt.Current=wave;T0=c.param.cell.T0
+    c.opt.cycle=JuBat.CycleOption(n_cycles=1,t_discharge=0.03,t_rest1=0.03,t_charge=0.03,t_rest2=0.0,
+        dt_cycle=[0.01,0.01],verbose=false,save_detailed=true)
+    cycle=only(JuBat.Solve(c).cycle_results)
+    @test cycle.rest2===nothing
+    @test c.opt.Current===wave
+    idx=c.index["thermal2D temperature"]
+    before=JuBat.ModelInitialisation_MultiSPMe(c)
+    for (r,sgn) in ((cycle.discharge,1),(cycle.rest1,0),(cycle.charge,-1))
         sr=r.solve_result;times=sr["time [s]"];current=sr["cell current [A]"]
         @test sr["thermal2D temperature at nodes [K]"][:,1]==before[idx]*c.param.scale.T_ref
-        # The real BE interval uses its start forcing; subsequent CN samples
-        # use the candidate endpoint. Both retain the actual physical clock.
+        # The BE interval uses its start forcing, while CN samples its candidate endpoint.
         eval_times=copy(times);eval_times[2]=times[1]
         @test all(isapprox.(current,sgn.*wave.(eval_times);rtol=8eps(Float64),atol=0.0))
         expected=sgn==0 ? 0.0 : (0.5*times[end]+times[end]^2-times[2]*times[3])/3600
         @test isapprox(r.capacity,expected;rtol=8eps(Float64),atol=0.0)
-        @test c.param.cell.T0==T0 && a.y==before
-        @test maximum(JuBat.get_thermal_dofs(r.final_state.y,c))>T0+0.01
-        a=r.final_state
+        @test c.param.cell.T0==T0
+        @test maximum(JuBat.get_thermal_dofs(r.final_state.y,c))>T0-0.01
+        before=r.final_state.y
     end
-    # The phase entry restores the identical function when initialization fails.
-    bad=(;a...,y=a.y[1:end-1])
-    @test_throws BoundsError JuBat.solve_phase(c,JuBat.PHASE_CHARGE,0.03,bad;dt_range=[0.01,0.01])
-    @test c.opt.Current===wave
 end
 
 @testset "Two real microcycles inherit every phase and cycle seam" begin
@@ -93,55 +93,57 @@ end
     end
     o=JuBat.Option(model="SPMe",Nn=3,Ns=2,Np=3,Nrn=4,Nrp=4,thermalmodel="lumped",per_element_spme=false)
     o.Current=_ ->0.5;o.thermal_enabled=true
-    c=JuBat.SetCase(JuBat.ChooseCell("Jellyroll"),o);a=(y=copy((c.opt.per_element_spme ? JuBat.ModelInitialisation_MultiSPMe(c) : JuBat.ModelInitialisation(c))),mech=deepcopy((haskey(c.mesh,"czm") ? JuBat.MechState(c.mesh["czm"]) : nothing)),t_global=0.0);a.y[c.index["temperature"]].+=0.02
-    for phase in (JuBat.PHASE_DISCHARGE,JuBat.PHASE_REST,JuBat.PHASE_CHARGE)
-        before=copy(a.y);r=JuBat.solve_phase(c,phase,0.03,a;dt_range=[0.01,0.01])
-        @test r.solve_result["temperature [K]"][1]==only(before[c.index["temperature"]])*c.param.scale.T_ref
-        a=r.final_state
+    c=JuBat.SetCase(JuBat.ChooseCell("Jellyroll"),o)
+    initial=JuBat.ModelInitialisation(c);initial[c.index["temperature"]].+=0.02
+    c.opt.y0=copy(initial)
+    c.opt.cycle=JuBat.CycleOption(n_cycles=1,t_discharge=0.03,t_rest1=0.03,t_charge=0.03,t_rest2=0.03,
+        dt_cycle=[0.01,0.01],verbose=false,save_detailed=true)
+    cycle=only(JuBat.Solve(c).cycle_results)
+    before=initial
+    for phase in (cycle.discharge,cycle.rest1,cycle.charge,cycle.rest2)
+        @test phase.solve_result["temperature [K]"][1]==only(before[c.index["temperature"]])*c.param.scale.T_ref
+        before=phase.final_state.y
     end
+    @test c.opt.y0==initial
 end
 
 end
 
 @testset "Phase time and dt scope restore original configuration references" begin
-    let
-        c=fixture_c("export");original_dt=[0.01 0.02];c.opt.dt=original_dt
-        original_time=[2.0 3.0];c.opt.time=original_time;original_time_contents=copy(original_time)
-        original_contents=copy(original_dt);a=nothing
-        for phase in (JuBat.PHASE_DISCHARGE,JuBat.PHASE_CHARGE)
-            phase_dt=[0.005,0.005];seen=Bool[]
-            c.opt.Current=t->begin
-                push!(seen,c.opt.dt===phase_dt && size(c.opt.time)==(1,2) && c.opt.time==[0.0 0.02])
-                0.5
-            end
-            original_current=c.opt.Current
-            result=JuBat.solve_phase(c,phase,0.02,a;dt_range=phase_dt)
-            @test !isempty(seen) && all(seen)
-            @test c.opt.dt===original_dt && c.opt.dt==original_contents
-            @test c.opt.time===original_time && c.opt.time==original_time_contents
-            @test phase_dt==[0.005,0.005] && c.opt.Current===original_current
-            times=vec(result.solve_result["time [s]"])
-            @test length(times)>=3 && all(0 .< diff(times) .<= 0.005+8eps(Float64))
-            @test isapprox(times[2],36e-6;rtol=8eps(Float64),atol=0.0)
-            phase_result=result
-            @test isapprox(phase_result.duration,0.02;rtol=8eps(Float64),atol=0.0)
-            a=phase_result.final_state
-        end
-        bad=(;a...,y=a.y[1:end-1]);phase_dt=[0.005,0.005]
-        @test_throws BoundsError JuBat.solve_phase(c,JuBat.PHASE_CHARGE,0.02,bad;dt_range=phase_dt)
-        @test c.opt.dt===original_dt && c.opt.dt==original_contents
-        @test c.opt.time===original_time && c.opt.time==original_time_contents
-        times_seen=Float64[]
-        wave=t->begin
-            push!(times_seen,t)
-            t>0.0 && error("dt scope mid-solve fixture")
-            0.5
-        end
-        c.opt.Current=wave
-        @test_throws ErrorException JuBat.solve_phase(c,JuBat.PHASE_DISCHARGE,0.02,a;dt_range=phase_dt)
-        @test any(>(0.0),times_seen)
-        @test c.opt.dt===original_dt && c.opt.dt==original_contents
-        @test c.opt.time===original_time && c.opt.time==original_time_contents
-        @test c.opt.Current===wave && phase_dt==[0.005,0.005]
+    c=fixture_c("export");original_dt=[0.01 0.02];c.opt.dt=original_dt
+    original_time=[2.0 3.0];c.opt.time=original_time
+    phase_dt=[0.005,0.005];seen=Bool[]
+    c.opt.cycle=JuBat.CycleOption(n_cycles=1,t_discharge=0.02,t_rest1=0.0,t_charge=0.02,t_rest2=0.0,
+        dt_cycle=phase_dt,verbose=false,save_detailed=true)
+    wave=t->begin
+        push!(seen,c.opt.dt===phase_dt && size(c.opt.time)==(1,2) && c.opt.time==[0.0 0.02])
+        0.5
     end
+    c.opt.Current=wave
+    phases=Symbol[]
+    cycle=only(JuBat.Solve(c;phase_started=(_,name,_state)->push!(phases,name)).cycle_results)
+    @test phases==[:discharge,:charge]
+    @test cycle.rest1===cycle.rest2===nothing
+    @test !isempty(seen) && all(seen)
+    @test c.opt.dt===original_dt && c.opt.dt==[0.01 0.02]
+    @test c.opt.time===original_time && c.opt.time==[2.0 3.0]
+    @test phase_dt==[0.005,0.005] && c.opt.Current===wave
+    for result in (cycle.discharge,cycle.charge)
+        times=vec(result.solve_result["time [s]"])
+        @test length(times)>=3 && all(0 .< diff(times) .<= 0.005+8eps(Float64))
+        @test isapprox(times[2],36e-6;rtol=8eps(Float64),atol=0.0)
+        @test isapprox(result.duration,0.02;rtol=8eps(Float64),atol=0.0)
+    end
+    times_seen=Float64[]
+    failing_wave=t->begin
+        push!(times_seen,t)
+        t>0.0 && error("dt scope mid-solve fixture")
+        0.5
+    end
+    c.opt.Current=failing_wave
+    @test_throws "dt scope mid-solve fixture" JuBat.Solve(c)
+    @test any(>(0.0),times_seen)
+    @test c.opt.dt===original_dt && c.opt.dt==[0.01 0.02]
+    @test c.opt.time===original_time && c.opt.time==[2.0 3.0]
+    @test c.opt.Current===failing_wave && phase_dt==[0.005,0.005]
 end
