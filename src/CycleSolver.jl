@@ -168,23 +168,7 @@ function advance_phase(case::Case, phase_type::PhaseType, t_max::Float64, initia
 
     # 相位结果与会话接受态独立。下一相位从该终态另建自己的推进状态。
     result.final_state = deepcopy(variables["accepted"])
-    phase_data = postprocess_phase_result(
-        case, phase_type, solve_result, initial_state, result.final_state,
-        result.t_start,
-        D_max_init, D_mean_init
-    )
-
-    result.t_end = result.t_start + phase_data["duration"]
-    result.duration = phase_data["duration"]
-    result.V_start = phase_data["V_start"]
-    result.V_end = phase_data["V_end"]
-    result.capacity = phase_data["capacity"]
-    result.terminated_by = phase_data["terminated_by"]
-    result.T_max = phase_data["T_max"]
-    result.T_mean_end = phase_data["T_mean_end"]
-    result.D_max = phase_data["D_max"]
-    result.D_mean = phase_data["D_mean"]
-    result.ΔD_max = phase_data["ΔD_max"]
+    PostProcessPhase!(result, case, solve_result, initial_state, D_max_init, D_mean_init)
     solve_result["final_state"] = result.final_state
     result.solve_result = solve_result
 

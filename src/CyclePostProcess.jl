@@ -38,42 +38,43 @@ function state_concentration_variance(case::Case, y_state)
     return var(cs_n), var(cs_p)
 end
 
-function postprocess_phase_result(case::Case, phase_type::PhaseType, solve_result::Dict,
-        initial_state::Union{NamedTuple,Nothing}, final_state::NamedTuple,
-        t_start::Float64, D_max_init::Float64, D_mean_init::Float64)
+function PostProcessPhase!(result::PhaseResult, case::Case, solve_result::Dict,
+        initial_state::Union{NamedTuple,Nothing}, D_max_init::Float64, D_mean_init::Float64)
+    final_state = result.final_state
     time_hist = solve_result["time [s]"]
     voltage_hist = solve_result["cell voltage [V]"]
-    duration = final_state.t_global-t_start
-
-    V_start = voltage_hist[1]
-    V_end = voltage_hist[end]
+    duration = final_state.t_global - result.t_start
+    result.t_end = result.t_start + duration
+    result.duration = duration
+    result.V_start = voltage_hist[1]
+    result.V_end = voltage_hist[end]
 
     if case.opt.thermalmodel == "distributed2D"
         T_nodes_K = solve_result["thermal2D final temperature at nodes [K]"]
-        T_hist_K = solve_result["thermal2D temperature [K]"]
-        T_max = maximum(T_hist_K)
-        T_mean_end = mean(T_nodes_K)
+        result.T_max = maximum(solve_result["thermal2D temperature [K]"])
+        result.T_mean_end = mean(T_nodes_K)
     else
         T_hist_K = solve_result["temperature [K]"]
-        T_max = maximum(T_hist_K)
-        T_mean_end = T_hist_K[end]
+        result.T_max = maximum(T_hist_K)
+        result.T_mean_end = T_hist_K[end]
     end
 
-    ms=final_state.mech
-
-    D_max_end = D_max_init
-    D_mean_end = D_mean_init
-    if ms !== nothing
-        stats = get_damage_statistics(ms.damage_states)
-        D_max_end = stats.max_D
-        D_mean_end = stats.mean_D
+    mech = final_state.mech
+    if mech === nothing
+        result.D_max = D_max_init
+        result.D_mean = D_mean_init
+    else
+        stats = get_damage_statistics(mech.damage_states)
+        result.D_max = stats.max_D
+        result.D_mean = stats.mean_D
     end
+    result.ΔD_max = result.D_max - D_max_init
 
-    terminated_by = phase_termination_symbol(solve_result["termination_reason"])
-    current_A=solve_result["cell current [A]"]
-    capacity=sum((0.5*(abs(current_A[k-1])+abs(current_A[k]))*(time_hist[k]-time_hist[k-1])/3600.0 for k in 2:length(time_hist));init=0.0)
+    result.terminated_by = phase_termination_symbol(solve_result["termination_reason"])
+    current_A = solve_result["cell current [A]"]
+    result.capacity = sum((0.5*(abs(current_A[k-1])+abs(current_A[k]))*(time_hist[k]-time_hist[k-1])/3600.0 for k in 2:length(time_hist)); init=0.0)
 
-    if phase_type == PHASE_REST
+    if result.phase_type == PHASE_REST
         initial_state === nothing && error("REST post-processing requires an initial state")
         y_start = initial_state.y
         y_end = final_state.y
@@ -86,36 +87,26 @@ function postprocess_phase_result(case::Case, phase_type::PhaseType, solve_resul
         solve_result["cs_relaxation_p"]=cs_relaxation_p
     end
 
-    return Dict(
-        "duration" => duration,
-        "V_start" => V_start,
-        "V_end" => V_end,
-        "T_max" => T_max,
-        "T_mean_end" => T_mean_end,
-        "capacity" => capacity,
-        "terminated_by" => terminated_by,
-        "D_max" => D_max_end,
-        "D_mean" => D_mean_end,
-        "ΔD_max" => D_max_end - D_max_init
-    )
+    return nothing
 end
 
-function postprocess_cycle_result!(cycle_result, charge_result, discharge_result, rest1_result, rest2_result, ms)
-    cycle_result.capacity_charge = charge_result.capacity
-    cycle_result.capacity_discharge = discharge_result.capacity
+function PostProcessCycle!(cycle_result::CycleResult, mech::Union{MechState,Nothing})
+    (; charge, discharge, rest1, rest2) = cycle_result
+    cycle_result.capacity_charge = charge.capacity
+    cycle_result.capacity_discharge = discharge.capacity
     cycle_result.capacity_charge > 0 || throw(DomainError(cycle_result.capacity_charge, "charge capacity must be positive before computing coulombic efficiency"))
     cycle_result.coulombic_efficiency = 100.0 * cycle_result.capacity_discharge / cycle_result.capacity_charge
 
-    if ms !== nothing
-        stats = get_damage_statistics(ms.damage_states)
+    if mech !== nothing
+        stats = get_damage_statistics(mech.damage_states)
         cycle_result.D_max_end = stats.max_D
         cycle_result.D_mean_end = stats.mean_D
         cycle_result.n_fractured = stats.n_fractured
     end
 
-    cycle_result.T_max = max(charge_result.T_max, discharge_result.T_max)
-    rest1_result === nothing || (cycle_result.T_max = max(cycle_result.T_max, rest1_result.T_max))
-    rest2_result === nothing || (cycle_result.T_max = max(cycle_result.T_max, rest2_result.T_max))
+    cycle_result.T_max = max(charge.T_max, discharge.T_max)
+    rest1 === nothing || (cycle_result.T_max = max(cycle_result.T_max, rest1.T_max))
+    rest2 === nothing || (cycle_result.T_max = max(cycle_result.T_max, rest2.T_max))
     return nothing
 end
 

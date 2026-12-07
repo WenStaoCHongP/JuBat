@@ -143,8 +143,7 @@ function Solve(case::Case; kwargs...)
             end
 
             # ============ 循环汇总与后处理 ============
-            postprocess_cycle_result!(cycle_result, cycle_result.charge, cycle_result.discharge,
-                                      cycle_result.rest1, cycle_result.rest2, current_state.mech)
+            PostProcessCycle!(cycle_result, current_state.mech)
             append_cycle_result!(result, cycle, cycle_result; save_detailed=save_detailed)
             initial_capacity, current_soh = update_soh_and_capacity!(result, cycle, cycle_result, initial_capacity)
 
