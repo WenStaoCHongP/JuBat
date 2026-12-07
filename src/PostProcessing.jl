@@ -106,13 +106,13 @@ function PostProcessing(case::Case, variables::Dict{String, Union{Array{Float64}
         mesh_th = case.mesh["thermal2D"]
         ne = size(mesh_th.element, 1)
         n_t = v
-        Tref = case.param_dim.scale.T_ref
+        T_ref = case.param_dim.scale.T_ref
         T_elem_hist = zeros(Float64, ne, n_t)
         for ti in 1:n_t
             T_nodes_t = variables["thermal2D temperature at nodes"][:, ti]
             T_elem_hist[:, ti] = element_nodal_mean(mesh_th, T_nodes_t)
         end
-        result["thermal2D temperature [K]"] = T_elem_hist .* Tref
+        result["thermal2D temperature [K]"] = T_elem_hist .* T_ref
 
         # ── 热源场与总热源 ──
         result["heat_source_fields"] = variables["heat_source_fields"][:, 1:v]
@@ -138,21 +138,30 @@ function PostProcessing(case::Case, variables::Dict{String, Union{Array{Float64}
 
         if case.opt.per_element_spme
             result["thermal2D branch material fraction"] = variables["thermal2D branch material fraction"][:, 1:v]
-            for (key, unit, scale) in (
-                    ("element branch current", "A", case.param.scale.I_typ),
-                    ("electrochemical voltage", "V", case.param.scale.phi),
-                    ("collector voltage drop", "V", case.param.scale.phi),
-                    ("positive collector power", "W", case.param.scale.P_ref),
-                    ("negative collector power", "W", case.param.scale.P_ref),
-                    ("collector power", "W", case.param.scale.P_ref),
-                    ("contact voltage drop", "V", case.param.scale.phi),
-                    ("contact power", "W", case.param.scale.P_ref),
-                    ("transferred charge", "C", case.param.scale.I_typ * case.param.scale.t0),
-                    ("collector dissipated energy", "J", case.param.scale.P_ref * case.param.scale.t0),
-                    ("contact dissipated energy", "J", case.param.scale.P_ref * case.param.scale.t0),
-                    ("branch terminal voltage", "V", case.param.scale.phi))
-                result["thermal2D " * key * " [" * unit * "]"] = variables["thermal2D " * key][:, 1:v] * scale
-            end
+            result["thermal2D element branch current [A]"] =
+                variables["thermal2D element branch current"][:, 1:v] * case.param.scale.I_typ
+            result["thermal2D electrochemical voltage [V]"] =
+                variables["thermal2D electrochemical voltage"][:, 1:v] * case.param.scale.phi
+            result["thermal2D collector voltage drop [V]"] =
+                variables["thermal2D collector voltage drop"][:, 1:v] * case.param.scale.phi
+            result["thermal2D positive collector power [W]"] =
+                variables["thermal2D positive collector power"][:, 1:v] * case.param.scale.P_ref
+            result["thermal2D negative collector power [W]"] =
+                variables["thermal2D negative collector power"][:, 1:v] * case.param.scale.P_ref
+            result["thermal2D collector power [W]"] =
+                variables["thermal2D collector power"][:, 1:v] * case.param.scale.P_ref
+            result["thermal2D contact voltage drop [V]"] =
+                variables["thermal2D contact voltage drop"][:, 1:v] * case.param.scale.phi
+            result["thermal2D contact power [W]"] =
+                variables["thermal2D contact power"][:, 1:v] * case.param.scale.P_ref
+            result["thermal2D transferred charge [C]"] =
+                variables["thermal2D transferred charge"][:, 1:v] * (case.param.scale.I_typ * case.param.scale.t0)
+            result["thermal2D collector dissipated energy [J]"] =
+                variables["thermal2D collector dissipated energy"][:, 1:v] * (case.param.scale.P_ref * case.param.scale.t0)
+            result["thermal2D contact dissipated energy [J]"] =
+                variables["thermal2D contact dissipated energy"][:, 1:v] * (case.param.scale.P_ref * case.param.scale.t0)
+            result["thermal2D branch terminal voltage [V]"] =
+                variables["thermal2D branch terminal voltage"][:, 1:v] * case.param.scale.phi
             for key in ("contact voltage drop valid", "branch terminal voltage valid", "electronic connected mask")
                 result["thermal2D " * key] = variables["thermal2D " * key][:, 1:v]
             end
