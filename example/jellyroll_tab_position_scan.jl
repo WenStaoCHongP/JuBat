@@ -135,8 +135,7 @@ function solve_tab_layout(case, submesh, groups, path)
 
     mkpath(path)
     nodes = reduce(vcat, groups)
-    weights = JuBat.nodal_arc_weights(thermal, nodes)
-    weights ./= sum(weights)
+    weights = reduce(vcat, JuBat.tab_cooling_group_shares(thermal, groups))
     hA = p.tab.h * p.tab.area
     ear_current = current / length(groups)
     ear_heat = ear_current^2 * p.tab.length / (p.tab.sig_pos * p.tab.width * p.tab.thickness)

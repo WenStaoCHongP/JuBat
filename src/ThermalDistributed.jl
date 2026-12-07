@@ -244,6 +244,18 @@ function nodal_arc_weights(mesh, nodes)
     return arc_lengths
 end
 
+# Equal-area welds share the prescribed total hA, with arc weights local to each weld.
+function tab_cooling_group_shares(mesh, groups)
+    weights = [nodal_arc_weights(mesh, group) for group in groups]
+    arc_sums = sum.(weights)
+    n_welds = count(>(0.0), arc_sums)
+    for (group_weights, arc_sum) in zip(weights, arc_sums)
+        arc_sum > 0.0 || continue
+        group_weights ./= n_welds * arc_sum
+    end
+    return weights
+end
+
 function apply_cool_method(K, F, mesh, case, t::Float64)
     cool_method = case.opt.cool_method
     if cool_method == "none"
@@ -277,26 +289,21 @@ function apply_cool_method(K, F, mesh, case, t::Float64)
     elseif cool_method == "tab"
         seed_theta = case.mesh["thermal2D seed theta"]
         pos_groups, neg_groups = jellyroll_tab_node_groups(mesh, case.param, seed_theta)
-        tab_nodes = unique(reduce(vcat, [pos_groups; neg_groups]; init=Int[]))
-        if isempty(tab_nodes)
-            return K, F
-        end
+        groups = [pos_groups; neg_groups]
+        all(isempty, groups) && return K, F
 
         param = case.param
         isfinite(param.tab.h) && param.tab.h >= 0 ||
             throw(ArgumentError("tab cooling requires a nonnegative finite tab.h and tab Biot number"))
-        arc_lengths = nodal_arc_weights(mesh, tab_nodes)
+        shares = tab_cooling_group_shares(mesh, groups)
+        total_coeff = param.tab.h * param.cell.lambda_r * param.tab.area / param.cell.width
 
-        total_arc_length = sum(arc_lengths)
-        if total_arc_length < 1e-12
-            return K, F
-        end
-
-        for (i, n) in enumerate(tab_nodes)
-            weight = arc_lengths[i] / total_arc_length
-            coeff = param.tab.h * param.cell.lambda_r * param.tab.area * weight / param.cell.width
-            K[n, n] -= coeff
-            F[n] += coeff * param.cell.T_amb
+        for (group, weights) in zip(groups, shares)
+            for (n, weight) in zip(group, weights)
+                coeff = total_coeff * weight
+                K[n, n] -= coeff
+                F[n] += coeff * param.cell.T_amb
+            end
         end
 
         case.opt.foil_collection_enabled && return K, F

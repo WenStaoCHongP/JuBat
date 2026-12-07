@@ -61,16 +61,13 @@ function write_result_csv(run, case::JuBat.Case, directory::AbstractString; char
         end
         seed = case.mesh["thermal2D seed theta"]
         groups_pos, groups_neg = JuBat.jellyroll_tab_node_groups(thermal, case.param, seed)
-        tab_nodes = unique(vcat(groups_pos..., groups_neg...))
-        arc_weights = JuBat.nodal_arc_weights(thermal, tab_nodes)
+        shares = JuBat.tab_cooling_group_shares(thermal, [groups_pos; groups_neg])
+        shares_pos = shares[1:length(groups_pos)]
+        shares_neg = shares[length(groups_pos)+1:end]
         ptab = case.param_dim.tab
         hA = ptab.h * ptab.area
-        hA_at_node = Dict(zip(tab_nodes, hA .* arc_weights ./ sum(arc_weights)))
-        count_nodes = sum(length.(groups_pos)) + sum(length.(groups_neg))
-        count_nodes == length(tab_nodes) || error("overlapping thermal weld nodes")
+        T_amb = case.param_dim.cell.T_amb
         equipotential_return = case.opt.foil_collection_negative_return === :equipotential
-        group_cooling(groups, temperatures) =
-            [sum(n -> hA_at_node[n] * (temperatures[n] - case.param_dim.cell.T_amb), g) for g in groups]
         step = 0
         previous_t = 0.0
         function observe(active_case, state, assembly; initial=false)
@@ -121,8 +118,9 @@ function write_result_csv(run, case::JuBat.Case, directory::AbstractString; char
                 transferred[i], collector_energy[i], contact_energy[i]) for i in eachindex(areas)))
             tab_heat = 0.0
             tab_cooling = 0.0
-            for (polarity, conductivity, expected_sign, groups) in
-                (("positive", ptab.sig_pos, 1, groups_pos), ("negative", ptab.sig_neg, -1, groups_neg))
+            for (polarity, conductivity, expected_sign, groups, group_shares) in
+                (("positive", ptab.sig_pos, 1, groups_pos, shares_pos),
+                 ("negative", ptab.sig_neg, -1, groups_neg, shares_neg))
                 weld = if case.opt.foil_collection_enabled
                     assembly["assembled thermal2D " * polarity * " tab currents"] .* scale.I_typ
                 else
@@ -136,7 +134,8 @@ function write_result_csv(run, case::JuBat.Case, directory::AbstractString; char
                     error("weld current does not close on the $polarity foil")
                 resistance = ptab.length / (conductivity * ptab.width * ptab.thickness)
                 power = resistance .* abs2.(weld)
-                cooling = group_cooling(groups, temperatures)
+                cooling = [hA * sum((w * (temperatures[n] - T_amb) for (n, w) in zip(g, weights)); init=0.0)
+                    for (g, weights) in zip(groups, group_shares)]
                 tab_heat += sum(power)
                 tab_cooling += sum(cooling)
                 write_result_csv(streams.tabs, ((step, t, polarity, i, weld[i], power[i], cooling[i]) for i in eachindex(weld)))

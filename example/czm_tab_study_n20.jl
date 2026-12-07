@@ -167,10 +167,10 @@ function build_tab_study_case(id, layout, reference, outdir; n_cycles, phase_tim
         phase_times, initial_soc, foil_collection, foil_negative_return)
     case = setup.case
     groups = validate_tab_study_layout(windows, case)
-    cooling_weights = JuBat.nodal_arc_weights(case.mesh["thermal2D"], reduce(vcat, groups[1]))
+    group_shares = JuBat.tab_cooling_group_shares(case.mesh["thermal2D"], groups[1])
+    cooling_weights = reduce(vcat, group_shares)
     offsets = cumsum([0; length.(groups[1])])
-    shares = [sum(@view cooling_weights[offsets[i]+1:offsets[i+1]]) / sum(cooling_weights)
-        for i in eachindex(groups[1])]
+    shares = sum.(group_shares)
     for ip in (case.param_dim.PCC, case.param_dim.NCC)
         0 < ip.δ_0 < ip.δ_c && 0 < ip.δ_0_t < ip.δ_c_t ||
             throw(ArgumentError("界面起裂开度必须小于完全损伤开度"))

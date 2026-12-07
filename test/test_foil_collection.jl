@@ -1,5 +1,6 @@
 using Test
-using LinearAlgebra: dot
+using LinearAlgebra: diag, dot, norm
+using SparseArrays: spdiagm, spzeros
 include(joinpath(@__DIR__, "..", "src", "JuBat.jl"))
 using .JuBat
 
@@ -233,6 +234,31 @@ end
     @test result_on["heat_source_fields"][:, 1] - result_off["heat_source_fields"][:, 1] ≈ q
     @test result_on["total heat source [W]"][1] - result_off["total heat source [W]"][1] ≈ power_W rtol=1e-10
 
+end
+
+@testset "Separated equal-area welds share total tab cooling" begin
+    p = deepcopy(param)
+    p.tab.h = 137.0
+    for enabled in (false, true)
+        c, seed = foil_fixture(p; enabled, nθ=80, positive_angles=[8π, 30π], negative_angle=42π)
+        mesh = c.mesh["thermal2D"]
+        pos, neg = JuBat.jellyroll_tab_node_groups(mesh, c.param, seed.theta)
+        groups = [pos; neg]
+        @test length(groups) == 3 && all(g -> length(g) > 1, groups)
+        total_coeff = c.param.tab.h * c.param.cell.lambda_r * c.param.tab.area / c.param.cell.width
+        expected = zeros(mesh.nlen)
+        for g in groups
+            # Each within-weld segment contributes half its length to each incident node.
+            segment_lengths = [norm(mesh.node[g[i+1], :] - mesh.node[g[i], :]) for i in 1:length(g)-1]
+            node_lengths = [segment_lengths; 0.0] + [0.0; segment_lengths]
+            expected[g] .+= (total_coeff / 3) .* node_lengths ./ (2 * sum(segment_lengths))
+        end
+        c.opt.Current = _ -> 0.0
+        K, F = JuBat.apply_cool_method(spzeros(mesh.nlen, mesh.nlen), zeros(mesh.nlen), mesh, c, 0.0)
+        @test sum(-diag(K)) ≈ total_coeff
+        @test K ≈ spdiagm(-expected)
+        @test F ≈ c.param.cell.T_amb .* expected
+    end
 end
 
 @testset "Asymmetric tabs use signed weld currents in the thermal boundary" begin

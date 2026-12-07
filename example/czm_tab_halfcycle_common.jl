@@ -50,29 +50,26 @@ function write_result_csv(case::JuBat.Case, theta::AbstractVector, casedir::Abst
     all(group -> !isempty(group), groups) ||
         error("至少一个极耳焊窗没有冷却节点")
     allunique(node_ids) || error("正负极耳焊窗的冷却节点重叠")
-    weights = JuBat.nodal_arc_weights(mesh, node_ids)
-    weights ./= sum(weights)
+    group_shares = JuBat.tab_cooling_group_shares(mesh, groups)
     pitch = p.cell.layer / (2π)
     hA = p.tab.h * p.tab.area
     open(joinpath(casedir, "tab_windows.csv"), "w") do windows_io
         open(joinpath(casedir, "tab_nodes.csv"), "w") do nodes_io
             println(windows_io, "polarity,tab,anchor_over_pi,window_start_over_pi,window_end_over_pi,start_s_over_L,end_s_over_L,width_m,length_m,cooling_nodes,hA_W_K")
             println(nodes_io, "polarity,tab,node,hA_W_K")
-            offset = 0
             welds = JuBat.foil_tab_windows(theta, p.tab.theta_pos, p.cell.Rin, pitch, p.tab.width, "positive")
             total_length = JuBat.spiral_arc_length(p.cell.Rin, pitch, first(theta), last(theta))
             for (ear, nodes) in enumerate(groups)
                 left, right = welds[ear]
                 left_fraction = JuBat.spiral_arc_length(p.cell.Rin, pitch, first(theta), left) / total_length
                 right_fraction = JuBat.spiral_arc_length(p.cell.Rin, pitch, first(theta), right) / total_length
-                ear_weights = @view weights[offset+1:offset+length(nodes)]
+                ear_weights = group_shares[ear]
                 println(windows_io, join(("positive", ear, p.tab.theta_pos[ear] / π, left / π, right / π,
                     left_fraction, right_fraction, p.tab.width, p.tab.length, length(nodes),
                     sum(ear_weights) * hA), ','))
                 for (node, weight) in zip(nodes, ear_weights)
                     println(nodes_io, join(("positive", ear, node, weight * hA), ','))
                 end
-                offset += length(nodes)
             end
         end
     end
