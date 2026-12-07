@@ -131,16 +131,14 @@ function ThermalPolar2D_Ring(case::Case, variables::AbstractDict{String,<:Any}, 
         r_imh = ir == 1 ? r_nodes[1] : 0.5 * (r_nodes[ir - 1] + r_i)
         r_iph = ir == length(r_nodes) ? r_nodes[end] : 0.5 * (r_i + r_nodes[ir + 1])
 
-        # Radial distances to neighbors
-        dr_im = ir == 1 ? (r_i - r_nodes[1]) : (r_i - r_nodes[ir - 1])
-        dr_ip = ir == length(r_nodes) ? (r_nodes[end] - r_i) : (r_nodes[ir + 1] - r_i)
-
         # Cell volume (in 2D polar: area per unit height, normalized)
         # V* = 0.5 · (r_iph² - r_imh²) · Δθ
         vol_nd = 0.5 * (r_iph^2 - r_imh^2) * dtheta
 
         # Radial face length for tangential conduction
         area_theta_nd = r_iph - r_imh
+        # Conductance: a = k_t* · Δr_face / (r · Δθ)
+        a_t = k_t_nd * area_theta_nd / (r_i * dtheta)
 
         for it in 1:ntheta
             idx = (ir - 1) * ntheta + it
@@ -151,7 +149,7 @@ function ThermalPolar2D_Ring(case::Case, variables::AbstractDict{String,<:Any}, 
             # --- Radial conduction (inner neighbor) ---
             if ir > 1
                 # Conductance: a = k* · r_face · Δθ / Δr
-                a_rm = k_r_nd * r_imh * dtheta / dr_im
+                a_rm = k_r_nd * r_imh * dtheta / (r_i - r_nodes[ir - 1])
                 push!(I, idx); push!(J, idx); push!(V, -a_rm)
                 idxm = (ir - 2) * ntheta + it
                 push!(I, idx); push!(J, idxm); push!(V, a_rm)
@@ -159,7 +157,7 @@ function ThermalPolar2D_Ring(case::Case, variables::AbstractDict{String,<:Any}, 
 
             # --- Radial conduction (outer neighbor) ---
             if ir < length(r_nodes)
-                a_rp = k_r_nd * r_iph * dtheta / dr_ip
+                a_rp = k_r_nd * r_iph * dtheta / (r_nodes[ir + 1] - r_i)
                 push!(I, idx); push!(J, idx); push!(V, -a_rp)
                 idxp = ir * ntheta + it
                 push!(I, idx); push!(J, idxp); push!(V, a_rp)
@@ -174,8 +172,6 @@ function ThermalPolar2D_Ring(case::Case, variables::AbstractDict{String,<:Any}, 
             # --- Tangential conduction (periodic in θ) ---
             itp = it == ntheta ? 1 : it + 1
             itm = it == 1 ? ntheta : it - 1
-            # Conductance: a = k_t* · Δr_face / (r · Δθ)
-            a_t = k_t_nd * area_theta_nd / (r_i * dtheta)
             push!(I, idx); push!(J, idx); push!(V, -2.0 * a_t)
             push!(I, idx); push!(J, (ir - 1) * ntheta + itp); push!(V, a_t)
             push!(I, idx); push!(J, (ir - 1) * ntheta + itm); push!(V, a_t)
