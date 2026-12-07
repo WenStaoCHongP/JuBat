@@ -136,3 +136,65 @@ end
     @test isequal(outputs[1],outputs[2])
     @test current_calls[1]==current_calls[2]
 end
+
+@testset "Pure thermal time grid and terminal step" begin
+    param = JuBat.ChooseCell("Jellyroll")
+    opt = JuBat.Option(model="thermal", thermalmodel="distributed2D")
+    case = JuBat.SetCase(param, opt)
+    mesh_data = JuBat.jellyroll_collector_seed_mesh(case.param; nθ=8, czm_enabled=false, gsorder=2)
+    case = JuBat.setup_thermal2D_mesh(case, mesh_data)
+    mesh = case.mesh["thermal2D"]
+    scale = case.param.scale
+    temp_key = "thermal2D temperature at nodes"
+    T_initial = collect(range(1.0, 1.01; length=mesh.nlen))
+    n_elements = size(mesh.element, 1)
+    source(t) = fill((2e5 + 2e4 * sin(t * scale.t0)) / scale.q, n_elements)
+
+    function run_thermal(start, stop, dt; initial=T_initial, record=false)
+        case.opt.time = [start, stop]
+        case.opt.dt = [dt, dt]
+        vars = Dict{String,Any}(temp_key => copy(initial))
+        calls = Float64[]
+        update = (t, state) -> begin
+            push!(calls, t)
+            state["heat_source_fields"] = source(t)
+        end
+        result = JuBat.solve_thermal(case; thermal_variables=vars,
+            thermal_update_fn=update, thermal_record=record)
+        @test calls == result.time
+        @test vars[temp_key] === result.T_nodes
+        return result
+    end
+
+    case.opt.solveType = "Crank-Nicolson"
+    for dt in (1.0, 4.0)
+        result = run_thermal(0.0, 3600.0, dt)
+        @test length(result.time) == Int(3600 / dt) + 1
+        @test last(result.time) == 3600 / scale.t0
+        @test size(result.T_hist) == (0, 0)
+        @test all(isfinite, result.T_nodes)
+    end
+
+    for scheme in ("forward", "Crank-Nicolson", "backward")
+        case.opt.solveType = scheme
+        result = run_thermal(10.0, 17.0, 4.0; record=true)
+        @test result.time == [10.0, 14.0, 17.0] ./ scale.t0
+        first_step = run_thermal(10.0, 14.0, 4.0)
+        second_step = run_thermal(14.0, 17.0, 3.0; initial=first_step.T_nodes)
+        @test result.T_hist[:, 1] == T_initial
+        @test result.T_hist[:, 2] ≈ first_step.T_nodes
+        @test result.T_hist[:, 3] == result.T_nodes
+        @test result.T_nodes ≈ second_step.T_nodes rtol=1e-12
+        @test result.T_nodes != first_step.T_nodes
+        short_step = run_thermal(14.0, 17.0, 4.0; initial=first_step.T_nodes)
+        @test short_step.time == [14.0, 17.0] ./ scale.t0
+        @test short_step.T_nodes ≈ second_step.T_nodes rtol=1e-12
+    end
+
+    decimal = run_thermal(0.1, 0.3, 0.1)
+    @test decimal.time == [0.1, 0.2, 0.3] ./ scale.t0
+    zero = run_thermal(10.0, 10.0, 4.0; record=true)
+    @test zero.time == [10.0 / scale.t0]
+    @test zero.T_nodes == T_initial
+    @test zero.T_hist == reshape(T_initial, :, 1)
+end

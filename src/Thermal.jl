@@ -16,9 +16,11 @@ function solve_thermal(case::Case;
 )
     case.opt.model == "thermal" || throw(ArgumentError("solve_thermal requires case.opt.model == \"thermal\""))
 
-    t0 = case.opt.time[1] / case.param.scale.t0
-    t_end = case.opt.time[end] / case.param.scale.t0
-    dt = case.opt.dt[1] / case.param.scale.t0
+    t0_s = case.opt.time[1]
+    end_s = case.opt.time[end]
+    dt_s = case.opt.dt[1]
+    t_scale = case.param.scale.t0
+    dt = dt_s / t_scale
     vars = thermal_variables
 
     if case.opt.solveType == "Crank-Nicolson"
@@ -33,7 +35,13 @@ function solve_thermal(case::Case;
 
     mesh = case.mesh["thermal2D"]
     T_nodes = vars["thermal2D temperature at nodes"]
-    times = collect(range(t0, step=dt, length=Int(cld(t_end - t0, dt)) + 1))
+    # Build full steps in seconds before normalizing to avoid rounding an aligned end up.
+    times_s = collect(t0_s:dt_s:end_s)
+    has_tail = times_s[end] < end_s
+    has_tail && push!(times_s, end_s)
+    times_s[end] = end_s
+    times = times_s ./ t_scale
+    t0 = times[1]
     T_hist = if thermal_record
         zeros(Float64, mesh.nlen, length(times))
     else
@@ -46,12 +54,13 @@ function solve_thermal(case::Case;
 
     for step in 1:(length(times) - 1)
         t = times[step + 1]
+        step_dt = has_tail && step == length(times) - 1 ? (end_s - times_s[step]) / t_scale : dt
         thermal_update_fn !== nothing && thermal_update_fn(t, vars)
         MT_new, KT_new, FT_new = assemble_pure_thermal(case, vars, t, polar_mesh_data)
 
-        A = MT_new - theta * dt * KT_new
-        rhs = (MT_new + (1.0 - theta) * dt * KT_old) * T_nodes +
-              dt * (theta * FT_new + (1.0 - theta) * FT_old)
+        A = MT_new - theta * step_dt * KT_new
+        rhs = (MT_new + (1.0 - theta) * step_dt * KT_old) * T_nodes +
+              step_dt * (theta * FT_new + (1.0 - theta) * FT_old)
         T_nodes = A \ rhs
         vars["thermal2D temperature at nodes"] = T_nodes
         thermal_record && (T_hist[:, step + 1] .= T_nodes)
