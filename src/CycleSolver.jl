@@ -118,9 +118,13 @@ phase_voltage_label(value::Float64) = isfinite(value) ? string(round(value; digi
 # ========================================================================
 
 function solve_phase(case::Case, phase_type::PhaseType, t_max::Float64, initial_state::Union{NamedTuple,Nothing};
-        kwargs...)
-    return with_mechanical_csv(case) do csv
-        advance_phase(case, phase_type, t_max, initial_state, csv, 1, mechanical_phase_name(phase_type); kwargs...)
+        dt_range::Vector{Float64}=[1.0, 10.0], variables::Dict{String,Any}=Dict{String,Any}())
+    mechanical_csv = open_mechanical_csv(case)
+    try
+        return advance_phase(case, phase_type, t_max, initial_state, mechanical_csv, 1, mechanical_phase_name(phase_type);
+            dt_range, variables)
+    finally
+        close_mechanical_csv(mechanical_csv)
     end
 end
 

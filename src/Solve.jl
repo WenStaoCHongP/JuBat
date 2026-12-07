@@ -25,15 +25,30 @@ function Solve(case::Case; kwargs...)
         throw(ArgumentError("Use solve_thermal for pure thermal cases."))
     cycle_opt = case.opt.cycle
     if cycle_opt === nothing
-        phase_type = get(kwargs, :phase_type, nothing)::Union{Nothing,PhaseType}
-        return with_mechanical_csv(case) do mechanical_csv
-            advance_segment(case, nothing, mechanical_csv, 1, mechanical_phase_name(phase_type); kwargs...)
-        end
+        return solve_single_segment(case; kwargs...)
     end
+    return solve_cycles(case, cycle_opt; kwargs...)
+end
 
-    return with_mechanical_csv(function (mechanical_csv;
-            mechanical_seed=nothing, variables::Dict{String,Any}=Dict{String,Any}(),
-            phase_started=nothing, phase_completed=nothing)
+function solve_single_segment(case::Case;
+        return_final_state::Bool=false, phase_type::Union{Nothing,PhaseType}=nothing,
+        variables::Dict{String,Any}=Dict{String,Any}(),
+        voltage_cutoff_tolerance_s::Union{Real,Nothing}=nothing, accepted_step_callback=nothing,
+        retain_history::Bool=true)
+    mechanical_csv = open_mechanical_csv(case)
+    try
+        return advance_segment(case, nothing, mechanical_csv, 1, mechanical_phase_name(phase_type);
+            return_final_state, phase_type, variables, voltage_cutoff_tolerance_s, accepted_step_callback, retain_history)
+    finally
+        close_mechanical_csv(mechanical_csv)
+    end
+end
+
+function solve_cycles(case::Case, cycle_opt::CycleOption;
+        mechanical_seed=nothing, variables::Dict{String,Any}=Dict{String,Any}(),
+        phase_started=nothing, phase_completed=nothing)
+    mechanical_csv = open_mechanical_csv(case)
+    try
         if case.opt.czm.enabled
             case.mesh["czm"] # Enabled mechanics requires its real topology.
         end
@@ -167,7 +182,9 @@ function Solve(case::Case; kwargs...)
         end
 
         return result
-    end, case; kwargs...)
+    finally
+        close_mechanical_csv(mechanical_csv)
+    end
 end
 
 function mechanical_phase_name(phase_type)
