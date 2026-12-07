@@ -8,7 +8,7 @@ function initialize_thermal_matrices!(case::Case)
     Ni = mesh.gs.Ni
     dNdx, dNdy = mesh.gs.dNidx[:, 1:4], mesh.gs.dNidx[:, 5:8]
     wJ = mesh.gs.weight .* mesh.gs.detJ
-    Vi, Vj = mesh.element[mesh.gs.ele, :], mesh.element[mesh.gs.ele, :]
+    Vi = mesh.element[mesh.gs.ele, :]
     ele_of_gp = mesh.gs.ele
 
     # setup_thermal2D_mesh guarantees the precomputed geometry.
@@ -16,7 +16,7 @@ function initialize_thermal_matrices!(case::Case)
 
     # ========== 质量矩阵 ==========
     rho_c_weights = thermal_capacity_weights_2d(param, fks, ele_of_gp, wJ)
-    MT = Assemble(Vi, Vj, Ni, Ni, rho_c_weights, nnode)
+    MT = Assemble(Vi, Vi, Ni, Ni, rho_c_weights, nnode)
 
     # ========== 刚度矩阵（各向异性）==========
     # 在高斯点旋转得到 Kxx/Kxy/Kyy
@@ -29,10 +29,10 @@ function initialize_thermal_matrices!(case::Case)
     cxy = -k_xy .* wJ
     cyy = -k_yy .* wJ
 
-    KT_xx = Assemble(Vi, Vj, dNdx, dNdx, cxx, nnode)
-    KT_xy = Assemble(Vi, Vj, dNdx, dNdy, cxy, nnode)
-    KT_yx = Assemble(Vi, Vj, dNdy, dNdx, cxy, nnode)
-    KT_yy = Assemble(Vi, Vj, dNdy, dNdy, cyy, nnode)
+    KT_xx = Assemble(Vi, Vi, dNdx, dNdx, cxx, nnode)
+    KT_xy = Assemble(Vi, Vi, dNdx, dNdy, cxy, nnode)
+    KT_yx = Assemble(Vi, Vi, dNdy, dNdx, cxy, nnode)
+    KT_yy = Assemble(Vi, Vi, dNdy, dNdy, cyy, nnode)
 
     KT = KT_xx + KT_xy + KT_yx + KT_yy
     # 参数和最终热网格冻结后缓存于 mesh 并只读；边界处理复制 KT 后再修改。
@@ -51,11 +51,10 @@ function ThermalDistributed2D(case::Case, variables::Dict{String,<:Any})
     MT = case.mesh["thermal2D MT"]
     KT = case.mesh["thermal2D KT"]
     # ========== 载荷向量 ==========
-    FT = zeros(Float64, nnode)
     q_elem = variables["heat_source_fields"]
     q_gs = q_elem[ele_of_gp]
     coeff_f = q_gs .* wJ
-    FT .+= Assemble1D(Vi, Ni, coeff_f, nnode)
+    FT = Assemble1D(Vi, Ni, coeff_f, nnode)
 
     if case.opt.foil_collection_enabled
         foil = foil_collection_heat_components(case, variables["thermal2D element branch current"])
@@ -375,7 +374,7 @@ function ThermalDistributed2D_Ring(case::Case, variables::Dict{String,Any})
     Ni = mesh.gs.Ni
     dNdx, dNdy = mesh.gs.dNidx[:, 1:4], mesh.gs.dNidx[:, 5:8]
     wJ = mesh.gs.weight .* mesh.gs.detJ
-    Vi, Vj = mesh.element[mesh.gs.ele, :], mesh.element[mesh.gs.ele, :]
+    Vi = mesh.element[mesh.gs.ele, :]
     ele_of_gp = mesh.gs.ele
 
     # C* = param.cell.heat_Q, V* = param.cell.volume, (ρc)* = C* / V*
@@ -383,7 +382,7 @@ function ThermalDistributed2D_Ring(case::Case, variables::Dict{String,Any})
 
     # Mass matrix（网格已无量纲，直接使用 wJ）
     coeff_m = rho_c_nd .* wJ
-    MT = Assemble(Vi, Vj, Ni, Ni, coeff_m, nnode)
+    MT = Assemble(Vi, Vi, Ni, Ni, coeff_m, nnode)
 
     # Anisotropic conductivity in polar form
     gx, gy = mesh.gs.x[:, 1], mesh.gs.x[:, 2]
@@ -403,16 +402,15 @@ function ThermalDistributed2D_Ring(case::Case, variables::Dict{String,Any})
     cr = -param.cell.lambda_r .* wJ
     ct = -param.cell.lambda_t .* wJ
 
-    KT_r = Assemble(Vi, Vj, dNdr, dNdr, cr, nnode)
-    KT_t = Assemble(Vi, Vj, dNdtheta, dNdtheta, ct, nnode)
+    KT_r = Assemble(Vi, Vi, dNdr, dNdr, cr, nnode)
+    KT_t = Assemble(Vi, Vi, dNdtheta, dNdtheta, ct, nnode)
     KT = KT_r + KT_t
 
     # Load vector（热源已无量纲）
-    FT = zeros(Float64, nnode)
     q_elem = variables["heat_source_fields"]
     q_gs = q_elem[ele_of_gp]
     coeff_f = q_gs .* wJ
-    FT .+= Assemble1D(Vi, Ni, coeff_f, nnode)
+    FT = Assemble1D(Vi, Ni, coeff_f, nnode)
 
     return MT, KT, FT
 end
