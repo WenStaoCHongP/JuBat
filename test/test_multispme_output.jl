@@ -53,7 +53,7 @@ const GLOBAL_KEYS = ("cell voltage", "cell current", "temperature", "thermal2D b
 
 function check_element_outputs(c, y, vars, hist, column)
     ne = size(c.mesh["thermal2D"].element, 1)
-    temperatures = JuBat.element_nodal_mean(c.mesh["thermal2D"], JuBat.get_thermal_dofs(y,c))
+    temperatures = JuBat.ElementNodalMean(c.mesh["thermal2D"], JuBat.get_thermal_dofs(y,c))
     @test vars["cell current"] == c.opt.Current(0.0) / c.param_dim.cell.I1C
     @test vars["temperature"] == JuBat.thermal2D_volume_average_temperature(c.mesh["thermal2D"], JuBat.get_thermal_dofs(y,c))
     for e in 1:ne

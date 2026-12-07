@@ -178,7 +178,7 @@ function main()
 
     @inbounds for k in 1:nstep
         T_nodes = T_nodes_hist[:, k]
-        T_elem = JuBat.element_nodal_mean(mesh, T_nodes)
+        T_elem = JuBat.ElementNodalMean(mesh, T_nodes)
 
         # 体积平均温度
         T_vol[k] = sum(T_elem .* A_elem) / max(1e-12, A_total)

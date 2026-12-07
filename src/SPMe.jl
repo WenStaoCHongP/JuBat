@@ -160,39 +160,37 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
     mesh_sp = case.mesh["separator"]
     mesh_pe = case.mesh["positive electrode"]
     meshes = (mesh_ne, mesh_sp, mesh_pe)
-    cn = yt[case.index["negative particle surface lithium concentration"]]
-    cp = yt[case.index["positive particle surface lithium concentration"]]
-    ce = (yt[case.index["electrolyte lithium concentration in negative electrode"]],
-        yt[case.index["electrolyte lithium concentration in separator"]],
-        yt[case.index["electrolyte lithium concentration in positive electrode"]])
+    ce = (variables["electrolyte lithium concentration in negative electrode"],
+        variables["electrolyte lithium concentration in separator"],
+        variables["electrolyte lithium concentration in positive electrode"])
     ce_gs = map((mesh, c) -> sum(mesh.gs.Ni .* c[mesh.element[mesh.gs.ele, :]], dims=2), meshes, ce)
     ce_n_gs = ce_gs[1]
     all(x -> isfinite(x) && x > 0.0, ce_n_gs) ||
         throw(DomainError(ce_n_gs, "exchange current requires positive electrolyte concentration"))
-    all(x -> 0.0 < x < 1.0, cn) ||
-        throw(DomainError(cn, "inverse Butler–Volmer requires interior surface stoichiometry"))
+    all(x -> 0.0 < x < 1.0, cn_surf) ||
+        throw(DomainError(cn_surf, "inverse Butler–Volmer requires interior surface stoichiometry"))
     j0_n_gs = if ne.i0 === nothing
-        ne.k * Arrhenius(ne.Eac_k, T, param.cell.T0) .* sqrt.(cn .* (1 .- cn) .* ce_n_gs)
+        ne.k * Arrhenius(ne.Eac_k, T, param.cell.T0) .* sqrt.(cn_surf .* (1 .- cn_surf) .* ce_n_gs)
     else
-        ne.i0(ce_n_gs, cn, T)
+        ne.i0(ce_n_gs, cn_surf, T)
     end
     j0_n = IntV(j0_n_gs, meshes[1]) / ne.thickness
 
     ce_p_gs = ce_gs[3]
     all(x -> isfinite(x) && x > 0.0, ce_p_gs) ||
         throw(DomainError(ce_p_gs, "exchange current requires positive electrolyte concentration"))
-    all(x -> 0.0 < x < 1.0, cp) ||
-        throw(DomainError(cp, "inverse Butler–Volmer requires interior surface stoichiometry"))
+    all(x -> 0.0 < x < 1.0, cp_surf) ||
+        throw(DomainError(cp_surf, "inverse Butler–Volmer requires interior surface stoichiometry"))
     j0_p_gs = if pe.i0 === nothing
-        pe.k * Arrhenius(pe.Eac_k, T, param.cell.T0) .* sqrt.(cp .* (1 .- cp) .* ce_p_gs)
+        pe.k * Arrhenius(pe.Eac_k, T, param.cell.T0) .* sqrt.(cp_surf .* (1 .- cp_surf) .* ce_p_gs)
     else
-        pe.i0(ce_p_gs, cp, T)
+        pe.i0(ce_p_gs, cp_surf, T)
     end
     j0_p = IntV(j0_p_gs, meshes[3]) / pe.thickness
     all(x -> isfinite(x) && x > 0.0, (j0_n, j0_p)) ||
         throw(DomainError((j0_n, j0_p), "invalid electrode-average exchange current density"))
-    u_n = ne.U(cn) + (T - param.cell.T0) * ne.dUdT(cn)
-    u_p = pe.U(cp) + (T - param.cell.T0) * pe.dUdT(cp)
+    u_n = ne.U(cn_surf) + (T - param.cell.T0) * ne.dUdT(cn_surf)
+    u_p = pe.U(cp_surf) + (T - param.cell.T0) * pe.dUdT(cp_surf)
     layers = (ne, param.SP, pe)
     kappa_ne_av, kappa_sp_av, kappa_pe_av = map(layers, meshes, ce_gs) do layer, mesh, c
         kappa_gs = param.EL.kappa(c, T) * layer.eps^layer.brugg
@@ -210,8 +208,6 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
 
     dphi_e = 2.0 * T * (1 - tplus) * (ce_p_av - ce_n_av) / param.EL.ce0 - I_app * R_EL - dphi_S
     V_cell = u_p - u_n + eta_p - eta_n + dphi_e
-    variables["negative particle surface lithium concentration"] = cn_surf
-    variables["positive particle surface lithium concentration"] = cp_surf
     variables["cell voltage"] = V_cell[1]
     variables["negative electrode exchange current density"] = j0_n
     variables["positive electrode exchange current density"] = j0_p

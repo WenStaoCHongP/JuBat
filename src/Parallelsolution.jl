@@ -219,7 +219,7 @@ end
 # ========================================================================
 
 """
-	solve_branch_currents(case, variables, t, I_total, areas, Te_prev, x_prev; yt_chem, electrical)
+	solve_branch_currents(case, variables, t, I_total, areas, T_e, x_prev; yt_chem, electrical)
 
 非线性分流求解器。活动集仅由电子连接状态确定，所有连接支路共同等压，允许反向均衡电流。
 
@@ -239,7 +239,7 @@ end
 - `t`: 时间
 - `I_total`: 总电流（无量纲）
 - `areas`: 各单元面积
-- `Te_prev`: 各单元温度
+- `T_e`: 各单元温度
 - `x_prev`: 上一步的电流分配（可选）
 - `yt_chem`: 各支路电化学状态（必需，长度与单元数一致）
 
@@ -248,7 +248,7 @@ end
 - `I_e`: 各单元电流
 - `V`: 有效公共端电压；全断路零流时 NaN。
 """
-function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Float64},Float64}}, t::Float64, I_total::Float64, areas::Vector{Float64}, Te_prev::Vector{Float64}, x_prev::Union{Nothing,Vector{Float64}}=nothing; yt_chem, electrical)
+function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Float64},Float64}}, t::Float64, I_total::Float64, areas::Vector{Float64}, T_e::Vector{Float64}, x_prev::Union{Nothing,Vector{Float64}}=nothing; yt_chem, electrical)
 	ne = length(areas)
 	area_sum = sum(areas)
 	all(x -> isfinite(x) && x > 0.0, areas) && isfinite(area_sum) && area_sum > 0.0 ||
@@ -299,14 +299,14 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 	coeffs = Vector{NamedTuple{(:C1,:C2,:alpha_p,:alpha_n,:C5)}}(undef, ne)
 	for e in 1:ne
 		yt_e = yt_chem[e]
-		coeffs[e] = compute_element_coefficients(case, yt_e, Te_prev[e])
+		coeffs[e] = compute_element_coefficients(case, yt_e, T_e[e])
 		if case.opt.mechanicalmodel == "full"
 			# Same fixed-state particle-stress voltage as Mechanicaloutput.
 			# It is independent of trial current, so dV/dI is unchanged.
 			cn = yt_e[case.index["negative particle lithium concentration"]]
 			cp = yt_e[case.index["positive particle lithium concentration"]]
-			sn = Calstressdisp(case.param.NE, case.mesh["negative particle"], cn, Te_prev[e])[2]::Float64
-			sp = Calstressdisp(case.param.PE, case.mesh["positive particle"], cp, Te_prev[e])[2]::Float64
+			sn = Calstressdisp(case.param.NE, case.mesh["negative particle"], cn, T_e[e])[2]::Float64
+			sp = Calstressdisp(case.param.PE, case.mesh["positive particle"], cp, T_e[e])[2]::Float64
 			C1 = coeffs[e].C1 - (2/3)*sp*case.param.PE.Omega + (2/3)*sn*case.param.NE.Omega
 			coeffs[e] = merge(coeffs[e], (; C1))
 		end
@@ -320,11 +320,11 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 	all_disconnected = !any(connected_mask)
 	all_disconnected && I_total != 0.0 && error("all electronic branches are disconnected under nonzero applied current")
 	if all_disconnected
-		(all(isfinite, Te_prev) && minimum(Te_prev) > 0.0) || error(
-			"solve_branch_currents: 全失活静置诊断拒绝非法温度（NaN/非正绝对温度），Te_prev 最小值=$(if isempty(Te_prev)
+		(all(isfinite, T_e) && minimum(T_e) > 0.0) || error(
+			"solve_branch_currents: 全失活静置诊断拒绝非法温度（NaN/非正绝对温度），T_e 最小值=$(if isempty(T_e)
 				NaN
 			else
-				minimum(Te_prev)
+				minimum(T_e)
 			end)")
 	end
 

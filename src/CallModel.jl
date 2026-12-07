@@ -90,11 +90,7 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     # 2) 使用缓存的元素面积（网格不变量）
     areas = case.mesh["thermal2D element area"]
     
-    Te_prev = zeros(Float64, ne)
-    @inbounds for e in 1:ne
-        nds = mesh_th.element[e, :]
-        Te_prev[e] = sum(T_nodes[nds]) / length(nds)
-    end
+    T_e = ElementNodalMean(mesh_th, T_nodes)
     # 3) 分流求解（获取 I_e）
     # 使用与 SPMe 变量一致的电流无量纲尺度（param.scale.I_typ）
     I_applied = case.opt.Current(t * case.param.scale.t0)
@@ -107,12 +103,13 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
 
     t_branch_ns = time_ns()
     electrical = electrical_resistance_data(case, mech)
-    variables, I_e, Vc = solve_branch_currents(case, variables, t, I_total, areas, Te_prev, nothing;
+    variables, I_e, Vc = solve_branch_currents(case, variables, t, I_total, areas, T_e, nothing;
         yt_chem=yt_chem, electrical=electrical)
     t_branch_s = (time_ns() - t_branch_ns) * 1e-9
 
     # active_elements：电子连接且实际参与分流的支路索引。
-    variables["active_elements"] = Float64.(findall(==(1.0), variables["thermal2D active_mask"]))
+    active_idx = findall(==(1.0), variables["thermal2D active_mask"])
+    variables["active_elements"] = Float64.(active_idx)
     
     # 4) 并行求解每个单元的SPMe（使用线程本地精简工作区）
     M_elems = Vector{SparseMatrixCSC{Float64,Int64}}(undef, ne)
@@ -129,7 +126,7 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     Threads.@threads for e in 1:ne
         tid = Threads.threadid()
         ws_e = ws_pool[tid]
-        M_e, K_e, F_e, vars_e = SPMe(case, yt_chem[e], t; e=e, I_e=I_e[e], T_e=Te_prev[e],jacobi=jacobi, workspace=ws_e)
+        M_e, K_e, F_e, vars_e = SPMe(case, yt_chem[e], t; e=e, I_e=I_e[e], T_e=T_e[e],jacobi=jacobi, workspace=ws_e)
         M_elems[e] = M_e
         K_elems[e] = K_e
         F_elems[e] = vec(F_e)
@@ -145,9 +142,10 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     # 6) 计算逐单元热源（调用 ThermalDistributed.jl 中的统一函数)
     t_thermal_ns = time_ns()
     t_czm_model_s = 0.0
-    if case.opt.czm.enabled == true && haskey(case.mesh, "czm")
-        t_czm_ns = time_ns()
-        variables = compute_heat_sources(case, variables, variables_elems, I_e, Te_prev, areas; electrical=electrical)
+    record_czm_summary = case.opt.czm.enabled
+    record_czm_summary && (t_czm_ns = time_ns())
+    variables = compute_heat_sources(case, variables, variables_elems, I_e, T_e, areas; electrical=electrical)
+    if record_czm_summary
         t_czm_model_s = (time_ns() - t_czm_ns) * 1e-9
         # 记录 CZM 摘要统计
         length(mech.damage_states)==length(case.mesh["czm"].cohesive_elements) || throw(DimensionMismatch("CZM summary damage count"))
@@ -164,8 +162,6 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
         variables["czm δ_max_eff"] = [maximum(δ_max_eff_vals)]
         variables["czm δ_mean_n"] = [mean(δ_max_n_vals)]
         variables["czm n_fractured"] = [Float64(stats.n_fractured)]
-    else
-        variables = compute_heat_sources(case, variables, variables_elems, I_e, Te_prev, areas; electrical=electrical)
     end
 
     # 保存辅助变量（用于调试）；M0：体积平均改用 NE/PE 对应 particle 径向网格
@@ -228,7 +224,6 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     all(isfinite, V0) || error("non-finite local electrochemical voltage")
     variables["thermal2D electrochemical voltage"] = V0
     Vterminal = fill(NaN, ne)
-    active_idx = findall(==(1.0), variables["thermal2D active_mask"])
     if !isempty(active_idx)
         for e in active_idx
             Vterminal[e] = V0[e] - variables["thermal2D collector voltage drop"][e] -

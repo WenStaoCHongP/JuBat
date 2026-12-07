@@ -165,7 +165,7 @@ function run_distributed2d_result()
 
     @inbounds for k in eachindex(t)
         T_nodes = T_nodes_hist[:, k]
-        T_elem = JuBat.element_nodal_mean(mesh, T_nodes)
+        T_elem = JuBat.ElementNodalMean(mesh, T_nodes)
         T_vol[k] = sum(T_elem .* A_elem) / max(1e-12, sum(A_elem))
         # 注意：A_elem 是无量纲面积 (dA* = dA/L²)，需要乘以 L² 转换为物理面积
         P_internal[k] = sum(q_phys_hist[:, k] .* A_elem) * H * scale_L^2

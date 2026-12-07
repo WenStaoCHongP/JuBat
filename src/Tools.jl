@@ -86,11 +86,11 @@ function compute_separation(
 end
 
 """
-    element_nodal_mean(mesh, nodal_values)
+    ElementNodalMean(mesh, nodal_values)
 
 Compute element-wise arithmetic mean from nodal field values.
 """
-function element_nodal_mean(mesh::Mesh, nodal_values::AbstractVector{<:Real})
+function ElementNodalMean(mesh::Mesh, nodal_values::AbstractVector{<:Real})
     ne = size(mesh.element, 1)
     out = zeros(Float64, ne)
     @inbounds for e in 1:ne

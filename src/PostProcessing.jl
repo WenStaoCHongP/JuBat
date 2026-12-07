@@ -110,7 +110,7 @@ function PostProcessing(case::Case, variables::Dict{String, Union{Array{Float64}
         T_elem_hist = zeros(Float64, ne, n_t)
         for ti in 1:n_t
             T_nodes_t = variables["thermal2D temperature at nodes"][:, ti]
-            T_elem_hist[:, ti] = element_nodal_mean(mesh_th, T_nodes_t)
+            T_elem_hist[:, ti] = ElementNodalMean(mesh_th, T_nodes_t)
         end
         result["thermal2D temperature [K]"] = T_elem_hist .* T_ref
 
