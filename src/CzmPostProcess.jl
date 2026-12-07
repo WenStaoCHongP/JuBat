@@ -131,7 +131,7 @@ function check_cycle_gp_history(gp_states::Matrix{DamageState}, n_elements::Int)
         "GP and element damage history lengths differ"))
     # The cohesive assembler uses NCweight(order), whose order is the number
     # of points (2–5). The actual GP shape supplies this existing rule.
-    weights = NCweight(size(gp_states,2))[1]
+    weights, points = NCweight(size(gp_states, 2))
     for s in gp_states
         all(isfinite,(s.D,s.D_visc,s.δ_max_n,s.δ_max_t,s.δ_max_eff,s.accumulated_damage)) &&
             0.0 <= s.D_visc <= s.D <= 1.0 &&
@@ -144,7 +144,7 @@ function check_cycle_gp_history(gp_states::Matrix{DamageState}, n_elements::Int)
             throw(ArgumentError("noncanonical GP saturation history"))
         end
     end
-    return weights
+    return weights, points
 end
 
 """
@@ -160,7 +160,7 @@ function accumulate_cycle_damage!(ms::MechState, cycle_damage_increment::Float64
     cycle_damage_increment == 0.0 && return ms
     ms.gp_damage_states === nothing && throw(ArgumentError(
         "nonzero cycle damage increment requires real GP history"))
-    weights = check_cycle_gp_history(ms.gp_damage_states,length(ms.damage_states))
+    weights, _ = check_cycle_gp_history(ms.gp_damage_states,length(ms.damage_states))
     new_gp = clone_damage_states(ms.gp_damage_states)
     for s in new_gp
         if !s.fractured

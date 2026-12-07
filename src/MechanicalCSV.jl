@@ -86,10 +86,10 @@ function prepare_mechanical_csv_step(case, mech::MechState, stress;
     if gp === nothing
         mech.mechanics_initialized && throw(ArgumentError("initialized mechanics lacks required GP history"))
     else
-        weights, points = NCweight(mesh.czm_submesh.mesh_bonded.gs.order)
-        size(gp) == (n_elements, length(points)) ||
+        order = mesh.czm_submesh.mesh_bonded.gs.order
+        size(gp) == (n_elements, order) ||
             throw(DimensionMismatch("mechanical CSV GP history differs from its mesh quadrature"))
-        check_cycle_gp_history(gp, n_elements)
+        weights, points = check_cycle_gp_history(gp, n_elements)
         if mech.mechanics_initialized
             aggregate = aggregate_gp_damage_states(gp, weights)
             all(i -> aggregate[i].D == mech.damage_states[i].D &&
@@ -128,9 +128,9 @@ function prepare_mechanical_csv_step(case, mech::MechState, stress;
             (result.separation_n[e] * scale.δ_czm, result.separation_t[e] * scale.δ_czm,
                 result.traction_n[e] * scale.σ_czm, result.traction_t[e] * scale.σ_czm)
         elseif response !== nothing
-            dn, dt = separations[e]
-            tn, tt = tractions[e]
-            (dn * scale.δ_czm, dt * scale.δ_czm, tn * scale.σ_czm, tt * scale.σ_czm)
+            δ_n, δ_t = separations[e]
+            T_n, T_t = tractions[e]
+            (δ_n * scale.δ_czm, δ_t * scale.δ_czm, T_n * scale.σ_czm, T_t * scale.σ_czm)
         else
             blank_response
         end
