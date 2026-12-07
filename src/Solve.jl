@@ -276,15 +276,6 @@ function Solve(case::Case; kwargs...)
                     else
                         println("\n[Solve] 初始化完成: 端电压未定义（全电子断路、零总流）, t_end=$(t_end * case.param.scale.t0)")
                     end
-                    # 持久化热场（跨 CallModel 迭代携带）
-                    T_nodes_carry = if multi_spme_enabled
-                        T_nodes_initial = step_variables["thermal2D temperature at nodes"]
-                        T_nodes_initial = vec(T_nodes_initial)
-                        copy(T_nodes_initial)
-                    else
-                        Float64[]
-                    end
-
                     # 相位初态的宏观应力仅在已继承有效力学解时输出。
                     macro_stress_active = czm_active && (case.opt.czm.j2_plasticity || !(case.opt.czm.geo_nonlinear || case.opt.czm.winding_prestress))
                     initial_macro_stress = if macro_stress_active && mech.mechanics_initialized
@@ -524,11 +515,6 @@ function Solve(case::Case; kwargs...)
                             else
                                 (nothing, nothing)
                             end
-                            prepared_T_nodes = if multi_spme_enabled
-                                get_thermal_dofs(candidate.y,case)
-                            else
-                                T_nodes_carry
-                            end
                             if record_history
                                 v_next = retain_history ? v+1 : 2
                                 Variable_update!(variables["history"],output_variables,v_next;debug_coupling=case.opt.debug_coupling)
@@ -536,7 +522,6 @@ function Solve(case::Case; kwargs...)
                             end
                             variables["accepted"]=candidate
                             prepared_csv === nothing || publish_mechanical_csv_step!(mechanical_csv, prepared_csv.tables)
-                            T_nodes_carry=prepared_T_nodes
                             K_old=prepared_K_old; F_old=prepared_F_old
                             left_contact_damage=prepared_contact_damage
                             left_sources=prepared_sources
@@ -599,8 +584,8 @@ function Solve(case::Case; kwargs...)
 
                     # 附加热相关历史数据
                     if case.opt.per_element_spme && case.opt.thermalmodel == "distributed2D"
-                        T_ref = case.param_dim.scale.T_ref
-                        solve_result["thermal2D final temperature at nodes [K]"] = T_nodes_carry .* T_ref
+                        solve_result["thermal2D final temperature at nodes [K]"] =
+                            solve_result["thermal2D temperature at nodes [K]"][:, end]
                         solve_result["thermal2D nodes xy [m]"] = case.mesh["thermal2D"].node .* case.param.scale.L
                     end
                     print("finish the simulation\n")
