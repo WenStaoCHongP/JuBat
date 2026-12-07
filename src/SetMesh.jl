@@ -688,22 +688,14 @@ function ShapeFunction2D(element::Matrix{Int64}, type::String, node::Matrix{Floa
         Ni = zeros(Float64, total_gs, nnode_ele)
         dNidx = zeros(Float64, total_gs, nnode_ele * 2)
         for g in 1:total_gs
-            xi_g  = xi[g,1]; eta_g = xi[g,2]
-            Nloc = 0.25 * [(1 - xi_g)*(1 - eta_g);
-                           (1 + xi_g)*(1 - eta_g);
-                           (1 + xi_g)*(1 + eta_g);
-                           (1 - xi_g)*(1 + eta_g)]
-            dN_dxi = 0.25 * [-(1 - eta_g)    -(1 - xi_g);
-                              (1 - eta_g)    -(1 + xi_g);
-                              (1 + eta_g)     (1 + xi_g);
-                             -(1 + eta_g)     (1 - xi_g)]
+            Nloc, dNdxi = LagrangeBasis(type, 2, xi[g, 1:2])
             e = ele_map[g]
             sctr = element[e, :]
             x_e = node[sctr, 1:2]
-            J = transpose(dN_dxi) * x_e
+            J = dNdxi * x_e
             invJ = inv(J)
-            dN_dx = dN_dxi * transpose(invJ)
-            Ni[g, :] = vec(Nloc)'
+            dN_dx = transpose(dNdxi) * transpose(invJ)
+            Ni[g, :] = Nloc
             dNidx[g, 1:4] = dN_dx[:,1]'
             dNidx[g, 5:8] = dN_dx[:,2]'
         end
