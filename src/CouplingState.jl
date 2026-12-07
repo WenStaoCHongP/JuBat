@@ -156,10 +156,10 @@ function compute_boundary_edge_cache(mesh, is_outer)
     return BoundaryEdgeCache(edges, L_edge)
 end
 
-function require_mechanical_load_history(ms::MechState)
-    ms.mechanics_initialized && ms.last_eigenstrain===nothing &&
+function require_mechanical_load_history(mech::MechState)
+    mech.mechanics_initialized && mech.last_eigenstrain===nothing &&
         throw(ArgumentError("initialized mechanics lacks successful eigenstrain history"))
-    return ms.last_eigenstrain
+    return mech.last_eigenstrain
 end
 
 """
@@ -278,16 +278,12 @@ function compute_czm_strain_inputs(case, variables, T_nodes)
     end
 
     dT_czm = zeros(ne_czm)
-    for e in 1:ne_czm
-        dT_czm[e] = dT_thermal[thermal_elem_map[e]]
-    end
-
-    # ---- Δsoc 通过 thermal_elem_map（element direct lookup） ----
     Δsoc_p_czm = zeros(ne_czm)
     Δsoc_n_czm = zeros(ne_czm)
 
     for e in 1:ne_czm
         e_th = thermal_elem_map[e]
+        dT_czm[e] = dT_thermal[e_th]
         mt = submesh.material_type[e]
         if mt == :PE
             Δsoc_p_czm[e] = soc_p_thermal[e_th] - param.PE.cs0
@@ -337,19 +333,16 @@ function update_czm_damage!(case, mech::MechState, y; czm_workspace::CZMWorkspac
     end
     variables = Dict("thermal2D element soc_n" => soc_n, "thermal2D element soc_p" => soc_p)
     strain_in = compute_czm_strain_inputs(case, variables, T_nodes)
-    dT_elem = strain_in.dT_czm
-    Δsoc_n_elem = strain_in.Δsoc_n_czm
-    Δsoc_p_elem = strain_in.Δsoc_p_czm
 
     # 外力向量（一般为零）
     ndof = 2 * size(czm_mesh.node, 1)
     F_ext = zeros(Float64, ndof)
 
-    load = MechanicalLoad(czm_mesh; dT=dT_elem, Δsoc_n=Δsoc_n_elem,
-        Δsoc_p=Δsoc_p_elem, F_ext=F_ext, dt_seconds=dt_seconds,
+    load = MechanicalLoad(czm_mesh; dT=strain_in.dT_czm, Δsoc_n=strain_in.Δsoc_n_czm,
+        Δsoc_p=strain_in.Δsoc_p_czm, F_ext=F_ext, dt_seconds=dt_seconds,
         sample_time_seconds=sample_time_seconds)
 
-    # 初始化位移与配置由 ms/czm_opt 携带；粘性系数按实际经过的物理秒数计算。
+    # 初始化位移与配置由 mech/czm_opt 携带；粘性系数按实际经过的物理秒数计算。
     geo_nl = czm_opt.geo_nonlinear
     prestress = nothing
     if czm_opt.winding_prestress

@@ -318,9 +318,6 @@ function create_element_workspace(case::Case)
         ws["czm D_max"] = 0.0
         ws["czm D_mean"] = 0.0
         ws["czm n_fractured"] = 0.0
-        if haskey(case.mesh, "czm")
-            ws["czm damage"] = zeros(Float64, length(case.mesh["czm"].cohesive_elements), 1)
-        end
     end
 
     return ws
