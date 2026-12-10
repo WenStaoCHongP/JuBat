@@ -222,3 +222,34 @@ function PostProcessing(case::Case, variables::Dict{String, Union{Array{Float64}
     end
     return result
 end
+
+function PostProcessing(case::Case, variables, v, timing_totals, timing_call_count)
+    solve_result = PostProcessing(case, variables, v)
+    # 汇总耗时统计（用于识别主要瓶颈）
+    timing_total = timing_totals["spme"] + timing_totals["branch"] + timing_totals["thermal"] + timing_totals["czm"]
+
+    stages = (("spme", "SPMe solve", "SPMe solve"),
+        ("branch", "branch solver", "Branch solver"),
+        ("thermal", "thermal distributed", "Thermal distributed"),
+        ("czm", "CZM model", "CZM model"))
+    for (key, label, _) in stages
+        solve_result["timing $label total [s]"] = timing_totals[key]
+    end
+    for (key, label, _) in stages
+        solve_result["timing $label avg [ms]"] = 1000.0 * timing_totals[key] / timing_call_count
+    end
+    solve_result["timing CallModel calls"] = Float64(timing_call_count)
+    for (key, label, _) in stages
+        solve_result["timing $label ratio [%]"] = timing_total > 0 ? 100.0 * timing_totals[key] / timing_total : 0.0
+    end
+
+    if case.opt.debug_coupling
+        println("\n[Solve-Timing] CallModel 阶段累计耗时（用于优化定位）")
+        println("  calls = $(timing_call_count)")
+        for (key, label, caption) in stages
+            @printf("  %-21s: %.3f s (%.2f%%), avg %.3f ms/call\n", caption,
+                timing_totals[key], solve_result["timing $label ratio [%]"], solve_result["timing $label avg [ms]"])
+        end
+    end
+    return solve_result
+end
