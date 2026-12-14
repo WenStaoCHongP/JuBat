@@ -95,6 +95,8 @@ Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`th
 
 摩擦模式保留三条圈内隔膜界面及 Φ 重叠段的双侧自由度。接触按参考构形中的节点对计算，允许张开、闭合和小滑移。法向使用增广约束，切向使用 Coulomb 黏滑返回。`kn`、`kt` 按相邻层厚与弹性刚度自动设定，算法收敛容差按最薄参与层厚的 `1e-6` 计。接受态 `MechState.separator_contact` 按 `mesh.contact_pairs` 顺序保存 `gap`、`pressure`、`tangential_traction`、`tangential_displacement` 和 `status`（`:open`、`:stick` 或 `:slip`）。间隙与位移乘 `scale.L` 转为 m，压力与牵引乘 `scale.σ_czm` 转为 Pa。续算时须保留该历史。箔–涂层四个内聚面和热单元映射沿用原有定义，摩擦接触只进入力学残差。[接触本构与参数适用范围](Theory/04_CZM.md#30d-隔膜接触与摩擦)
 
+隔膜摩擦接触的单步试验可用 `JuBat.solve_czm_step(mesh, param, ms; czm, exact_separator_restart=true)`。仅支持 `basic` 和 `gp_basic`。首轮预测不变，更新法向乘子后沿用上一轮平衡位移，直接重组精确方程，跳过活动集预测。该选项在默认边界的 5 K 升温算例中出现过不收敛，故默认关闭。`Solve(case)` 保持原算法。
+
 两种模式的隔膜–电极物理界面计数相同。跨匝 SP–PE 界面记到外一匝的 PE，因此第一圈每角段有 3 个面段，第二圈起的 Φ 重叠部分每角段有 4 个。若总共有 `N` 个角段且第一整圈有 `nθ` 个角段，面段总数为 `3N + (N - nθ)`。摩擦模式下，每条圈内界面有 `N + 1` 对节点，跨匝重叠链有 `N - nθ + 1` 对节点。合并模式通过共享节点传力。
 
 `setup_thermal2D_mesh` 默认在两种力学模式下都合并热网格的跨匝 Φ 节点，两侧热单元共享边上的温度自由度。卷绕层的等效径向导热率由各材料层的厚度占比和串联热阻计算。摩擦开度、压力和滑移不会进入当前导热矩阵，热模型仍按原有连续传热计算。`use_merged=false` 是独立的热网格选项。[热网格](src/Jellyrollmodel.jl) · [材料导热率](src/Materialmatrix.jl) · [热学装配](src/ThermalDistributed.jl)

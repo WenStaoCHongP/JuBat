@@ -5,7 +5,10 @@ include("CzmSplitEvents.jl")
 include("CzmSolveArcLength.jl")
 
 """
-    solve_czm_step(czm_mesh, param, ms; czm)
+    solve_czm_step(czm_mesh, param, ms; czm, exact_separator_restart=false)
+
+实验选项 exact_separator_restart=true 仅用于隔膜摩擦接触 basic/gp_basic 的单步对照。
+法向乘子更新后，在上一轮平衡位移直接组装精确方程，跳过活动集预测。默认保持原算法。
 
 czm 是含 workspace/options/load/prestress/boundary/bc_dofs/bc_vals 的入口 NamedTuple；
 边界及自由度在实际调用入口解析一次，求解与目标校正只读复用。
@@ -15,11 +18,16 @@ load.F_ext 为二维单位高度节点力的无量纲向量：物理 N/m 除 σ_
 均为实际物理秒；load.sample_time_seconds 为全局物理采样秒数，不是候选发布时刻。
 此接口不按数值大小猜测或转换单位，纯外力调用须显式提供三组零热化场。
 """
-function solve_czm_step(czm_mesh::CohesiveMesh, param::Params, ms::MechState; czm)
+function solve_czm_step(czm_mesh::CohesiveMesh, param::Params, ms::MechState;
+        czm, exact_separator_restart::Bool=false)
     czm_opt, czm_workspace = czm.options, czm.workspace
     prestress, boundary = czm.prestress, czm.boundary
     validate_separator_options(czm_opt)
     check_separator_mesh(czm_mesh, czm_opt)
+    if exact_separator_restart && (czm_mesh.separator_interface !== :frictional ||
+            lowercase(czm_opt.iter_method) == "load_substep")
+        throw(ArgumentError("exact_separator_restart requires frictional basic or gp_basic"))
+    end
     length(ms.u_prev)==2size(czm_mesh.node,1) || throw(DimensionMismatch("CZM displacement length"))
     all(isfinite,ms.u_prev) || throw(ArgumentError("non-finite CZM displacement"))
     check_separator_contact_history(czm_mesh, ms, czm_opt)
@@ -37,7 +45,7 @@ function solve_czm_step(czm_mesh::CohesiveMesh, param::Params, ms::MechState; cz
         "radial_slide requires geo_nonlinear=false"))
     boundary.coordinates == czm_mesh.node || throw(ArgumentError(
         "mechanical boundary coordinates differ from solver mesh"))
-    result = _solve_czm_step_impl(czm_mesh,param,ms;czm)
+    result = _solve_czm_step_impl(czm_mesh, param, ms; czm, exact_separator_restart)
     result.converged && (ms.mechanics_initialized=true)
     return result
 end
@@ -116,11 +124,12 @@ function replay_czm_step_snapshot(path::String)
 end
 
 """
-    _solve_czm_step_impl(czm_mesh, param, ms; czm) -> CZMResult
+    _solve_czm_step_impl(czm_mesh, param, ms; czm, exact_separator_restart) -> CZMResult
 
 CZM 单步统一入口。演化状态在 `ms::MechState` 上收敛提交；失败不触碰。
 """
-function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechState; czm)
+function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechState;
+        czm, exact_separator_restart::Bool=false)
     load, czm_opt, czm_workspace = czm.load, czm.options, czm.workspace
     prestress, boundary = czm.prestress, czm.boundary
     bc_dofs, bc_vals = czm.bc_dofs, czm.bc_vals
@@ -157,7 +166,7 @@ function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechSta
 
     result = try
         if czm_mesh.separator_interface === :frictional
-            solve_czm_separator_step(czm_mesh, param, ms; czm, visc_beta)
+            solve_czm_separator_step(czm_mesh, param, ms; czm, visc_beta, exact_separator_restart)
         elseif method == "load_substep"
             czm, initial = prepare_czm_solver_variables(czm_mesh, param, ms, load,
                 deepcopy(czm_opt); czm_workspace, visc_beta, prestress, boundary, bc_dofs, bc_vals)
@@ -195,7 +204,8 @@ function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechSta
     return result
 end
 
-function solve_czm_separator_step(czm_mesh::CohesiveMesh, param::Params, ms::MechState; czm, visc_beta)
+function solve_czm_separator_step(czm_mesh::CohesiveMesh, param::Params, ms::MechState;
+        czm, visc_beta, exact_separator_restart::Bool=false)
     czm_workspace, options = czm.workspace, czm.options
     contact = prepare_separator_contact(czm_mesh, param, czm_workspace.plane_assumption,
         ms.separator_contact, options.friction_mu)
@@ -219,10 +229,11 @@ function solve_czm_separator_step(czm_mesh::CohesiveMesh, param::Params, ms::Mec
         result = if use_substeps
             newton_raphson_czm(czm_mesh, param, ms, initial; czm=solver, commit_to=staged)
         else
-            # A new multiplier uses the last augmentation's exact tractions
-            # as its predictor. Accepted time-step history remains unchanged.
-            active = warm_start === nothing ? nothing : SeparatorActivePredictor(contact.state)
-            solve_czm_basic_step(czm_mesh, param, ms, initial; czm=solver, commit_to=staged, active)
+            # Keep the previous equilibrium displacement in both modes. The experimental
+            # restart skips traction prediction after each multiplier update.
+            active = warm_start === nothing || exact_separator_restart ? nothing : SeparatorActivePredictor(contact.state)
+            solve_czm_basic_step(czm_mesh, param, ms, initial; czm=solver, commit_to=staged,
+                active, multiplier_updated=warm_start !== nothing)
         end
         total_iterations += result.iterations
         result.iterations = total_iterations

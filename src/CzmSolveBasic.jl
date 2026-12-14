@@ -1,6 +1,6 @@
 function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
         ms::MechState, initial; czm::CZMVariables, commit_to::MechState=ms,
-        active::Union{Nothing,SeparatorActivePredictor}=nothing)
+        active::Union{Nothing,SeparatorActivePredictor}=nothing, multiplier_updated::Bool=false)
         czm.separator_contact !== nothing && commit_to === ms && throw(ArgumentError(
             "frictional separator contact must advance via solve_czm_step"))
         nnode = size(czm_mesh.node, 1)
@@ -60,7 +60,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
 
             R_norm = norm(R)
             failure_R_norm = R_norm
-            if contact !== nothing && active === nothing &&
+            if !multiplier_updated && contact !== nothing && active === nothing &&
                advance_separator_predictor!(contact, R_norm, czm.options.tol, iter)
                 if iter == 1
                     initial_smoothing = contact.smoothing_force
