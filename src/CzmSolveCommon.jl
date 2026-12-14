@@ -136,7 +136,7 @@ function solve_equilibrated(K_bc::SparseMatrixCSC{Float64, Int64}, R_bc::Vector{
 end
 
 """
-    backtrack_line_search!(evaluate, u, Δu, R_norm_current; czm, max_halvings=8, solve_correction=nothing, contact_system=nothing)
+    backtrack_line_search!(evaluate, u, Δu, R_norm_current; czm, max_halvings=8, solve_correction=nothing, contact_system=nothing, limit_contact=false)
 
 回溯线搜索（零化式 BC 残差）；装配由调用算法的 evaluate 闭包提供。
 返回 (u_new, R_new_norm, accepted, α_used, assembly)。
@@ -152,7 +152,7 @@ accepted 时 assembly = 被接受试探点的 (K_total, f_int, separations, trac
 返回的残差仍是试探点的力残差范数。
 """
 function backtrack_line_search!(evaluate, u, Δu, R_norm_current;
-        czm, max_halvings::Int=8, solve_correction=nothing, contact_system=nothing)
+        czm, max_halvings::Int=8, solve_correction=nothing, contact_system=nothing, limit_contact=false)
     α = 1.0
     merit_current = solve_correction === nothing ? R_norm_current : norm(Δu)
     for trial in 1:max_halvings
@@ -172,6 +172,15 @@ function backtrack_line_search!(evaluate, u, Δu, R_norm_current;
             norm(solve_correction(R_trial))
         end
         if merit < merit_current
+            if limit_contact
+                # PorePy's global search sets the upper bound for local constraints.
+                # Reassemble a shortened step within the original trial budget.
+                weight = separator_constraint_weight(czm, u, u_trial)
+                if weight < 1.0
+                    α *= weight
+                    continue
+                end
+            end
             return u_trial, R_trial_norm, true, α,
                 (K_trial, f_int_trial, sep_trial, trac_trial)
         end
@@ -187,6 +196,86 @@ function backtrack_line_search!(evaluate, u, Δu, R_norm_current;
         end
     end
     return u, R_norm_current, false, 0.0, nothing
+end
+
+# PorePy ContactIndicators and ConstraintLineSearch (0ee933fc), adapted to
+# fixed normal multipliers and the accepted-to-trial slip path in JuBat.
+function separator_constraint_indicator(contact, i, gap, slip, sliding)
+    kn, kt = contact.stiffness[i]
+    p = contact.multiplier[i] - kn*gap
+    sliding || return p
+    p > 0 || return 0.0
+    old = contact.previous[i]
+    fraction, _ = separator_reclosure_fraction(gap, old)
+    τ = old.tangential_traction + kt*(fraction*(slip - old.tangential_displacement))
+    return abs(τ) - contact.mu*p
+end
+
+# Limit changes of contact branch, not the residual or the physical time step.
+# Read u directly: a rejected trial may already have overwritten contact.state.
+function separator_constraint_weight(czm, u, endpoint)
+    contact = czm.separator_contact
+    pairs = czm.workspace.mesh.contact_pairs
+    moment = 0.0
+    for (i, pair) in enumerate(pairs)
+        g, s = separator_contact_displacement(pair, u)
+        kn, kt = contact.stiffness[i]
+        old = contact.previous[i]
+        fraction, _ = separator_reclosure_fraction(g, old)
+        estimate = hypot(contact.multiplier[i], old.tangential_traction) +
+            hypot(kn*g, kt*(fraction*(s - old.tangential_displacement)))
+        moment += clamp(estimate, 1e-8, 1e8)^5
+    end
+    scale = (moment / length(pairs))^0.2
+    α = 1.0
+    for sliding in (false, true)
+        sliding && iszero(contact.mu) && break
+        tol = 0.3 * scale
+        for pass in 1:10
+            bound = α
+            for (i, pair) in enumerate(pairs)
+                g, s = separator_contact_displacement(pair, u)
+                ge, se = separator_contact_displacement(pair, endpoint)
+                dg, ds = ge - g, se - s
+                a = separator_constraint_indicator(contact, i, g, s, sliding)
+                b = separator_constraint_indicator(contact, i, g + α*dg, s + α*ds, sliding)
+                abs(b) > tol + 8eps(max(abs(a), scale)) && a*b < -1e-8 * scale^2 || continue
+                if sliding
+                    # Nonlinear reclosure and absolute shear. Bracket the signed
+                    # overshoot using scalar contact evaluations, without assembly.
+                    lo, hi = 0.0, α
+                    while hi - lo > 1e-4 * α || (lo == 0 && hi > 1e-10)
+                        mid = (lo + hi)/2
+                        value = separator_constraint_indicator(contact, i, g + mid*dg, s + mid*ds, true)
+                        if sign(b)*value > tol
+                            hi = mid
+                        else
+                            lo = mid
+                        end
+                    end
+                    bound = min(bound, lo)
+                else
+                    target = copysign(tol, b)
+                    bound = min(bound, α * ((target - a)/(b - a)))
+                end
+            end
+            bound == α && break
+            α = max(1e-10, bound)
+            α == 1e-10 && return α
+            # Repeat with less overshoot only for widespread remaining violations.
+            remaining = 0
+            for (i, pair) in enumerate(pairs)
+                g, s = separator_contact_displacement(pair, u)
+                ge, se = separator_contact_displacement(pair, endpoint)
+                a = separator_constraint_indicator(contact, i, g, s, sliding)
+                b = separator_constraint_indicator(contact, i, g + α*(ge-g), s + α*(se-s), sliding)
+                remaining += abs(b) > tol + 8eps(max(abs(a), scale)) && a*b < -1e-8 * scale^2
+            end
+            remaining < 0.2 * length(pairs) && break
+            tol *= 0.5
+        end
+    end
+    return α
 end
 
 # Linearize contact at the predicted endpoint while keeping bulk and CZM at u.

@@ -224,6 +224,33 @@ end
     end
 end
 
+@testset "Opening and sliding overshoot caps" begin
+    pair=JuBat.SeparatorContactPair(1,2,(1.,0.),(0.,1.),1.,:SP_PE,false)
+    old=JuBat.SeparatorContactState(0.,1.,0.,0.,:stick)
+    c=JuBat.SeparatorContactTrial([old],[1.],[old],[(1.,1.)],0.5,1.e-8,0.)
+    czm=(;separator_contact=c,workspace=(;mesh=(;contact_pairs=[pair])),bc_dofs=Int[],bc_vals=Float64[])
+    u=zeros(4)
+    before=deepcopy(c)
+    @test JuBat.separator_constraint_weight(czm,u,[0.,0.,0.5,0.]) == 1.
+    @test JuBat.separator_constraint_weight(czm,u,[0.,0.,1.1,0.]) == 1.
+    @test JuBat.separator_constraint_weight(czm,u,[0.,0.,2.,0.]) ≈ 0.65
+    @test JuBat.separator_constraint_weight(czm,[0.,0.,2.,0.],u) ≈ 0.95
+    for sign in (-1.,1.)
+        @test JuBat.separator_constraint_weight(czm,u,[0.,0.,0.,2sign]) ≈ 0.4 atol=0.00025
+    end
+    @test JuBat.separator_constraint_weight(czm,[0.,0.,2.,0.],[0.,0.,2.,20.]) == 1.
+    # The first residual-decreasing trial must be discarded after damping.
+    # The returned assembly must be the one at the constrained displacement.
+    rhs=[0.,0.,2.,0.]
+    loaded=merge(czm,(;rhs))
+    spring(v)=(nothing,copy(v),nothing,nothing)
+    x,R,ok,α,assembly=JuBat.backtrack_line_search!(spring,u,rhs,2.;czm=loaded,limit_contact=true)
+    @test ok && α≈0.65 && R≈0.7 && x==assembly[2] && x[3]≈1.3
+    @test !JuBat.backtrack_line_search!(spring,u,rhs,2.;czm=loaded,limit_contact=true,max_halvings=1)[3]
+    @test JuBat.backtrack_line_search!(spring,u,rhs,2.;czm=loaded)[4]==1.
+    @test all(k -> getfield(c,k)==getfield(before,k),fieldnames(typeof(c))) && u==zeros(4)
+end
+
 @testset "Separator Coulomb return and tangent" begin
     fresh = JuBat.SeparatorContactState()
     kn, kt, mu = 100.0, 40.0, 0.10
