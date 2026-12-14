@@ -623,7 +623,7 @@ end
         capture = (separation_n=zeros(size(czm.gp_damage_states)),
             separation_t=zeros(size(czm.gp_damage_states)),
             traction_n=zeros(size(czm.gp_damage_states)), traction_t=zeros(size(czm.gp_damage_states)))
-        K_total, f_int, separations, tractions = assemble_coupled_system(
+        K_total, f_int, separations, tractions = _assemble_coupled_system(
             czm_mesh, u, param; czm=(; workspace=czm.workspace,
                 gp_damage_states=czm.gp_damage_states, gp_trial_states,
                 gp_capture=capture, gp_history_loading=czm.gp_history_loading,
@@ -880,8 +880,8 @@ end
         damage_start = aggregate_gp_damage_states(gp_damage_start, weights)
         result = CZMResult(length(u), length(czm_mesh.cohesive_elements))
         apply_czm_dirichlet!(u,bc_dofs,bc_vals)
-        F_target = F_ext + assemble_thermal_chemical_load(czm_mesh, param,
-            load.dT, load.Δsoc_n, load.Δsoc_p)
+        F_target = F_ext + _assemble_thermal_chemical_load(czm_mesh, param,
+            load.dT, load.Δsoc_n, load.Δsoc_p, czm_workspace.plane_assumption)
         check_czm_external_load(bc_dofs,F_target)
         czm = CZMVariables(;workspace=czm_workspace,options,load,
             gp_damage_states=gp_damage_start,gp_trial_states=nothing,
@@ -945,7 +945,7 @@ end
                 result.residual_norm = committed.residual_norm
                 fill_czm_result!(result, u, trial.damage_states,
                     committed.separations, committed.tractions)
-                commit_czm_state!(ms,czm_mesh,u,trial.damage_states,trial.gp_damage_states,
+                commit_czm_state!(ms,czm.workspace,u,trial.damage_states,trial.gp_damage_states,
                     mechanical_eigenstrain(czm.load))
                 return result
             end
@@ -1040,7 +1040,8 @@ end
 
         apply_czm_dirichlet!(u,bc_dofs,bc_vals)
 
-        F_thermo_chem_total = assemble_thermal_chemical_load(czm_mesh, param, load.dT, load.Δsoc_n, load.Δsoc_p)
+        F_thermo_chem_total = _assemble_thermal_chemical_load(czm_mesh, param,
+            load.dT, load.Δsoc_n, load.Δsoc_p, czm_workspace.plane_assumption)
         czm = CZMVariables(;workspace=czm_workspace,options,load,
             gp_damage_states=gp_states,gp_trial_states=nothing,
             gp_capture=nothing,gp_history_loading=nothing,visc_beta,eigenstrain=nothing,
@@ -1588,7 +1589,7 @@ end
                         total_iter += corrected.iterations
                         if corrected.converged
                             @debug "arc target correction accepted" load_start target_progress u_norm=norm(corrected.displacement) damage_max=maximum(s.D for s in trial_ms.gp_damage_states)
-                            commit_czm_state!(ms,czm_mesh,trial_ms.u_prev,trial_ms.damage_states,
+                            commit_czm_state!(ms,czm.workspace,trial_ms.u_prev,trial_ms.damage_states,
                                 trial_ms.gp_damage_states,mechanical_eigenstrain(load))
                             corrected.iterations = total_iter
                             return corrected
@@ -1646,7 +1647,7 @@ end
                 corrected, trial_ms = target_attempt
                 corrected.iterations += total_iter
                 if corrected.converged
-                    commit_czm_state!(ms,czm_mesh,trial_ms.u_prev,trial_ms.damage_states,
+                    commit_czm_state!(ms,czm.workspace,trial_ms.u_prev,trial_ms.damage_states,
                         trial_ms.gp_damage_states,mechanical_eigenstrain(load))
                 end
                 return corrected
@@ -1750,7 +1751,7 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, param::Params,
         czm.visc_beta = beta
         czm.eigenstrain = mix(lam)
         czm.rhs = F_ext
-        return assemble_coupled_system(czm_mesh, ul, param; czm)
+        return _assemble_coupled_system(czm_mesh, ul, param; czm)
     end
     function residual_at(f_int, ul)
         R = czm.rhs .- f_int
@@ -2019,7 +2020,7 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, param::Params,
     result.iterations = total_iter
     result.residual_norm = final_residual
     fill_czm_result!(result, u, damage_states, separations, tractions)
-    commit_czm_state!(ms,czm_mesh,u,damage_states,committed_gp,mix(1.0);
+    commit_czm_state!(ms,czm.workspace,u,damage_states,committed_gp,mix(1.0);
         plastic_states=committed_plastic)
     return result
 end

@@ -1,4 +1,4 @@
-# PCC/NCC 平面应力 J2 塑性（Batch 3，spec §3.3；Simo–Hughes 一致返回映射）
+# PCC/NCC 平面应力与平面应变 J2 塑性
 #
 # 单位契约：e_mech、eps_p、κ/Δκ均无量纲；C、σ_y、H及返回应力/切线使用同一应力单位。
 # 生产路径以scale.σ_czm归一，物理unit测试用Pa；本构函数不做单位转换。
@@ -8,15 +8,19 @@
 
 实体高斯点已提交状态（spec §4.2）。
 `eps_p` 为塑性应变（工程剪切约定，与 E_vec = [E11, E22, γ12] 同构）；`kappa` 为等效塑性应变；
-`sigma` 为与当前已提交构形一致的 Cauchy 应力 `[σ11, σ22, σ12]`。
+`sigma` 和 `sigma_zz` 为与当前已提交构形一致的面内及轴向 Cauchy 应力。
+J2 塑性不可压缩，轴向塑性应变由 `-eps_p[1] - eps_p[2]` 确定。
 """
 mutable struct PlasticState
     eps_p::NTuple{3, Float64}
     kappa::Float64
     sigma::NTuple{3, Float64}
+    sigma_zz::Float64
 end
+# 三参构造表示已知 σzz = 0 的平面应力状态。平面应变历史须给出实际轴向应力。
+PlasticState(eps_p, kappa, sigma) = PlasticState(eps_p, kappa, sigma, 0.0)
 PlasticState() = PlasticState(
-    (0.0, 0.0, 0.0), 0.0, (NaN, NaN, NaN))
+    (0.0, 0.0, 0.0), 0.0, (NaN, NaN, NaN), NaN)
 
 """
     foil_params_of(param, mt) -> (σ_y, H)
@@ -44,6 +48,9 @@ plane_stress_C(E::Float64, ν::Float64) =
 qbar(σ) =
     sqrt(σ[1]^2 + σ[2]^2 - σ[1] * σ[2] + 3 * σ[3]^2)
 
+"""von Mises 等效应力对静水应力平移不变，减去 σ_zz I 后复用平面公式。"""
+qbar(σ, σ_zz) = qbar((σ[1] - σ_zz, σ[2] - σ_zz, σ[3]))
+
 const _A_PS = [1.0 -0.5 0.0; -0.5 1.0 0.0; 0.0 0.0 3.0]  # σ̄ = sqrt(σᵀAσ)
 const _I4 = Matrix{Float64}(I, 4, 4)  # 一致切线 J⁻¹ 提取用，避免每 GP 构造
 
@@ -65,6 +72,8 @@ function return_mapping_plane_stress(e_mech, C::Matrix{Float64}, σ_y::Float64,
     max_iter > 0 || throw(ArgumentError("return_mapping_plane_stress: max_iter must be positive, got $max_iter"))
     isfinite(tol) && tol > 0.0 || throw(ArgumentError(
         "return_mapping_plane_stress: tol must be finite and positive, got $tol"))
+    0.0 < σ_y < Inf && 0.0 <= H < Inf || throw(ArgumentError(
+        "return_mapping_plane_stress: requires finite σ_y > 0 and H ≥ 0, got σ_y=$σ_y, H=$H"))
     e_trial = [e_mech[1] - eps_p[1], e_mech[2] - eps_p[2], e_mech[3] - eps_p[3]]
     σ = C * e_trial
     q_trial = qbar(σ)
@@ -136,18 +145,72 @@ function return_mapping_plane_stress(e_mech, C::Matrix{Float64}, σ_y::Float64,
 end
 
 """
+    return_mapping_plane_strain(e_mech, eps0, C, σ_y, H, eps_p, κ)
+
+三维 J2 径向返回，约束 `E33 = 0`，本征应变为每向 `eps0`。
+返回面内第二 Piola 应力、轴向第二 Piola 应力、面内一致切线和塑性增量。
+"""
+function return_mapping_plane_strain(e_mech, eps0, C::Matrix{Float64},
+                                     σ_y::Float64, H::Float64,
+                                     eps_p::NTuple{3, Float64}, κ::Float64)
+    0.0 < σ_y < Inf && 0.0 <= H < Inf || throw(ArgumentError(
+        "return_mapping_plane_strain: requires finite σ_y > 0 and H ≥ 0, got σ_y=$σ_y, H=$H"))
+    λ, G = C[1, 2], C[3, 3]
+    K = λ + 2.0 * G / 3.0
+    e11 = e_mech[1] - eps_p[1]
+    e22 = e_mech[2] - eps_p[2]
+    e33 = -eps0 + eps_p[1] + eps_p[2]
+    γ12 = e_mech[3] - eps_p[3]
+    trace_e = e11 + e22 + e33
+    mean_e = trace_e / 3.0
+    p = K * trace_e
+    s11 = 2.0 * G * (e11 - mean_e)
+    s22 = 2.0 * G * (e22 - mean_e)
+    s33 = 2.0 * G * (e33 - mean_e)
+    s12 = G * γ12
+    q_trial = qbar((s11, s22, s12), s33)
+    yield_level = σ_y + H * κ
+    isfinite(q_trial) && 0.0 < yield_level < Inf ||
+        error("return_mapping_plane_strain: invalid trial equivalent stress or yield stress")
+    if q_trial <= yield_level
+        return (p + s11, p + s22, s12), p + s33, C, (0.0, 0.0, 0.0), 0.0
+    end
+
+    plastic_modulus = 3.0 * G + H
+    0.0 < plastic_modulus < Inf ||
+        error("return_mapping_plane_strain: invalid plastic modulus")
+    Δκ = (q_trial - yield_level) / plastic_modulus
+    slope = (3.0 * G / plastic_modulus) * (yield_level / q_trial)
+    β = H / plastic_modulus + slope
+    direction = [s11 / q_trial, s22 / q_trial, s12 / q_trial]
+
+    # S = pI + βs。径向返回保留体积应力，β 的导数给出工程剪切约定下的秩一修正。
+    C_ep = β * C
+    C_ep[1:2, 1:2] .+= (1.0 - β) * K
+    C_ep .-= (3.0 * G * slope) .* (direction * direction')
+    all(isfinite, C_ep) || error("return_mapping_plane_strain: non-finite tangent")
+    Δeps_p = (1.5 * Δκ * direction[1], 1.5 * Δκ * direction[2], 3.0 * Δκ * direction[3])
+    return (p + β * s11, p + β * s22, β * s12), p + β * s33, C_ep, Δeps_p, Δκ
+end
+
+"""
     clone_plastic_states(states::Matrix{PlasticState}) -> 深拷贝（试算/回滚用）
 """
 clone_plastic_states(states::Matrix{PlasticState}) =
-    map(s -> PlasticState(s.eps_p, s.kappa, s.sigma), states)
+    map(s -> PlasticState(s.eps_p, s.kappa, s.sigma, s.sigma_zz), states)
 
 """
     cauchy_from_second_piola(S, F11, F12, F21, F22)
+    cauchy_from_second_piola(S, F11, F12, F21, F22, S_zz)
 
 将平面问题的第二 Piola 应力 `S=(S11,S22,S12)` 推前为 Cauchy 应力。
+`F33=1`，轴向应力为 `S_zz/J`。传入轴向分量时返回 `(sigma, sigma_zz)`。
 `F` 与 `S` 只在当前高斯点本构/装配调用中使用，不进入持久缓存。
 """
-function cauchy_from_second_piola(S, F11, F12, F21, F22)
+cauchy_from_second_piola(S, F11, F12, F21, F22) =
+    first(cauchy_from_second_piola(S, F11, F12, F21, F22, 0.0))
+
+function cauchy_from_second_piola(S, F11, F12, F21, F22, S_zz)
     J = F11 * F22 - F12 * F21
     isfinite(J) && J > 0.0 || error(
         "cauchy_from_second_piola: non-positive deformation Jacobian J=$J")
@@ -158,23 +221,37 @@ function cauchy_from_second_piola(S, F11, F12, F21, F22)
     sigma = ((A11 * F11 + A12 * F12) / J,
              (A21 * F21 + A22 * F22) / J,
              (A11 * F21 + A12 * F22) / J)
-    all(isfinite, sigma) || error(
+    sigma_zz = S_zz / J
+    all(isfinite, sigma) && isfinite(sigma_zz) || error(
         "cauchy_from_second_piola: non-finite Cauchy stress for J=$J")
-    return sigma
+    return sigma, sigma_zz
 end
 
 """
     material_point_response(E_vec, F_vec, D_mat, eps0, committed;
-                            plastic_params=nothing, prestress=(0,0,0))
+                            plastic_params=nothing, prestress=(0,0,0),
+                            plane_assumption=:plane_stress)
         -> (S, C_ep, trial)
 
 单次高斯点本构调用同时产生 TL/GL 装配使用的第二 Piola 应力 `S`、算法切线
 `C_ep` 和含 Cauchy 应力的 trial `PlasticState`。函数不修改 committed 状态。
+`D_mat` 对应选定的平面假设，`eps0` 为原始每向本征应变。
 """
 function material_point_response(E_vec, F_vec, D_mat, eps0, committed::PlasticState;
                                  plastic_params=nothing,
-                                 prestress=(0.0, 0.0, 0.0))
-    e_mech = [E_vec[1] - eps0, E_vec[2] - eps0, E_vec[3]]
+                                 prestress=(0.0, 0.0, 0.0),
+                                 plane_assumption::Symbol=:plane_stress)
+    plane_assumption in (:plane_stress, :plane_strain) ||
+        throw(ArgumentError("unsupported plane assumption: $plane_assumption"))
+    plane_strain = plane_assumption === :plane_strain
+    eps_inplane = eps0
+    S_zz = 0.0
+    if plane_strain && plastic_params === nothing
+        λ, G = D_mat[1, 2], D_mat[3, 3]
+        eps_inplane = plane_strain_inplane_eigenstrain(eps0, D_mat[1, 1], λ)
+        S_zz = plane_strain_axial_stress(λ, G, E_vec[1], E_vec[2], eps0)
+    end
+    e_mech = [E_vec[1] - eps_inplane, E_vec[2] - eps_inplane, E_vec[3]]
     if plastic_params === nothing
         S_material = D_mat * e_mech
         C_ep = D_mat
@@ -182,15 +259,22 @@ function material_point_response(E_vec, F_vec, D_mat, eps0, committed::PlasticSt
         kappa_new = committed.kappa
     else
         sigma_y, H = plastic_params
-        S_material, C_ep, delta_p, delta_kappa = return_mapping_plane_stress(
-            e_mech, D_mat, sigma_y, H, committed.eps_p, committed.kappa)
+        if plane_strain
+            S_material, S_zz, C_ep, delta_p, delta_kappa = return_mapping_plane_strain(
+                e_mech, eps0, D_mat, sigma_y, H, committed.eps_p, committed.kappa)
+        else
+            S_material, C_ep, delta_p, delta_kappa = return_mapping_plane_stress(
+                e_mech, D_mat, sigma_y, H, committed.eps_p, committed.kappa)
+        end
         eps_p_new = ntuple(i -> committed.eps_p[i] + delta_p[i], 3)
         kappa_new = committed.kappa + delta_kappa
+        all(isfinite, eps_p_new) && 0.0 <= kappa_new < Inf ||
+            error("material_point_response: invalid updated plastic state")
     end
     S = ntuple(i -> S_material[i] + prestress[i], 3)
-    sigma = cauchy_from_second_piola(
-        S, F_vec[1], F_vec[2], F_vec[3], F_vec[4])
-    trial = PlasticState(eps_p_new, kappa_new, sigma)
+    sigma, sigma_zz = cauchy_from_second_piola(
+        S, F_vec[1], F_vec[2], F_vec[3], F_vec[4], S_zz)
+    trial = PlasticState(eps_p_new, kappa_new, sigma, sigma_zz)
     return S, C_ep, trial
 end
 

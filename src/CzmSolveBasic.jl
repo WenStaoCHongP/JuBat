@@ -12,7 +12,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
         gp_weights = initial.gp_weights
         damage_states = initial.damage_states
         check_czm_external_load(czm.bc_dofs, czm.rhs)
-        evaluate = u_trial -> assemble_coupled_system(czm_mesh, u_trial, param; czm)
+        evaluate = u_trial -> _assemble_coupled_system(czm_mesh, u_trial, param; czm)
 
         total_iter = 0
         R_norm = Inf
@@ -133,7 +133,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
         result.displacement = u
         fill_czm_result!(result, u, damage_states, separations, tractions)
         if converged
-            commit_czm_state!(ms,czm_mesh,u,damage_states,gp_states,czm.eigenstrain;
+            commit_czm_state!(ms,czm.workspace,u,damage_states,gp_states,czm.eigenstrain;
                 plastic_states=czm.options.j2_plasticity ? czm.trial_plastic_states : ms.plastic_states)
         end
         return result

@@ -218,7 +218,8 @@ function prepare_plastic_state_buffers(ms::MechState, czm_mesh::CohesiveMesh,
     end
     size(committed) == (ne, 4) || throw(DimensionMismatch(
         "plastic state size $(size(committed)) must equal ($ne, 4)"))
-    all(s->all(isfinite,s.eps_p) && isfinite(s.kappa),committed) || throw(ArgumentError("invalid committed plastic history"))
+    all(s -> all(isfinite, s.eps_p) && 0.0 <= s.kappa < Inf, committed) ||
+        throw(ArgumentError("invalid committed plastic history"))
     return committed, clone_plastic_states(committed)
 end
 
@@ -239,8 +240,8 @@ function prepare_czm_solver_variables(czm_mesh::CohesiveMesh, param::Params,
     F_thermo_chem = if options.geo_nonlinear
         zeros(Float64, 2 * size(czm_mesh.node, 1))
     else
-        assemble_thermal_chemical_load(czm_mesh, param,
-            load.dT, load.Δsoc_n, load.Δsoc_p)
+        _assemble_thermal_chemical_load(czm_mesh, param,
+            load.dT, load.Δsoc_n, load.Δsoc_p, czm_workspace.plane_assumption)
     end
     czm = CZMVariables(; workspace=czm_workspace, options, load,
         gp_damage_states, gp_trial_states, gp_capture=nothing,
@@ -253,13 +254,13 @@ end
 function assemble_czm_solver_system!(czm_mesh::CohesiveMesh, u,
         param::Params; czm::CZMVariables)
     if czm.options.geo_nonlinear
-        return assemble_coupled_system(czm_mesh, u, param; czm)
+        return _assemble_coupled_system(czm_mesh, u, param; czm)
     end
     # The original nongeometric main assembly did not consume eigenstrain/J2/prestress.
     data = linear_bulk_czm_context(czm;
         gp_trial_states=czm.gp_trial_states, gp_capture=czm.gp_capture,
         gp_history_loading=czm.gp_history_loading)
-    return assemble_coupled_system(czm_mesh, u, param; czm=data)
+    return _assemble_coupled_system(czm_mesh, u, param; czm=data)
 end
 
 function apply_czm_dirichlet!(u::AbstractVector{Float64}, bc_dofs::AbstractVector{Int64}, bc_vals::AbstractVector{Float64})
@@ -271,7 +272,7 @@ end
 
 # Prepare the actual successful load before publishing any mechanical field.
 # The caller supplies the strain fields actually used by the accepted assembly.
-function commit_czm_state!(ms, mesh, u, damage, gp, strain::NamedTuple;
+function commit_czm_state!(ms, workspace::CZMWorkspace, u, damage, gp, strain::NamedTuple;
         plastic_states=ms.plastic_states)
     load = (dT=copy(strain.dT),Δsn=copy(strain.Δsn),Δsp=copy(strain.Δsp))
     all(a->all(isfinite,a),(load.dT,load.Δsn,load.Δsp)) || throw(ArgumentError("non-finite successful mechanical load"))
@@ -281,6 +282,7 @@ function commit_czm_state!(ms, mesh, u, damage, gp, strain::NamedTuple;
     ms.gp_damage_states=gp
     ms.plastic_states=plastic_states
     ms.last_eigenstrain=load
+    ms.plane_assumption=workspace.plane_assumption
     ms.mechanics_initialized=true
     return ms
 end

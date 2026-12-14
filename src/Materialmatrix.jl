@@ -2,6 +2,56 @@
 Materialmatrix.jl - constitutive and gap-conductance models.
 """
 
+function validate_bulk_plane_assumption(plane_assumption::Symbol, param, material_type)
+    plane_assumption in (:plane_stress, :plane_strain) || throw(ArgumentError(
+        "plane_assumption must be :plane_stress or :plane_strain, got $plane_assumption"))
+    if material_type === nothing
+        plane_assumption === :plane_strain && throw(ArgumentError(
+            "plane strain requires a layered bulk mesh"))
+        return nothing
+    end
+    for mt in unique(material_type)
+        E, ν = moduli_of(param, mt)
+        0.0 < E < Inf || throw(ArgumentError(
+            "bulk requires a finite positive Young's modulus for $mt, got $E"))
+        if plane_assumption === :plane_strain
+            -1.0 < ν < 0.5 || throw(ArgumentError(
+                "plane strain requires -1 < Poisson's ratio < 0.5 for $mt, got $ν"))
+        end
+    end
+    return nothing
+end
+
+function bulk_elastic_coefficients(E, ν, plane_assumption)
+    if plane_assumption === :plane_stress
+        d11 = E / (1.0 - ν^2)
+        return d11, d11 * ν, d11 * (1.0 - ν) / 2.0
+    end
+    μ = E / (2.0 * (1.0 + ν))
+    λ = 2.0 * μ * ν / (1.0 - 2.0 * ν)
+    return λ + 2.0 * μ, λ, μ
+end
+
+function bulk_elastic_matrix(E, ν, plane_assumption)
+    plane_assumption === :plane_stress && return plane_stress_C(E, ν)
+    d11, d12, d33 = bulk_elastic_coefficients(E, ν, plane_assumption)
+    return [d11 d12 0.0; d12 d11 0.0; 0.0 0.0 d33]
+end
+
+# Isotropic free strain acts along all three axes. For εzz=0, its in-plane
+# contribution is equivalent to subtracting (1+ν)ε0 in each in-plane direction.
+plane_strain_inplane_eigenstrain(ε0, d11, λ) = ε0 * (1.0 + λ / (d11 + λ))
+
+plane_strain_axial_stress(λ, μ, e11, e22, ε0) = λ * (e11 + e22 - 3.0 * ε0) - 2.0 * μ * ε0
+
+# Magnitude of the in-plane isotropic eigenstress in the equivalent bulk load.
+function bulk_eigenstress(E, ν, ε0, plane_assumption)
+    if plane_assumption === :plane_stress
+        return E / (1.0 - ν^2) * ε0 * (1.0 + ν)
+    end
+    return E / (1.0 - 2.0 * ν) * ε0
+end
+
 """Bilinear cohesive parameters from one frozen interface and its selected model."""
 struct BilinearCohesiveLaw
     ip::CurrentCollector

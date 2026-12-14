@@ -142,14 +142,20 @@ function Calstressdisp(electrode::Electrode, mesh::Mesh, cs, T)
 # ========================================================================
 
 """
-    recover_bulk_stress(node, element, material_type, u, ε0, param)
+    recover_bulk_stress(node, element, material_type, u, ε0, param; plane_assumption=:plane_stress)
 
 逐单元中心小应变恢复层分辨宏观应力（σ_czm 归一空间）；不支持有限转动或预应力。
-平面应力 σ = D·(ε − ε0·[1,1,0])，
-D 由 `moduli_of(param, material_type[e])` 逐层给出；`u` 为 L 归一化位移
+`moduli_of(param, material_type[e])` 逐层给出材料模量。平面应变的 von Mises
+含轴向应力；`u` 为 L 归一化位移
 （按 [u1x,u1y,u2x,u2y,...] 排布），`ε0` 为逐单元特征应变。
 """
-function recover_bulk_stress(node, element, material_type, u, ε0, param)
+function recover_bulk_stress(node, element, material_type, u, ε0, param;
+        plane_assumption::Symbol=:plane_stress)
+    validate_bulk_plane_assumption(plane_assumption, param, material_type)
+    return _recover_bulk_stress(node, element, material_type, u, ε0, param, plane_assumption)
+end
+
+function _recover_bulk_stress(node, element, material_type, u, ε0, param, plane_assumption::Symbol)
     length(u)==2size(node,1) || throw(DimensionMismatch("recover_bulk_stress: displacement length"))
     all(isfinite,u) || throw(ArgumentError("recover_bulk_stress: non-finite displacement"))
     ne = size(element, 1)
@@ -164,49 +170,71 @@ function recover_bulk_stress(node, element, material_type, u, ε0, param)
         eps_yy = sum(dNdy[i] * u[2 * nodes[i]] for i in 1:4)
         gam_xy = sum(dNdy[i] * u[2 * nodes[i] - 1] + dNdx[i] * u[2 * nodes[i]] for i in 1:4)
         E_e, nu_e = moduli_of(param, material_type[e])
-        factor = E_e / (1.0 - nu_e^2)
-        e_xx = eps_xx - ε0[e]
-        e_yy = eps_yy - ε0[e]
-        sigma_xx[e] = factor * (e_xx + nu_e * e_yy)
-        sigma_yy[e] = factor * (e_yy + nu_e * e_xx)
-        sigma_xy[e] = factor * (1.0 - nu_e) / 2.0 * gam_xy
-        sigma_vm[e] = sqrt(sigma_xx[e]^2 + sigma_yy[e]^2 - sigma_xx[e] * sigma_yy[e] + 3.0 * sigma_xy[e]^2)
+        if plane_assumption === :plane_stress
+            factor = E_e / (1.0 - nu_e^2)
+            e_xx = eps_xx - ε0[e]
+            e_yy = eps_yy - ε0[e]
+            sigma_xx[e] = factor * (e_xx + nu_e * e_yy)
+            sigma_yy[e] = factor * (e_yy + nu_e * e_xx)
+            sigma_xy[e] = factor * (1.0 - nu_e) / 2.0 * gam_xy
+            sigma_vm[e] = sqrt(sigma_xx[e]^2 + sigma_yy[e]^2 - sigma_xx[e] * sigma_yy[e] + 3.0 * sigma_xy[e]^2)
+        else
+            d11, λ, μ = bulk_elastic_coefficients(E_e, nu_e, plane_assumption)
+            ε_inplane = plane_strain_inplane_eigenstrain(ε0[e], d11, λ)
+            e_xx, e_yy = eps_xx - ε_inplane, eps_yy - ε_inplane
+            sigma_xx[e] = d11 * e_xx + λ * e_yy
+            sigma_yy[e] = λ * e_xx + d11 * e_yy
+            sigma_xy[e] = μ * gam_xy
+            sigma_zz = plane_strain_axial_stress(λ, μ, eps_xx, eps_yy, ε0[e])
+            sigma_vm[e] = qbar((sigma_xx[e], sigma_yy[e], sigma_xy[e]), sigma_zz)
+        end
     end
     return sigma_xx, sigma_yy, sigma_xy, sigma_vm
 end
 
 """
-    recover_bulk_stress_geo(czm_mesh, u, param, ε0; prestress=nothing)
+    recover_bulk_stress_geo(czm_mesh, u, param, ε0; czm_workspace, prestress=nothing)
 
 显式载荷的只读弹性 GL/TL 恢复：坐标、位移均除 L，ε0 是本次机械输入的逐单元
 特征应变；prestress 为同次输入的参考 PK2 S0（σ_czm 归一）。nothing 明确表示
 本次无 S0；本函数没有 options，不能判断生产开启预应力但缺失其来源的情况。
 四个参考 GP 的 Cauchy σ=F*S*F'/det(F₂D) 按参考 w*detJ 加权；vonMises 是逐 GP
 值的加权平均，通常不同于平均应力的 vonMises。返回 (xx,yy,xy,vonMises)，单位
-σ_czm；保留现有二维平面应力约定，不主张完整三维厚度伸长。仅可惰性填充参考
+σ_czm；平面假设取工作区，平面应变的 von Mises 含轴向应力。仅可惰性填充参考
 mesh 几何缓存，不调用返回映射，不创建或提交塑性/损伤状态。
 """
 function recover_bulk_stress_geo(czm_mesh, u, param, ε0; czm_workspace::CZMWorkspace, prestress=nothing)
+    czm_workspace.param === param || throw(ArgumentError("CZM workspace belongs to different frozen parameters"))
     node, element = czm_mesh.node, czm_mesh.bulk_element
     ne = size(element, 1)
     mt = czm_mesh.czm_submesh.material_type
+    plane_assumption = czm_workspace.plane_assumption
     geom = bulk_gauss_geometry(czm_mesh; czm_workspace=czm_workspace, gsorder=2)
     xx = zeros(ne); yy = zeros(ne); xy = zeros(ne); vm = zeros(ne)
     for e in 1:ne
         nodes = element[e, :]
         ue = [u[d] for n in nodes for d in (2*n-1, 2*n)]
-        C = plane_stress_C(moduli_of(param, mt[e])...)
+        E, ν = moduli_of(param, mt[e])
+        C = bulk_elastic_matrix(E, ν, plane_assumption)
+        ε_inplane = plane_assumption === :plane_strain ?
+            plane_strain_inplane_eigenstrain(ε0[e], C[1,1], C[1,2]) : ε0[e]
         area = 0.0
         for g in geom[e]
             k = bulk_gl_kinematics(ue, g.dNdx, g.dNdy)
-            S1 = C[1,1] * (k.E11 - ε0[e]) + C[1,2] * (k.E22 - ε0[e])
-            S2 = C[1,2] * (k.E11 - ε0[e]) + C[2,2] * (k.E22 - ε0[e])
+            S1 = C[1,1] * (k.E11 - ε_inplane) + C[1,2] * (k.E22 - ε_inplane)
+            S2 = C[1,2] * (k.E11 - ε_inplane) + C[2,2] * (k.E22 - ε_inplane)
             S3 = C[3,3] * k.g12
             if prestress !== nothing
                 S1 += prestress[e][1]; S2 += prestress[e][2]; S3 += prestress[e][3]
             end
-            sigma = cauchy_from_second_piola((S1,S2,S3), k.F11,k.F12,k.F21,k.F22)
-            q = qbar(sigma)
+            sigma, q = if plane_assumption === :plane_stress
+                stress = cauchy_from_second_piola((S1,S2,S3), k.F11,k.F12,k.F21,k.F22)
+                stress, qbar(stress)
+            else
+                S_zz = plane_strain_axial_stress(C[1,2], C[3,3], k.E11, k.E22, ε0[e])
+                stress, stress_zz = cauchy_from_second_piola((S1,S2,S3), k.F11,k.F12,k.F21,k.F22, S_zz)
+                stress, qbar(stress, stress_zz)
+            end
             wJ = g.w * g.detJ
             xx[e] += wJ * sigma[1]; yy[e] += wJ * sigma[2]; xy[e] += wJ * sigma[3]
             vm[e] += wJ * q; area += wJ
@@ -223,7 +251,7 @@ end
 单元中心总机械应变（无量纲）：由 L 归一化位移在 Q4 中心梯度求值，与
 `recover_bulk_stress` 同一几何离散。不含特征应变（热/化学自由膨胀）扣减；
 geo_nl=false 保留小应变；geo_nl=true 返回 Green–Lagrange E11/E22/2E12。
-弹性应变 = 总应变 − ε0·[1,1,0]；仅匹配的小应变弹性中心应力可按层刚度反解。
+平面应变下总轴向应变为零，轴向弹性应变仍包含自由膨胀的扣减。
 """
 function recover_bulk_strain(node, element, u; geo_nl::Bool=false)
     ne = size(element, 1)
@@ -290,12 +318,12 @@ function project_bulk_stress(czm_mesh, plastic_states)
         g <= 4 || error(
             "project_bulk_stress: bulk element $e has more than four Gauss points")
         state = plastic_states[e, g]
-        all(isfinite, state.sigma) && isfinite(state.kappa) || error(
-            "project_bulk_stress: non-finite committed state at element $e Gauss point $g")
+        all(isfinite, state.sigma) && isfinite(state.sigma_zz) && 0.0 <= state.kappa < Inf || error(
+            "project_bulk_stress: invalid committed state at element $e Gauss point $g")
         wJ = gs.weight[q] * gs.detJ[q]
         isfinite(wJ) && wJ > 0.0 || error(
             "project_bulk_stress: non-positive Gauss weight at element $e Gauss point $g")
-        sigma_vm = qbar(state.sigma)
+        sigma_vm = qbar(state.sigma, state.sigma_zz)
         xx[e] += wJ * state.sigma[1]
         yy[e] += wJ * state.sigma[2]
         xy[e] += wJ * state.sigma[3]
@@ -322,6 +350,9 @@ end
 """
 function compute_macro_stress(mesh, param, mech::MechState; plasticity)
     load=require_mechanical_load_history(mech)
+    plane_assumption = mech.plane_assumption
+    plane_assumption in (:plane_stress, :plane_strain) || throw(ArgumentError(
+        "compute_macro_stress: invalid accepted plane assumption $plane_assumption"))
     if plasticity
         mech.plastic_states === nothing && error(
             "compute_macro_stress: J2 state is unavailable before the first converged mechanical solve")
@@ -332,9 +363,9 @@ function compute_macro_stress(mesh, param, mech::MechState; plasticity)
     all(a->length(a)==ne,(load.dT,load.Δsn,load.Δsp)) || throw(DimensionMismatch("mechanical eigenstrain history shape"))
     all(a->all(isfinite,a),(load.dT,load.Δsn,load.Δsp)) || throw(ArgumentError("non-finite mechanical eigenstrain history"))
     ε0=[eigenstrain_of(param,mt[e],load.dT[e],load.Δsn[e],load.Δsp[e]) for e in eachindex(mt)]
-    sigma_xx, sigma_yy, sigma_xy, sigma_vm = recover_bulk_stress(
+    sigma_xx, sigma_yy, sigma_xy, sigma_vm = _recover_bulk_stress(
         mesh.node, mesh.bulk_element, mesh.czm_submesh.material_type,
-        mech.u_prev, ε0, param)
+        mech.u_prev, ε0, param, plane_assumption)
     return (xx=sigma_xx, yy=sigma_yy, xy=sigma_xy, vonMises=sigma_vm)
 end
 
@@ -371,7 +402,9 @@ end
 # assemble_bonded_elastic(submesh, param, eigenstrain) -> (K_mech, F_mech)
 # thermal_diffusion_stress_2D 的罚前装配（任务59 P2-R1 返工拆分：暴露罚前 K0/F0
 # 供自由 DOF 平衡残差独立验收；边界施加由 CzmBC.jl 处理）。
-function assemble_bonded_elastic(submesh::CzmSubmesh, param, eigenstrain)
+function assemble_bonded_elastic(submesh::CzmSubmesh, param, eigenstrain;
+        plane_assumption::Symbol=:plane_stress)
+    validate_bulk_plane_assumption(plane_assumption, param, submesh.material_type)
     mesh = submesh.mesh_bonded
 
     ne = size(mesh.element, 1)
@@ -398,15 +431,13 @@ function assemble_bonded_elastic(submesh::CzmSubmesh, param, eigenstrain)
     ele_of_gp = mesh.gs.ele
     ngs = length(wJ)
 
-    # 逐高斯点平面应力矩阵系数（材料按 material_type 逐层）
+    # 逐高斯点弹性矩阵系数（材料按 material_type 逐层）
     D11 = Vector{Float64}(undef, ngs)
     D12 = Vector{Float64}(undef, ngs)
     D33 = Vector{Float64}(undef, ngs)
     @inbounds for g in 1:ngs
         E_e, ν_e = moduli_of(param, submesh.material_type[ele_of_gp[g]])
-        D11[g] = E_e / (1.0 - ν_e^2)
-        D12[g] = D11[g] * ν_e
-        D33[g] = D11[g] * (1.0 - ν_e) / 2.0
+        D11[g], D12[g], D33[g] = bulk_elastic_coefficients(E_e, ν_e, plane_assumption)
     end
 
     Vi_u = zeros(Int64, ngs, 4)
@@ -432,16 +463,16 @@ function assemble_bonded_elastic(submesh::CzmSubmesh, param, eigenstrain)
     @inbounds for g in 1:ngs
         e = ele_of_gp[g]
         E_e, ν_e = moduli_of(param, submesh.material_type[e])
-        factor = E_e / (1.0 - ν_e^2) * eigenstrain[e] * (1.0 + ν_e) * wJ[g]
-        coeff[g] = factor
+        coeff[g] = bulk_eigenstress(E_e, ν_e, eigenstrain[e], plane_assumption) * wJ[g]
     end
     F_mech = Assemble1D(Vi_u, dNdx, coeff, ndof) + Assemble1D(Vi_v, dNdy, coeff, ndof)
     return K_mech, F_mech
 end
 
-function solve_bonded_stress(submesh::CzmSubmesh, param, eigenstrain, boundary)
+function solve_bonded_stress(submesh::CzmSubmesh, param, eigenstrain, boundary;
+        plane_assumption::Symbol=:plane_stress)
     mesh = submesh.mesh_bonded
-    K_mech, F_mech = assemble_bonded_elastic(submesh, param, eigenstrain)
+    K_mech, F_mech = assemble_bonded_elastic(submesh, param, eigenstrain; plane_assumption)
 
     K_bc,F_bc = apply_bc_czm(K_mech,F_mech;bc_dofs=boundary.bc_dofs,bc_vals=boundary.bc_vals)
     U = czm_linear_solve(K_bc,F_bc,boundary.bc_dofs)
@@ -449,8 +480,8 @@ function solve_bonded_stress(submesh::CzmSubmesh, param, eigenstrain, boundary)
     diagnostic.free_residual <= 1e-7*max(1.0,norm(F_mech)) || error(
         "bonded directional solve has nonzero free equilibrium residual")
 
-    sigma_xx, sigma_yy, sigma_xy, sigma_vm = recover_bulk_stress(
-        mesh.node, mesh.element, submesh.material_type, U, eigenstrain, param)
+    sigma_xx, sigma_yy, sigma_xy, sigma_vm = _recover_bulk_stress(
+        mesh.node, mesh.element, submesh.material_type, U, eigenstrain, param, plane_assumption)
     return (u=U, xx=sigma_xx, yy=sigma_yy, xy=sigma_xy, vonMises=sigma_vm)
 end
 
@@ -467,6 +498,7 @@ end
 - `variables["T_nodes"]`：归一化节点温度（T/T_ref；向量或历史矩阵取末列）
 - `variables["thermal2D element soc_n/soc_p"]`：归一化化学计量比
 - 边界：读取 bonded 网格的静态节点属性，按同一 `opt.czm` 配置解析圈与端面约束。
+- 平面假设：`opt.czm.plane_assumption` 选平面应力或平面应变。
 
 # 输出（返回 copy(variables) 增键，均为有量纲）
 - `"diffusion stress xx/yy/xy/vonMises [Pa]"`（σ_czm 空间恢复后 ×scale.σ_czm）
@@ -489,7 +521,8 @@ function thermal_diffusion_stress_2D(case::Case, variables::Dict{String, Union{A
     conditions = resolve_mechanical_bc(node_sets, mesh.node, case.opt.czm)
     bc_dofs, bc_vals = mechanical_boundary_dofs(conditions)
     boundary = (; conditions, bc_dofs, bc_vals)
-    stress = solve_bonded_stress(submesh, param, ε0, boundary)
+    stress = solve_bonded_stress(submesh, param, ε0, boundary;
+        plane_assumption=case.opt.czm.plane_assumption)
 
     L_ref = param.scale.L
     σ_czm = param.scale.σ_czm

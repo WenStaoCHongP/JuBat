@@ -309,7 +309,9 @@ function solve_coupled_steps(case, y0, mech, phase_time_origin, step_inputs,
     history = StandardVariables(case, num)
     czm_active = case.opt.czm.enabled
     czm_workspace = if czm_active
-        CZMWorkspace(case.mesh["czm"],case.param)
+        plane_assumption = case.opt.czm.plane_assumption
+        check_mechanical_plane_history(mech, plane_assumption)
+        CZMWorkspace(case.mesh["czm"], case.param; plane_assumption)
     else
         nothing
     end

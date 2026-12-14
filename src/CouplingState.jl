@@ -43,6 +43,7 @@ mutable struct MechState
     node_ref::Union{Nothing, Matrix{Float64}}   # 初始螺旋节点快照（Δ_core 基准，永不重置）
     mechanics_initialized::Bool            # true after an actual successful mechanical advance
     last_eigenstrain::Union{Nothing,NamedTuple{(:dT,:Δsn,:Δsp),Tuple{Vector{Float64},Vector{Float64},Vector{Float64}}}} # actual last successful bulk load
+    plane_assumption::Union{Nothing, Symbol} # mode of the accepted mechanical state
 end
 
 """便捷构造器：从 czm_mesh 初始化"""
@@ -50,7 +51,7 @@ function MechState(czm_mesh::CohesiveMesh)
     ndof = 2 * size(czm_mesh.node, 1)
     MechState(zeros(Float64, ndof),
               [DamageState() for _ in 1:length(czm_mesh.cohesive_elements)],
-              nothing, nothing, nothing, nothing, false, nothing)
+              nothing, nothing, nothing, nothing, false, nothing, nothing)
 end
 
 """
@@ -97,6 +98,7 @@ end
 mutable struct CZMWorkspace
     mesh::CohesiveMesh
     param::Params
+    const plane_assumption::Symbol
     K_bulk::Union{Nothing, SparseMatrixCSC}
     cohesive_geom::Union{Nothing, Vector}
     bulk_gp_geom::Union{Nothing, Vector}
@@ -104,13 +106,16 @@ mutable struct CZMWorkspace
     ws::Any
 end
 
-function CZMWorkspace(mesh::CohesiveMesh, param::Params)
+function CZMWorkspace(mesh::CohesiveMesh, param::Params; plane_assumption::Symbol=:plane_stress)
     all(x -> isfinite(x) && x > 0,
         (param.PCC.σ_max, param.PCC.G_c)) ||
         throw(ArgumentError("CZM requires positive finite PE-PCC strength and fracture energy"))
     isfinite(param.scale.E_coat) && param.scale.E_coat > 0 ||
         throw(ArgumentError("CZM requires a finite positive coating modulus reference scale"))
-    return CZMWorkspace(mesh, param, nothing, nothing, nothing, nothing, nothing)
+    submesh = mesh.czm_submesh
+    validate_bulk_plane_assumption(plane_assumption, param,
+        submesh === nothing ? nothing : submesh.material_type)
+    return CZMWorkspace(mesh, param, plane_assumption, nothing, nothing, nothing, nothing, nothing)
 end
 
 function check_czm_workspace(mesh::CohesiveMesh, workspace::CZMWorkspace)
@@ -160,6 +165,14 @@ function require_mechanical_load_history(mech::MechState)
     mech.mechanics_initialized && mech.last_eigenstrain===nothing &&
         throw(ArgumentError("initialized mechanics lacks successful eigenstrain history"))
     return mech.last_eigenstrain
+end
+
+function check_mechanical_plane_history(mech::MechState, plane_assumption::Symbol)
+    if mech.mechanics_initialized && mech.plane_assumption !== plane_assumption
+        throw(ArgumentError("accepted mechanics has plane assumption $(mech.plane_assumption), " *
+            "requested $plane_assumption; use a fresh mechanical state to change assumptions"))
+    end
+    return nothing
 end
 
 """

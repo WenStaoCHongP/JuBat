@@ -34,6 +34,7 @@ end
     outer_bc::Symbol = :fixed_xy         # :fixed_xy | :radial_slide（参考径向固定、切向自由）
     start_bc::Symbol = :none             # :none | :fixed | :fixed_except_a；仅决定起点端面贡献
     end_bc::Symbol = :fixed              # :none | :fixed | :fixed_except_b；仅决定终点端面贡献
+    plane_assumption::Symbol = :plane_stress # 二维果冻卷实体（含 bonded）：:plane_stress | :plane_strain
     iter_method::String = "basic"        # "basic" | "gp_basic" | "load_substep" | "arc_length"
     max_iter::Int64 = 100                # CZM 牛顿迭代最大步数
     tol::Float64 = 1e-4                  # CZM 收敛容差
@@ -45,7 +46,7 @@ end
     viscous_tau::Float64 = 0.0           # 物理松弛时间 [s]，推荐 10~100 s
     geo_nonlinear::Bool = false          # 完全 Green-Lagrange TL 残差 + 标准初应力 K_G（Batch 2）
     winding_prestress::Bool = false      # 卷绕预应力初始应力场 σ₀(r)，缺参即 error（Batch 2'）
-    j2_plasticity::Bool = false          # PCC/NCC 平面应力一致 J2 返回映射，缺 sigma_y 即 error（Batch 3）
+    j2_plasticity::Bool = false          # PCC/NCC 一致 J2 返回映射，缺 sigma_y 即 error（Batch 3）
     # continuous_feedback::Bool = false # 未实现的连续电热反馈/界面热阻，暂不提供此选项
     friction_mu::Float64 = 0.10          # SP Coulomb 摩擦系数（Batch 8 预留，当前无消费者）
 end

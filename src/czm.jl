@@ -454,7 +454,13 @@ end
 # 返回
 - `K_bulk`: 固体刚度矩阵 (ndof × ndof)
 """
-function assemble_bulk_stiffness(czm_mesh::CohesiveMesh, param::Params)
+function assemble_bulk_stiffness(czm_mesh::CohesiveMesh, param::Params;
+        plane_assumption::Symbol=:plane_stress)
+    validate_bulk_plane_assumption(plane_assumption, param, czm_mesh.czm_submesh.material_type)
+    return _assemble_bulk_stiffness(czm_mesh, param, plane_assumption)
+end
+
+function _assemble_bulk_stiffness(czm_mesh::CohesiveMesh, param::Params, plane_assumption::Symbol)
     nnode = size(czm_mesh.node, 1)
     ndof = 2 * nnode
     material_type = czm_mesh.czm_submesh.material_type
@@ -474,10 +480,7 @@ function assemble_bulk_stiffness(czm_mesh::CohesiveMesh, param::Params)
         # 按材料类型查表（PE/NE 用涂层模量，SP/PCC/NCC 用连续层模量）
         E_e, ν_e = moduli_of(param, material_type[e])
 
-        # 弹性矩阵（平面应力）
-        D_mat = E_e / (1.0 - ν_e^2) * [1.0 ν_e 0.0;
-                                       ν_e 1.0 0.0;
-                                       0.0 0.0 (1.0-ν_e)/2.0]
+        D_mat = bulk_elastic_matrix(E_e, ν_e, plane_assumption)
 
         # 单元节点
         elem_nodes = element[e, :]
@@ -614,13 +617,11 @@ function bulk_element_kernel!(ke::Array{Float64, 3}, fe::Matrix{Float64}, e::Int
                               committed_plastic_states, trial_plastic_states,
                               prestress, dT_el, Δsn, Δsp,
                               gp_cache::Vector{Vector{BulkElementGP}},
-                              scratch::BulkGPScratch)
+                              scratch::BulkGPScratch, plane_assumption::Symbol)
     mt = material_type[e]
     local D_mat::Matrix{Float64}, plastic_params
     E_e, ν_e = moduli_of(param, mt)
-    D_mat = E_e / (1.0 - ν_e^2) * [1.0 ν_e 0.0;
-                                    ν_e 1.0 0.0;
-                                    0.0 0.0 (1.0 - ν_e) / 2.0]
+    D_mat = bulk_elastic_matrix(E_e, ν_e, plane_assumption)
     plastic_params = nothing
     if plasticity && (mt === :PCC || mt === :NCC)
         σ_y, H = foil_params_of(param, mt)
@@ -641,6 +642,7 @@ function bulk_element_kernel!(ke::Array{Float64, 3}, fe::Matrix{Float64}, e::Int
         u_e[2*k] = u[2*n]
     end
     f_e, K_e = gl_element_residual_tangent(x_e, y_e, u_e, D_mat, ε0, 2;
+        plane_assumption,
         committed_gp_states=plasticity ? view(committed_plastic_states, e, :) : nothing,
         trial_gp_states=plasticity ? view(trial_plastic_states, e, :) : nothing,
         plastic_params=plastic_params,
@@ -670,18 +672,21 @@ end
 end
 
 """
-    gl_element_residual_tangent(x_e, y_e, u_e, D_mat, ε0, gsorder) -> (f_e, K_e)
+    gl_element_residual_tangent(x_e, y_e, u_e, D_mat, ε0, gsorder; plane_assumption=:plane_stress)
+        -> (f_e, K_e)
 
 单个 Q4 的完全 Green-Lagrange 残差/切线（Batch 2，spec §3.2，D9）。坐标与位移均在
 L 归一系（生产 `czm_mesh.node` 已 x/L 归一，u 为 L 归一位移），F = I + ∇u 无量纲。
 
-- 应变（工程剪切约定，E_vec = [E11, E22, 2E12]，直接由 E = ½(FᵀF−I) 计算）；
-- 本构 S = C:(E_vec − ε₀[1,1,0])（逐层各向同性 SVK，D_mat 同线性路径；D-B2-1）；
+- 应变采用工程剪切约定 `[E11, E22, 2E12]`，由 E = ½(FᵀF−I) 计算。
+- 逐层各向同性 SVK 弹性使用对应平面假设的 `D_mat`。平面应变由 E33=0 约束面外
+  自由膨胀，平面应力由 S33=0 消去面外响应。启用 J2 时使用一致返回映射和算法切线。
 - f = ∫ B_GLᵀ S dA；K = ∫ B_GLᵀ C B_GL dA + ∫ Gᵀ Ŝ G dA（标准初应力 K_G，
   无手工曲率项——曲率由物理坐标网格几何携带）。
 """
 function gl_element_residual_tangent(x_e, y_e, u_e::Vector{Float64},
                                      D_mat::Matrix{Float64}, ε0::Float64, gsorder::Int;
+                                     plane_assumption::Symbol=:plane_stress,
                                      committed_gp_states=nothing,
                                      trial_gp_states=nothing,
                                      plastic_params=nothing,
@@ -714,6 +719,13 @@ function gl_element_residual_tangent(x_e, y_e, u_e::Vector{Float64},
     GtSh = own ? Matrix{Float64}(undef, 8, 4) : scratch.GtSh
     GtShG = own ? Matrix{Float64}(undef, 8, 8) : scratch.GtShG
     own || (fill!(f_e, 0.0); fill!(K_e, 0.0))
+    ε_inplane = if plane_assumption === :plane_stress
+        ε0
+    elseif plane_assumption === :plane_strain
+        plane_strain_inplane_eigenstrain(ε0, D_mat[1, 1], D_mat[1, 2])
+    else
+        throw(ArgumentError("unsupported plane assumption $plane_assumption"))
+    end
     gp = 0
     run_gp = (w, dNdx, dNdy, detJ) -> begin
         gp += 1
@@ -723,8 +735,8 @@ function gl_element_residual_tangent(x_e, y_e, u_e::Vector{Float64},
         # 应力与（塑性时的）算法一致切线
         local S1::Float64, S2::Float64, S3::Float64, D_tan::Matrix{Float64}
         if committed_gp_states === nothing
-            S1 = D_mat[1, 1] * (E11 - ε0) + D_mat[1, 2] * (E22 - ε0)
-            S2 = D_mat[1, 2] * (E11 - ε0) + D_mat[2, 2] * (E22 - ε0)
+            S1 = D_mat[1, 1] * (E11 - ε_inplane) + D_mat[1, 2] * (E22 - ε_inplane)
+            S2 = D_mat[1, 2] * (E11 - ε_inplane) + D_mat[2, 2] * (E22 - ε_inplane)
             S3 = D_mat[3, 3] * g12
             D_tan = D_mat
             if sigma0 != (0.0, 0.0, 0.0)
@@ -735,7 +747,7 @@ function gl_element_residual_tangent(x_e, y_e, u_e::Vector{Float64},
                 (E11, E22, g12),
                 (1.0 + uxx, uxy, uyx, 1.0 + uyy),
                 D_mat, ε0, committed_gp_states[gp];
-                plastic_params=plastic_params, prestress=sigma0)
+                plastic_params=plastic_params, prestress=sigma0, plane_assumption)
             trial_gp_states[gp] = trial
             S1, S2, S3 = S
         end
@@ -794,6 +806,7 @@ end
 
 """
     assemble_bulk_residual_tangent(czm_mesh, u, param;
+                                  czm_workspace,
                                   geo_nl=false, plasticity=false,
                                   committed_plastic_states=nothing,
                                   trial_plastic_states=nothing,
@@ -802,16 +815,16 @@ end
 
 bulk 残差/切线的统一入口（spec 2026-08-20-core-collapse-mechanics-design.md §4.2）。
 
-三个槽位，前两个已实现：
+平面假设取 `czm_workspace.plane_assumption`。
 
 1. **线弹性**（`geo_nl=false, plasticity=false`）：`f_int = K_bulk*u`，`K_tangent = K_bulk`，
    与既有 `assemble_bulk_stiffness` 路径逐位等价。
-2. **几何非线性**（`geo_nl=true`，Batch 2）：完全 Green-Lagrange 全 Lagrangian——
-   `gl_element_residual_tangent` 逐单元装配，S = C:(E_GL − ε₀I)（D-B2-1，ε₀ 与
-   `assemble_thermal_chemical_load` 同式）；切线含标准初应力 K_G。切线依赖 u，
+2. **几何非线性**（`geo_nl=true`，Batch 2）：`gl_element_residual_tangent` 在全 Lagrangian
+   参考构形逐单元装配，以 Green-Lagrange 应变扣除各方向自由膨胀应变 ε₀（D-B2-1）。
+   切线含标准初应力 K_G。切线依赖 u，
    逐迭代重组，不消费线性体刚度缓存。`eigenstrain` 为 NamedTuple `(dT, Δsn, Δsp)`，
    `nothing` 表示本次调用无本征应变（ε₀≡0，运动学场景合法状态）。
-3. **J2 塑性**（`plasticity=true`）：PCC/NCC 平面应力一致返回映射；committed/trial
+3. **J2 塑性**（`plasticity=true`）：PCC/NCC 按当前平面假设执行一致返回映射；committed/trial
    两份 `PlasticState[ne,4]` 显式传入，装配只写 trial。
 
 未实现的槽位传入非默认值一律 `error`——静默走线弹性会让上层误以为已生效
@@ -853,6 +866,8 @@ function assemble_bulk_residual_tangent(
             "assemble_bulk_residual_tangent: prestress 长度 $(length(prestress)) 应为 bulk 单元数 $(size(czm_mesh.bulk_element, 1))"))
     end
     if geo_nl
+        czm_workspace.param === param || throw(ArgumentError("CZM workspace belongs to different frozen parameters"))
+        plane_assumption = czm_workspace.plane_assumption
         if plasticity
             # D-B3-1：塑性逐 GP 应力评估仅在 GL 单元路径实现
             committed_plastic_states isa Matrix{PlasticState} || error(
@@ -888,7 +903,7 @@ function assemble_bulk_residual_tangent(
                 bulk_element_kernel!(cache.ke, cache.fe, e, element, node, u, param,
                     submesh.material_type, plasticity, committed_plastic_states,
                     trial_plastic_states, prestress, dT_el, Δsn, Δsp, gp_cache,
-                    cache.scratch[Threads.threadid()])
+                    cache.scratch[Threads.threadid()], plane_assumption)
             end
             fill!(cache.nzval, 0.0)
             pmap = cache.pmap
@@ -914,9 +929,7 @@ function assemble_bulk_residual_tangent(
             # 模量统一走 moduli_of（E 为 ÷E_coat 归一，×E_coat/σ_czm 链到 σ_czm 系；
             # 用户参数修正后 PCC.E/NCC.E 即物理箔模量，塑性与弹性路径共用）
             E_e, ν_e = moduli_of(param, mt)
-            D_mat = E_e / (1.0 - ν_e^2) * [1.0 ν_e 0.0;
-                                          ν_e 1.0 0.0;
-                                          0.0 0.0 (1.0 - ν_e) / 2.0]
+            D_mat = bulk_elastic_matrix(E_e, ν_e, plane_assumption)
             plastic_params = nothing
             if plasticity && (mt === :PCC || mt === :NCC)
                 σ_y, H = foil_params_of(param, mt)
@@ -938,6 +951,7 @@ function assemble_bulk_residual_tangent(
                 u_e[2*k] = u[2*n]
             end
             f_e, K_mat_e, K_G_e = gl_element_residual_tangent(x_e, y_e, u_e, D_mat, ε0, 2;
+                                                   plane_assumption,
                                                    committed_gp_states=plasticity ? view(committed_plastic_states, e, :) : nothing,
                                                    trial_gp_states=plasticity ? view(trial_plastic_states, e, :) : nothing,
                                                    plastic_params=plastic_params,
@@ -975,7 +989,19 @@ end
 function assemble_thermal_chemical_load(
     czm_mesh::CohesiveMesh,
     param::Params,
-    dT_elem::Vector{Float64}, Δsoc_n_elem::Vector{Float64}, Δsoc_p_elem::Vector{Float64}
+    dT_elem::Vector{Float64}, Δsoc_n_elem::Vector{Float64}, Δsoc_p_elem::Vector{Float64};
+    plane_assumption::Symbol=:plane_stress
+)
+    validate_bulk_plane_assumption(plane_assumption, param, czm_mesh.czm_submesh.material_type)
+    return _assemble_thermal_chemical_load(czm_mesh, param, dT_elem, Δsoc_n_elem, Δsoc_p_elem,
+        plane_assumption)
+end
+
+function _assemble_thermal_chemical_load(
+    czm_mesh::CohesiveMesh,
+    param::Params,
+    dT_elem::Vector{Float64}, Δsoc_n_elem::Vector{Float64}, Δsoc_p_elem::Vector{Float64},
+    plane_assumption::Symbol
 )
     nnode = size(czm_mesh.node, 1)
     ndof = 2 * nnode
@@ -1004,20 +1030,16 @@ function assemble_thermal_chemical_load(
         x_e = node[elem_nodes, 1]
         y_e = node[elem_nodes, 2]
         ε_0 = epsilon_0_elem[e]
+        eigenstress = bulk_eigenstress(E_e, ν_e, ε_0, plane_assumption)
 
         # 单元载荷向量
         f_e = zeros(Float64, 8)
 
         IntQ4(x_e, y_e; order=gsorder) do ξ, η, w, dNdx, dNdy, detJ
-            # 载荷贡献
-            # F = ∫ B^T D ε_0 dΩ
-            # D ε_0 = E/(1-ν²) * [ε_0*(1+ν), ε_0*(1+ν), 0]^T
-            factor = E_e / (1.0 - ν_e^2) * ε_0 * (1.0 + ν_e) * w * detJ
+            factor = eigenstress * w * detJ
 
             for i in 1:4
-                # F_ux = ∫ dN/dx * σ_xx dΩ = ∫ dN/dx * D11 * ε_0 dΩ
                 f_e[2*i - 1] += dNdx[i] * factor
-                # F_uy = ∫ dN/dy * σ_yy dΩ = ∫ dN/dy * D11 * ε_0 dΩ
                 f_e[2*i] += dNdy[i] * factor
             end
         end
@@ -1045,6 +1067,11 @@ end
 K_total/f_int_total 为新数组；separations/tractions 借用会话缓冲，跨后续装配保留须 copy。
 """
 function assemble_coupled_system(czm_mesh::CohesiveMesh, u, param::Params; czm)
+    check_czm_plane_assumption(czm.options, czm.workspace)
+    return _assemble_coupled_system(czm_mesh, u, param; czm)
+end
+
+function _assemble_coupled_system(czm_mesh::CohesiveMesh, u, param::Params; czm)
     # 固体残差与切线（统一入口，spec §4.2）。geo_nl=false 为 Batch 1 线弹性槽位
     # （与 K_bulk*u 逐位等价）；geo_nl=true 走完全 GL（Batch 2），ε* 内嵌（D-B2-1）；
     # plasticity=true 时 PCC/NCC 用物理箔 J2（Batch 3，D-B3-0）；
@@ -1083,16 +1110,17 @@ function assemble_coupled_system_full(
     dT_elem::Vector{Float64}, Δsoc_n_elem::Vector{Float64}, Δsoc_p_elem::Vector{Float64};
     czm, F_ext::Union{Vector{Float64}, Nothing}=nothing
 )
+    check_czm_plane_assumption(czm.options, czm.workspace)
     ndof = 2 * size(czm_mesh.node, 1)
 
     linear = linear_bulk_czm_context(czm;
         gp_trial_states=nothing, gp_capture=nothing, gp_history_loading=nothing)
     K_total, f_int_total, separations, tractions =
-        assemble_coupled_system(czm_mesh, u, param; czm=linear)
+        _assemble_coupled_system(czm_mesh, u, param; czm=linear)
 
     # 热-化学载荷（透传 param）
-    F_thermo_chem = assemble_thermal_chemical_load(
-        czm_mesh, param, dT_elem, Δsoc_n_elem, Δsoc_p_elem)
+    F_thermo_chem = _assemble_thermal_chemical_load(
+        czm_mesh, param, dT_elem, Δsoc_n_elem, Δsoc_p_elem, czm.workspace.plane_assumption)
 
     # 外部载荷
     F_external = F_ext === nothing ? zeros(Float64, ndof) : F_ext
@@ -1110,6 +1138,15 @@ function linear_bulk_czm_context(czm; gp_trial_states, gp_capture, gp_history_lo
         options=(; model=czm.options.model, geo_nonlinear=false, j2_plasticity=false),
         eigenstrain=nothing, committed_plastic_states=nothing,
         trial_plastic_states=nothing, prestress=nothing)
+end
+
+function check_czm_plane_assumption(options, workspace::CZMWorkspace)
+    # Low-level assembly contexts may omit the assumption and use their workspace directly.
+    if hasproperty(options, :plane_assumption) && options.plane_assumption !== workspace.plane_assumption
+        throw(ArgumentError("CZM workspace plane assumption $(workspace.plane_assumption) " *
+            "differs from configured $(options.plane_assumption)"))
+    end
+    return nothing
 end
 
 # ========================================================================
@@ -1151,13 +1188,15 @@ end
 """
     bulk_stiffness(czm_mesh, param; czm_workspace) -> SparseMatrixCSC
 
-体刚度惰性访问器：首次调用构建并挂到 `czm_workspace.K_bulk`，此后跨步只读。
+体刚度惰性访问器：首次调用按工作区的平面假设装配，挂到 `czm_workspace.K_bulk` 后跨步只读。
 仅线弹性路径消费（geo_nl/塑性路径切线依赖 u，不走此缓存）。
 """
 function bulk_stiffness(czm_mesh::CohesiveMesh, param::Params; czm_workspace::CZMWorkspace)
     check_czm_workspace(czm_mesh, czm_workspace)
     czm_workspace.param === param || throw(ArgumentError("CZM workspace belongs to different frozen parameters"))
-    czm_workspace.K_bulk === nothing && (czm_workspace.K_bulk = assemble_bulk_stiffness(czm_mesh, param))
+    if czm_workspace.K_bulk === nothing
+        czm_workspace.K_bulk = _assemble_bulk_stiffness(czm_mesh, param, czm_workspace.plane_assumption)
+    end
     return czm_workspace.K_bulk::SparseMatrixCSC{Float64, Int64}
 end
 

@@ -189,7 +189,7 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, param::Params,
     fill_czm_result!(result, u, damage_states, separations, tractions)
 
     if result.converged
-        commit_czm_state!(ms,czm_mesh,u,damage_states,gp_start,czm.eigenstrain;
+        commit_czm_state!(ms,czm.workspace,u,damage_states,gp_start,czm.eigenstrain;
             plastic_states=czm.options.j2_plasticity ? czm.trial_plastic_states : ms.plastic_states)
     end
     return result

@@ -26,6 +26,8 @@ function solve_czm_step(czm_mesh::CohesiveMesh, param::Params, ms::MechState; cz
         "winding_prestress=true requires explicit prestress input"))
     check_czm_workspace(czm_mesh, czm_workspace)
     czm_workspace.param === param || throw(ArgumentError("CZM workspace belongs to different frozen parameters"))
+    check_czm_plane_assumption(czm_opt, czm_workspace)
+    check_mechanical_plane_history(ms, czm_workspace.plane_assumption)
     czm_opt.outer_bc === :radial_slide && czm_opt.geo_nonlinear && throw(ArgumentError(
         "radial_slide requires geo_nonlinear=false"))
     boundary.coordinates == czm_mesh.node || throw(ArgumentError(
@@ -98,7 +100,8 @@ function replay_czm_step_snapshot(path::String)
     ms = deepcopy(snapshot.mech)
     czm_opt = deepcopy(snapshot.czm_opt)
     czm_opt.snapshot_path = ""
-    czm_workspace = CZMWorkspace(snapshot.czm_mesh, snapshot.param)
+    czm_workspace = CZMWorkspace(snapshot.czm_mesh, snapshot.param;
+        plane_assumption=czm_opt.plane_assumption)
     boundary = snapshot.boundary
     bc_dofs, bc_vals = mechanical_boundary_dofs(boundary)
     result = solve_czm_step(snapshot.czm_mesh, snapshot.param, ms;

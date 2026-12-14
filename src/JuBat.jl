@@ -4,7 +4,7 @@ using LinearAlgebra, SparseArrays, Parameters, CSV, Infiltrator, Statistics, Pri
 include("Option.jl")
 include("SetMesh.jl")
 include("SetParams.jl")
-include("CzmPlasticity.jl")  # 平面应力 J2 塑性（Batch 3）
+include("CzmPlasticity.jl")  # PCC/NCC J2 塑性
 include("CouplingState.jl")  # 固定边界几何及 CZM 工作区类型定义
 include("SetCase.jl")
 include("CzmBC.jl")  # CZM 边界条件（含支承/端点约束解析、方向投影与刚体转动规范）
