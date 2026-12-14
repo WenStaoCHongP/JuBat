@@ -97,6 +97,8 @@ Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`th
 
 隔膜摩擦接触的单步试验可用 `JuBat.solve_czm_step(mesh, param, ms; czm, exact_separator_restart=true)`。仅支持 `basic` 和 `gp_basic`。首轮预测不变，更新法向乘子后沿用上一轮平衡位移，直接重组精确方程，跳过活动集预测。该选项在默认边界的 5 K 升温算例中出现过不收敛，故默认关闭。`Solve(case)` 保持原算法。
 
+在同一单步入口设置 `predict_separator_active_set=true` 可单独启用 T3，也可与 `exact_separator_restart=true` 组合。仅在隔膜摩擦接触的 `basic` 或 `gp_basic` 精确残差回溯中使用。前半段试探均被拒绝后，若局部接触力预估显示原方向在最小试探步仍不能下降，且预测出现开闭、黏滑、滑移反向或重闭分支切换，则在预测点线性化接触力，同时修正矩阵和右端。每次搜索最多追加一次线性求解，剩余试探仍按原精确方程验收。实验开关默认关闭，不改变时间步、摩擦律与增广验收条件。
+
 两种模式的隔膜–电极物理界面计数相同。跨匝 SP–PE 界面记到外一匝的 PE，因此第一圈每角段有 3 个面段，第二圈起的 Φ 重叠部分每角段有 4 个。若总共有 `N` 个角段且第一整圈有 `nθ` 个角段，面段总数为 `3N + (N - nθ)`。摩擦模式下，每条圈内界面有 `N + 1` 对节点，跨匝重叠链有 `N - nθ + 1` 对节点。合并模式通过共享节点传力。
 
 `setup_thermal2D_mesh` 默认在两种力学模式下都合并热网格的跨匝 Φ 节点，两侧热单元共享边上的温度自由度。卷绕层的等效径向导热率由各材料层的厚度占比和串联热阻计算。摩擦开度、压力和滑移不会进入当前导热矩阵，热模型仍按原有连续传热计算。`use_merged=false` 是独立的热网格选项。[热网格](src/Jellyrollmodel.jl) · [材料导热率](src/Materialmatrix.jl) · [热学装配](src/ThermalDistributed.jl)

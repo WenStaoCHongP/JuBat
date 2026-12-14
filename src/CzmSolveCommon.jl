@@ -136,7 +136,7 @@ function solve_equilibrated(K_bc::SparseMatrixCSC{Float64, Int64}, R_bc::Vector{
 end
 
 """
-    backtrack_line_search!(evaluate, u, Δu, R_norm_current; czm, max_halvings=8, solve_correction=nothing)
+    backtrack_line_search!(evaluate, u, Δu, R_norm_current; czm, max_halvings=8, solve_correction=nothing, contact_system=nothing)
 
 回溯线搜索（零化式 BC 残差）；装配由调用算法的 evaluate 闭包提供。
 返回 (u_new, R_new_norm, accepted, α_used, assembly)。
@@ -152,10 +152,10 @@ accepted 时 assembly = 被接受试探点的 (K_total, f_int, separations, trac
 返回的残差仍是试探点的力残差范数。
 """
 function backtrack_line_search!(evaluate, u, Δu, R_norm_current;
-        czm, max_halvings::Int=8, solve_correction=nothing)
+        czm, max_halvings::Int=8, solve_correction=nothing, contact_system=nothing)
     α = 1.0
     merit_current = solve_correction === nothing ? R_norm_current : norm(Δu)
-    for _ in 1:max_halvings
+    for trial in 1:max_halvings
         u_trial = u + α * Δu
         apply_czm_dirichlet!(u_trial, czm.bc_dofs, czm.bc_vals)
 
@@ -177,8 +177,69 @@ function backtrack_line_search!(evaluate, u, Δu, R_norm_current;
         end
 
         α *= 0.5
+        if contact_system !== nothing && trial == max_halvings ÷ 2
+            # Reserve the remaining trials for one corrected direction, with no budget reset.
+            corrected = predicted_separator_direction(czm, u, α * Δu, ldexp(1.0, 1-max_halvings) * Δu, contact_system...)
+            if corrected !== nothing
+                Δu = corrected
+                α = 1.0
+            end
+        end
     end
     return u, R_norm_current, false, 0.0, nothing
+end
+
+# Linearize contact at the predicted endpoint while keeping bulk and CZM at u.
+# Trial assemblies must not overwrite the physical history or the live search buffers.
+function predicted_separator_direction(czm, u, step, min_step, K, R)
+    mesh = czm.workspace.mesh
+    contact = czm.separator_contact
+    target = u + step
+    apply_czm_dirichlet!(target, czm.bc_dofs, czm.bc_vals)
+    scratch = SeparatorContactTrial(contact.previous, contact.multiplier, similar(contact.state),
+        contact.stiffness, contact.mu, contact.gap_tolerance, 0.0)
+    f0, fp = zero(u), zero(u)
+    C0 = assemble_separator_contact!(f0, mesh, u, scratch)
+    # Preserve viable small steps. Re-evaluate only the contact force at the
+    # smallest admissible trial, using the base tangent for all other terms.
+    small = u + min_step
+    apply_czm_dirichlet!(small, czm.bc_dofs, czm.bc_vals)
+    fmin = zero(u)
+    base = copy(scratch.state)
+    assemble_separator_contact!(fmin, mesh, small, scratch)
+    v = small - u
+    estimate = R - K*v + C0*v - (fmin - f0)
+    set_czm_residual!(estimate, small, czm.bc_dofs, czm.bc_vals)
+    norm(estimate) < norm(R) && return nothing
+    Cp = assemble_separator_contact!(fp, mesh, target, scratch)
+    changed = false
+    for i in eachindex(base)
+        a, b = base[i], scratch.state[i]
+        if a.status !== b.status ||
+                (a.status === :slip && sign(a.tangential_traction) != sign(b.tangential_traction)) ||
+                (contact.previous[i].status === :open && contact.previous[i].gap > 0 &&
+                    (a.gap < 0) != (b.gap < 0))
+            changed = true
+            break
+        end
+    end
+    changed || return nothing
+
+    # Model the force at u+d as fp + Cp*(d - (target-u)), including the affine offset.
+    rhs = R - (fp - f0 - Cp*(target - u))
+    set_czm_residual!(rhs, u, czm.bc_dofs, czm.bc_vals)
+    K_bc, R_bc = apply_bc_czm(K + (Cp - C0), rhs; bc_dofs=czm.bc_dofs, bc_vals=czm.bc_vals)
+    d = try
+        czm_linear_solve(K_bc, R_bc, czm.bc_dofs; czm_workspace=czm.workspace)
+    catch err
+        err isa Union{SingularException,ZeroPivotException} || rethrow()
+        return nothing
+    end
+    all(isfinite, d) || return nothing
+    # Screen the direction with the base tangent. Only the actual residual can accept it.
+    apply_czm_dirichlet!(d, czm.bc_dofs, zeros(length(czm.bc_dofs)))
+    dot(R, K*d) > 0 || return nothing
+    return d
 end
 
 function separator_affine_correction(K_bc, czm::CZMVariables)
