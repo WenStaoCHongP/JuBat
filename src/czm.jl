@@ -530,7 +530,7 @@ end
 
 逐单元参考几何高斯数据（w/detJ/dNdx/dNdy，与 u 无关）的惰性缓存，挂
 `CZMWorkspace.bulk_gp_geom`（参数冻结契约：对象身份即失效判据）。值由 IntQ4
-原路径一次性填充，供 `gl_element_residual_tangent` 逐 GP 复用，省去每次装配
+原路径一次性填充，供实体残差和切线逐 GP 复用，省去每次装配
 对 LagrangeBasis/Jacobian/inv 的重复计算。
 """
 function bulk_gauss_geometry(czm_mesh::CohesiveMesh; czm_workspace::CZMWorkspace, gsorder::Int=2)
@@ -606,14 +606,13 @@ end
 """
     bulk_element_kernel!(ke, fe, e, ...) -> nothing
 
-两阶段装配的阶段一（可并行）：逐单元的材料准备与 GL 残差/切线计算，写入
+两阶段装配的阶段一（可并行）：逐单元的材料准备与残差/切线计算，写入
 ke[:, :, e] / fe[:, e] 与该单元的 trial 塑性槽位（元素间不相交，线程安全）。
-每单元算术与旧串行循环逐字相同。
 """
 function bulk_element_kernel!(ke::Array{Float64, 3}, fe::Matrix{Float64}, e::Int,
                               element::Matrix{Int64}, node::Matrix{Float64},
                               u::Vector{Float64}, param::Params,
-                              material_type::Vector{Symbol}, plasticity::Bool,
+                              material_type::Vector{Symbol}, geo_nl::Bool, plasticity::Bool,
                               committed_plastic_states, trial_plastic_states,
                               prestress, dT_el, Δsn, Δsp,
                               gp_cache::Vector{Vector{BulkElementGP}},
@@ -641,8 +640,8 @@ function bulk_element_kernel!(ke::Array{Float64, 3}, fe::Matrix{Float64}, e::Int
         u_e[2*k-1] = u[2*n-1]
         u_e[2*k] = u[2*n]
     end
-    f_e, K_e = gl_element_residual_tangent(x_e, y_e, u_e, D_mat, ε0, 2;
-        plane_assumption,
+    f_e, K_e = bulk_q4_residual_tangent(x_e, y_e, u_e, D_mat, ε0, 2;
+        geo_nl, plane_assumption,
         committed_gp_states=plasticity ? view(committed_plastic_states, e, :) : nothing,
         trial_gp_states=plasticity ? view(trial_plastic_states, e, :) : nothing,
         plastic_params=plastic_params,
@@ -654,9 +653,7 @@ function bulk_element_kernel!(ke::Array{Float64, 3}, fe::Matrix{Float64}, e::Int
     return nothing
 end
 
-"""Pure Q4 scalar kinematics from interleaved u_e and reference gradients; returns ∇u, F and E11/E22/2E12."""
-@inline function bulk_gl_kinematics(u_e, dNdx, dNdy)
-    # Preserve the production gradient accumulation and expanded GL arithmetic.
+@inline function bulk_displacement_gradient(u_e, dNdx, dNdy)
     uxx = 0.0; uxy = 0.0; uyx = 0.0; uyy = 0.0
     for i in 1:4
         uxx += dNdx[i] * u_e[2*i-1]
@@ -664,6 +661,12 @@ end
         uyx += dNdx[i] * u_e[2*i]
         uyy += dNdy[i] * u_e[2*i]
     end
+    return uxx, uxy, uyx, uyy
+end
+
+"""Pure Q4 scalar kinematics from interleaved u_e and reference gradients; returns ∇u, F and E11/E22/2E12."""
+@inline function bulk_gl_kinematics(u_e, dNdx, dNdy)
+    uxx, uxy, uyx, uyy = bulk_displacement_gradient(u_e, dNdx, dNdy)
     E11 = uxx + 0.5 * (uxx * uxx + uyx * uyx)
     E22 = uyy + 0.5 * (uxy * uxy + uyy * uyy)
     g12 = (uxy + uyx) + (uxx * uxy + uyx * uyy)
@@ -685,7 +688,13 @@ L 归一系（生产 `czm_mesh.node` 已 x/L 归一，u 为 L 归一位移），
   无手工曲率项——曲率由物理坐标网格几何携带）。
 """
 function gl_element_residual_tangent(x_e, y_e, u_e::Vector{Float64},
+                                     D_mat::Matrix{Float64}, ε0::Float64, gsorder::Int; kwargs...)
+    return bulk_q4_residual_tangent(x_e, y_e, u_e, D_mat, ε0, gsorder; kwargs..., geo_nl=true)
+end
+
+function bulk_q4_residual_tangent(x_e, y_e, u_e::Vector{Float64},
                                      D_mat::Matrix{Float64}, ε0::Float64, gsorder::Int;
+                                     geo_nl::Bool,
                                      plane_assumption::Symbol=:plane_stress,
                                      committed_gp_states=nothing,
                                      trial_gp_states=nothing,
@@ -696,13 +705,13 @@ function gl_element_residual_tangent(x_e, y_e, u_e::Vector{Float64},
                                      scratch=nothing)
     all(isfinite,sigma0) || throw(ArgumentError("non-finite reference prestress"))
     (committed_gp_states === nothing) == (trial_gp_states === nothing) ||
-        error("gl_element_residual_tangent: committed/trial Gauss-point states must be supplied together")
+        error("bulk_q4_residual_tangent: committed/trial Gauss-point states must be supplied together")
     if committed_gp_states !== nothing
         length(committed_gp_states) == 4 && length(trial_gp_states) == 4 ||
             throw(DimensionMismatch(
-                "gl_element_residual_tangent: committed/trial states must each contain four Gauss points"))
+                "bulk_q4_residual_tangent: committed/trial states must each contain four Gauss points"))
     elseif plastic_params !== nothing
-        error("gl_element_residual_tangent: plastic_params requires committed/trial Gauss-point states")
+        error("bulk_q4_residual_tangent: plastic_params requires committed/trial Gauss-point states")
     end
     own = scratch === nothing
     f_e = own ? zeros(Float64, 8) : scratch.f_e
@@ -710,14 +719,16 @@ function gl_element_residual_tangent(x_e, y_e, u_e::Vector{Float64},
     K_mat_e = split_KG ? zeros(Float64, 8, 8) : nothing
     K_G_e = split_KG ? zeros(Float64, 8, 8) : nothing
     B = own ? zeros(Float64, 3, 8) : scratch.B
-    G = own ? zeros(Float64, 4, 8) : scratch.G
-    Sh = own ? zeros(Float64, 4, 4) : scratch.Sh
     Svec = own ? Vector{Float64}(undef, 3) : scratch.Svec
     BtS = own ? Vector{Float64}(undef, 8) : scratch.BtS
     DB = own ? Matrix{Float64}(undef, 3, 8) : scratch.DB
     BtDB = own ? Matrix{Float64}(undef, 8, 8) : scratch.BtDB
-    GtSh = own ? Matrix{Float64}(undef, 8, 4) : scratch.GtSh
-    GtShG = own ? Matrix{Float64}(undef, 8, 8) : scratch.GtShG
+    if geo_nl
+        G = own ? zeros(Float64, 4, 8) : scratch.G
+        Sh = own ? zeros(Float64, 4, 4) : scratch.Sh
+        GtSh = own ? Matrix{Float64}(undef, 8, 4) : scratch.GtSh
+        GtShG = own ? Matrix{Float64}(undef, 8, 8) : scratch.GtShG
+    end
     own || (fill!(f_e, 0.0); fill!(K_e, 0.0))
     ε_inplane = if plane_assumption === :plane_stress
         ε0
@@ -729,9 +740,34 @@ function gl_element_residual_tangent(x_e, y_e, u_e::Vector{Float64},
     gp = 0
     run_gp = (w, dNdx, dNdy, detJ) -> begin
         gp += 1
-        kin = bulk_gl_kinematics(u_e, dNdx, dNdy)
-        uxx, uxy, uyx, uyy = kin.uxx, kin.uxy, kin.uyx, kin.uyy
-        E11, E22, g12 = kin.E11, kin.E22, kin.g12
+        if geo_nl
+            kin = bulk_gl_kinematics(u_e, dNdx, dNdy)
+            uxx, uxy, uyx, uyy = kin.uxx, kin.uxy, kin.uyx, kin.uyy
+            E11, E22, g12 = kin.E11, kin.E22, kin.g12
+            # B_GL = ∂E_vec/∂u_e（u=0 时退化为线性 B）。
+            for i in 1:4
+                dx, dy = dNdx[i], dNdy[i]
+                B[1, 2*i-1] = (1.0 + uxx) * dx
+                B[1, 2*i]   = uyx * dx
+                B[2, 2*i-1] = uxy * dy
+                B[2, 2*i]   = (1.0 + uyy) * dy
+                B[3, 2*i-1] = (1.0 + uxx) * dy + uxy * dx
+                B[3, 2*i]   = (1.0 + uyy) * dx + uyx * dy
+            end
+        else
+            uxx, uxy, uyx, uyy = bulk_displacement_gradient(u_e, dNdx, dNdy)
+            E11, E22, g12 = uxx, uyy, uxy + uyx
+            # 每线程的 B 可跨几何模式复用，逐项写入线性 B。
+            for i in 1:4
+                dx, dy = dNdx[i], dNdy[i]
+                B[1, 2*i-1] = dx
+                B[1, 2*i]   = 0.0
+                B[2, 2*i-1] = 0.0
+                B[2, 2*i]   = dy
+                B[3, 2*i-1] = dy
+                B[3, 2*i]   = dx
+            end
+        end
         # 应力与（塑性时的）算法一致切线
         local S1::Float64, S2::Float64, S3::Float64, D_tan::Matrix{Float64}
         if committed_gp_states === nothing
@@ -742,7 +778,7 @@ function gl_element_residual_tangent(x_e, y_e, u_e::Vector{Float64},
             if sigma0 != (0.0, 0.0, 0.0)
                 S1 += sigma0[1]; S2 += sigma0[2]; S3 += sigma0[3]
             end
-        else
+        elseif geo_nl
             S, D_tan, trial = material_point_response(
                 (E11, E22, g12),
                 (1.0 + uxx, uxy, uyx, 1.0 + uyy),
@@ -750,18 +786,14 @@ function gl_element_residual_tangent(x_e, y_e, u_e::Vector{Float64},
                 plastic_params=plastic_params, prestress=sigma0, plane_assumption)
             trial_gp_states[gp] = trial
             S1, S2, S3 = S
+        else
+            sigma, D_tan, trial = small_strain_material_point_response(
+                (E11, E22, g12), D_mat, ε0, committed_gp_states[gp];
+                plastic_params, plane_assumption)
+            trial_gp_states[gp] = trial
+            S1, S2, S3 = sigma
         end
-        # B_GL = ∂E_vec/∂u_e（u=0 时退化为线性 B）；B 全槽位逐一赋值，复用免清零
-        for i in 1:4
-            dx, dy = dNdx[i], dNdy[i]
-            B[1, 2*i-1] = (1.0 + uxx) * dx
-            B[1, 2*i]   = uyx * dx
-            B[2, 2*i-1] = uxy * dy
-            B[2, 2*i]   = (1.0 + uyy) * dy
-            B[3, 2*i-1] = (1.0 + uxx) * dy + uxy * dx
-            B[3, 2*i]   = (1.0 + uyy) * dx + uyx * dy
-        end
-        # 残差 f = ∫ Bᵀ S dA（mul!/axpy! 与 B'*v、.+= wJ.* 同算术序）
+        # 残差是 Bᵀ 与当前运动学下的功共轭应力的积分。
         Svec[1] = S1; Svec[2] = S2; Svec[3] = S3
         mul!(BtS, B', Svec)
         axpy!(w * detJ, BtS, f_e)
@@ -773,22 +805,24 @@ function gl_element_residual_tangent(x_e, y_e, u_e::Vector{Float64},
         if split_KG
             axpy!(wJ, BtDB, K_mat_e)
         end
-        # 标准初应力 K_G = ∫ Gᵀ Ŝ G dA；G 全槽位逐一赋值，复用免清零
-        for i in 1:4
-            G[1, 2*i-1] = dNdx[i]
-            G[2, 2*i-1] = dNdy[i]
-            G[3, 2*i] = dNdx[i]
-            G[4, 2*i] = dNdy[i]
-        end
-        Sh[1, 1] = S1;  Sh[1, 2] = S3;  Sh[1, 3] = 0.0; Sh[1, 4] = 0.0
-        Sh[2, 1] = S3;  Sh[2, 2] = S2;  Sh[2, 3] = 0.0; Sh[2, 4] = 0.0
-        Sh[3, 1] = 0.0; Sh[3, 2] = 0.0; Sh[3, 3] = S1;  Sh[3, 4] = S3
-        Sh[4, 1] = 0.0; Sh[4, 2] = 0.0; Sh[4, 3] = S3;  Sh[4, 4] = S2
-        mul!(GtSh, G', Sh)
-        mul!(GtShG, GtSh, G)
-        axpy!(wJ, GtShG, K_e)
-        if split_KG
-            axpy!(wJ, GtShG, K_G_e)
+        if geo_nl
+            # 标准初应力 K_G = ∫ Gᵀ Ŝ G dA。
+            for i in 1:4
+                G[1, 2*i-1] = dNdx[i]
+                G[2, 2*i-1] = dNdy[i]
+                G[3, 2*i] = dNdx[i]
+                G[4, 2*i] = dNdy[i]
+            end
+            Sh[1, 1] = S1;  Sh[1, 2] = S3;  Sh[1, 3] = 0.0; Sh[1, 4] = 0.0
+            Sh[2, 1] = S3;  Sh[2, 2] = S2;  Sh[2, 3] = 0.0; Sh[2, 4] = 0.0
+            Sh[3, 1] = 0.0; Sh[3, 2] = 0.0; Sh[3, 3] = S1;  Sh[3, 4] = S3
+            Sh[4, 1] = 0.0; Sh[4, 2] = 0.0; Sh[4, 3] = S3;  Sh[4, 4] = S2
+            mul!(GtSh, G', Sh)
+            mul!(GtShG, GtSh, G)
+            axpy!(wJ, GtShG, K_e)
+            if split_KG
+                axpy!(wJ, GtShG, K_G_e)
+            end
         end
     end
     if gp_geom === nothing
@@ -825,7 +859,8 @@ bulk 残差/切线的统一入口（spec 2026-08-20-core-collapse-mechanics-desi
    逐迭代重组，不消费线性体刚度缓存。`eigenstrain` 为 NamedTuple `(dT, Δsn, Δsp)`，
    `nothing` 表示本次调用无本征应变（ε₀≡0，运动学场景合法状态）。
 3. **J2 塑性**（`plasticity=true`）：PCC/NCC 按当前平面假设执行一致返回映射；committed/trial
-   两份 `PlasticState[ne,4]` 显式传入，装配只写 trial。
+   两份 `PlasticState[ne,4]` 显式传入，装配只写 trial。小变形塑性使用线性应变、Cauchy
+   应力及材料切线，须显式传入 `eigenstrain`，纯外力时传入逐单元零载荷。
 
 未实现的槽位传入非默认值一律 `error`——静默走线弹性会让上层误以为已生效
 （AGENTS 9.7）。
@@ -848,10 +883,6 @@ function assemble_bulk_residual_tangent(
         "assemble_bulk_residual_tangent: u 长度为 $(length(u))，应为 $ndof " *
         "(2 × nnode=$(size(czm_mesh.node, 1)))"))
 
-    if plasticity && !geo_nl
-        error("assemble_bulk_residual_tangent: plasticity=true 需要 geo_nl=true（D-B3-1：塑性逐 GP " *
-              "应力评估仅在 GL 单元路径实现，线弹性常刚度路径无消费者）。")
-    end
     if !plasticity && (committed_plastic_states !== nothing || trial_plastic_states !== nothing)
         error("assemble_bulk_residual_tangent: committed/trial plastic states require plasticity=true")
     end
@@ -865,21 +896,24 @@ function assemble_bulk_residual_tangent(
         length(prestress) == size(czm_mesh.bulk_element, 1) || throw(DimensionMismatch(
             "assemble_bulk_residual_tangent: prestress 长度 $(length(prestress)) 应为 bulk 单元数 $(size(czm_mesh.bulk_element, 1))"))
     end
-    if geo_nl
+    if geo_nl || plasticity
         czm_workspace.param === param || throw(ArgumentError("CZM workspace belongs to different frozen parameters"))
         plane_assumption = czm_workspace.plane_assumption
         if plasticity
-            # D-B3-1：塑性逐 GP 应力评估仅在 GL 单元路径实现
             committed_plastic_states isa Matrix{PlasticState} || error(
                 "assemble_bulk_residual_tangent: plasticity=true requires committed_plastic_states::Matrix{PlasticState}, " *
                 "got $(typeof(committed_plastic_states))")
             trial_plastic_states isa Matrix{PlasticState} || error(
                 "assemble_bulk_residual_tangent: plasticity=true requires trial_plastic_states::Matrix{PlasticState}, " *
                 "got $(typeof(trial_plastic_states))")
+            Base.mightalias(committed_plastic_states, trial_plastic_states) &&
+                throw(ArgumentError("assemble_bulk_residual_tangent: committed and trial plastic states must have separate storage"))
         end
         dT_el = eigenstrain === nothing ? nothing : eigenstrain.dT
         Δsn   = eigenstrain === nothing ? nothing : eigenstrain.Δsn
         Δsp   = eigenstrain === nothing ? nothing : eigenstrain.Δsp
+        !geo_nl && !all(field -> field isa AbstractVector, (dT_el, Δsn, Δsp)) && throw(ArgumentError(
+            "assemble_bulk_residual_tangent: small-strain plasticity requires element vectors dT, Δsn and Δsp"))
         submesh = czm_mesh.czm_submesh
         element = czm_mesh.bulk_element
         node = czm_mesh.node
@@ -895,13 +929,13 @@ function assemble_bulk_residual_tangent(
             size(trial_plastic_states) == (ne0, 4) || throw(DimensionMismatch(
                 "assemble_bulk_residual_tangent: trial state size $(size(trial_plastic_states)) must equal ($ne0, 4)"))
         end
-        f_gl = zeros(Float64, ndof)
+        f_int_bulk = zeros(Float64, ndof)
         gp_cache = bulk_gauss_geometry(czm_mesh; czm_workspace=czm_workspace)
         if !split_KG
             cache = bulk_assembly_cache(czm_mesh; czm_workspace=czm_workspace)
             Threads.@threads for e in 1:ne0
                 bulk_element_kernel!(cache.ke, cache.fe, e, element, node, u, param,
-                    submesh.material_type, plasticity, committed_plastic_states,
+                    submesh.material_type, geo_nl, plasticity, committed_plastic_states,
                     trial_plastic_states, prestress, dT_el, Δsn, Δsp, gp_cache,
                     cache.scratch[Threads.threadid()], plane_assumption)
             end
@@ -911,7 +945,7 @@ function assemble_bulk_residual_tangent(
                 elem_nodes = element[e, :]
                 for a in 1:8
                     dof_a = isodd(a) ? 2 * elem_nodes[(a + 1) ÷ 2] - 1 : 2 * elem_nodes[a ÷ 2]
-                    f_gl[dof_a] += cache.fe[a, e]
+                    f_int_bulk[dof_a] += cache.fe[a, e]
                     for b in 1:8
                         cache.nzval[pmap[a, b, e]] += cache.ke[a, b, e]
                     end
@@ -919,7 +953,7 @@ function assemble_bulk_residual_tangent(
             end
             # nzval 返回副本：调用方可跨装配持有返回值（如有限差分测试），
             # 缓冲区本体仅阶段二内部使用
-            return f_gl, SparseMatrixCSC(ndof, ndof, cache.colptr, cache.rowval, copy(cache.nzval))
+            return f_int_bulk, SparseMatrixCSC(ndof, ndof, cache.colptr, cache.rowval, copy(cache.nzval))
         end
         I_mat = Int64[]; J_mat = Int64[]; V_mat = Float64[]
         I_G = Int64[]; J_G = Int64[]; V_G = Float64[]
@@ -964,14 +998,14 @@ function assemble_bulk_residual_tangent(
                 push!(dofs, 2*n)
             end
             for a in 1:8
-                f_gl[dofs[a]] += f_e[a]
+                f_int_bulk[dofs[a]] += f_e[a]
                 for b in 1:8
                     push!(I_mat, dofs[a]); push!(J_mat, dofs[b]); push!(V_mat, K_mat_e[a, b])
                     push!(I_G, dofs[a]); push!(J_G, dofs[b]); push!(V_G, K_G_e[a, b])
                 end
             end
         end
-        return f_gl, sparse(I_mat, J_mat, V_mat, ndof, ndof), sparse(I_G, J_G, V_G, ndof, ndof)
+        return f_int_bulk, sparse(I_mat, J_mat, V_mat, ndof, ndof), sparse(I_G, J_G, V_G, ndof, ndof)
     else
         K_tangent = bulk_stiffness(czm_mesh, param; czm_workspace=czm_workspace)
         f_int_bulk = K_tangent * u
@@ -1062,8 +1096,8 @@ end
 组装耦合系统（体刚度 + 内聚力）。签名按 spec v2 §7.1 改为接受 `param`，
 体内刚度按 `czm_submesh.material_type` 分组取模量。
 逐GP历史必须显式提供，元素损伤汇总不参与装配。
-返回 `(K_total, f_int_total, separations, tractions)`；载荷残差由调用者计算，
-或使用 `assemble_coupled_system_full`。本接口不接受外力/热化学载荷关键字。
+返回 `(K_total, f_int_total, separations, tractions)`。载荷残差由调用者计算，
+线弹性可使用 `assemble_coupled_system_full` 同时计算载荷残差。
 K_total/f_int_total 为新数组；separations/tractions 借用会话缓冲，跨后续装配保留须 copy。
 """
 function assemble_coupled_system(czm_mesh::CohesiveMesh, u, param::Params; czm)
@@ -1072,10 +1106,7 @@ function assemble_coupled_system(czm_mesh::CohesiveMesh, u, param::Params; czm)
 end
 
 function _assemble_coupled_system(czm_mesh::CohesiveMesh, u, param::Params; czm)
-    # 固体残差与切线（统一入口，spec §4.2）。geo_nl=false 为 Batch 1 线弹性槽位
-    # （与 K_bulk*u 逐位等价）；geo_nl=true 走完全 GL（Batch 2），ε* 内嵌（D-B2-1）；
-    # plasticity=true 时 PCC/NCC 用物理箔 J2（Batch 3，D-B3-0）；
-    # prestress 叠加卷绕预应力 σ₀ 进残差与 K_G（Batch 2'，D-B2'-1/2）。
+    # GL 和小变形塑性在实体应力中计入本征应变。小变形线弹性由调用方组装热化学载荷。
     f_int_bulk, K_bulk = assemble_bulk_residual_tangent(
         czm_mesh, u, param; czm_workspace=czm.workspace,
         geo_nl=czm.options.geo_nonlinear, eigenstrain=czm.eigenstrain,
@@ -1111,6 +1142,8 @@ function assemble_coupled_system_full(
     czm, F_ext::Union{Vector{Float64}, Nothing}=nothing
 )
     check_czm_plane_assumption(czm.options, czm.workspace)
+    hasproperty(czm.options, :j2_plasticity) && czm.options.j2_plasticity && throw(ArgumentError(
+        "assemble_coupled_system_full only supports linear bulk response; use Solve(case) for J2 plasticity"))
     ndof = 2 * size(czm_mesh.node, 1)
 
     linear = linear_bulk_czm_context(czm;

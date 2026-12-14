@@ -120,9 +120,10 @@ function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechSta
     prestress, boundary = czm.prestress, czm.boundary
     bc_dofs, bc_vals = czm.bc_dofs, czm.bc_vals
     method = lowercase(czm_opt.iter_method)
-    gp_arc = method in ("arc_length", "arclength", "arc-length") &&
-        !czm_opt.geo_nonlinear
-    if gp_arc && ms.gp_damage_states !== nothing &&
+    arc_length = method in ("arc_length", "arclength", "arc-length")
+    spherical_arc = arc_length && bulk_embeds_eigenstrain(czm_opt)
+    cylindrical_arc = arc_length && !spherical_arc
+    if cylindrical_arc && ms.gp_damage_states !== nothing &&
        any(s -> s.D_visc != s.D, ms.gp_damage_states)
         throw(ArgumentError("nongeometric arc_length cannot advance lagged GP viscous damage without physical-time relaxation"))
     end
@@ -130,11 +131,14 @@ function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechSta
         throw(ArgumentError("Physical-time CZM viscosity requires gp_basic so damage relaxes once per accepted time step"))
     end
     visc_beta = czm_viscous_beta(czm_opt, load.dt_seconds)
-    geo_nl = czm_opt.geo_nonlinear
+
+    if spherical_arc && !czm_opt.geo_nonlinear && !iszero(czm_opt.wall_time_limit_seconds)
+        throw(ArgumentError("wall_time_limit_seconds is only supported by linear-elastic cylindrical arc_length"))
+    end
 
     snapshot_enabled = !isempty(czm_opt.snapshot_path)
-    snapshot_enabled && !gp_arc && throw(ArgumentError(
-        "CZM step snapshots currently require nongeometric arc_length"))
+    snapshot_enabled && !cylindrical_arc && throw(ArgumentError(
+        "CZM step snapshots currently require linear-elastic cylindrical arc_length"))
     ms_before = if snapshot_enabled
         deepcopy(ms)
     else
@@ -155,11 +159,11 @@ function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechSta
             czm, initial = prepare_czm_solver_variables(czm_mesh, param, ms, load,
                 deepcopy(czm_opt); czm_workspace, visc_beta, prestress, boundary, bc_dofs, bc_vals)
             solve_czm_basic_step(czm_mesh, param, ms, initial; czm)
-        elseif (method == "arc_length" || method == "arclength" || method == "arc-length") && geo_nl
+        elseif spherical_arc
             czm, initial = prepare_czm_arc_geo_variables(czm_mesh, param, ms, load,
                 deepcopy(czm_opt); czm_workspace, visc_beta, prestress, boundary, bc_dofs, bc_vals)
             solve_czm_arc_geo_step(czm_mesh, param, ms, initial; czm)
-        elseif method == "arc_length" || method == "arclength" || method == "arc-length"
+        elseif cylindrical_arc
             czm, initial = prepare_czm_arc_length_variables(czm_mesh, param, ms, load,
                 deepcopy(czm_opt); czm_workspace, visc_beta, boundary, bc_dofs, bc_vals)
             solve_czm_arc_length_step(czm_mesh, param, ms, initial; czm)

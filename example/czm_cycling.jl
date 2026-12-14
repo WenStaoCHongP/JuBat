@@ -9,7 +9,7 @@ CSV 时间为整个循环序列的绝对秒数，rest1/rest2 分开标记。
 界面参数直接以物理量赋给 param_dim.PCC（PE-PCC）和 param_dim.NCC（NE-NCC）：
 σ_max/τ_max 为 7.38/8.28 MPa，K_n/K_t 为 2.4e16/1.2e16 Pa/m，
 G_c/G_c_t 为 50.6/12.4 J/m²；由主参数计算分离量及归一化尺度。
-geo/J2 成对关闭（D-B3-1）。
+本调试工况采用小应变运动学，集流箔保持线弹性。
 
 环境变量：
   JUBAT_CYCLES=<N>            总循环次数（默认 5）
@@ -126,7 +126,7 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     end
     opt.czm.load_steps = 10
     opt.czm.tol = 1e-3
-    opt.czm.geo_nonlinear = false   # 调试口径：geo/J2 成对关闭（D-B3-1）
+    opt.czm.geo_nonlinear = false   # 调试工况使用小应变运动学
     opt.czm.j2_plasticity = false
     tau_seconds = get(ENV, "JUBAT_CZM_TAU_SECONDS", "")
     if !isempty(tau_seconds)

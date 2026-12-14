@@ -155,7 +155,7 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, param::Params,
     result.residual_norm = R_norm
     result.displacement = u
 
-    # 子步仅推进位移；所有试算均来自同一外部接受史，仅发布最终端点的GP候选。
+    # 子步仅推进位移；所有试算固定目标本征应变并使用同一接受历史，只提交最终端点。
     if result.converged
         committed_gp = clone_damage_states(gp_trial_states)
         committed_damage = aggregate_gp_damage_states(committed_gp, gp_weights)
@@ -190,7 +190,8 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, param::Params,
 
     if result.converged
         commit_czm_state!(ms,czm.workspace,u,damage_states,gp_start,czm.eigenstrain;
-            plastic_states=czm.options.j2_plasticity ? czm.trial_plastic_states : ms.plastic_states)
+            plastic_states=czm.options.j2_plasticity ? czm.trial_plastic_states : ms.plastic_states,
+            plastic_geo_nonlinear=czm.options.j2_plasticity ? czm.options.geo_nonlinear : nothing)
     end
     return result
 end

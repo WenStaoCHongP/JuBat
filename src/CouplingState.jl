@@ -44,6 +44,7 @@ mutable struct MechState
     mechanics_initialized::Bool            # true after an actual successful mechanical advance
     last_eigenstrain::Union{Nothing,NamedTuple{(:dT,:Δsn,:Δsp),Tuple{Vector{Float64},Vector{Float64},Vector{Float64}}}} # actual last successful bulk load
     plane_assumption::Union{Nothing, Symbol} # mode of the accepted mechanical state
+    plastic_geo_nonlinear::Union{Nothing, Bool} # strain measure of the active accepted J2 history
 end
 
 """便捷构造器：从 czm_mesh 初始化"""
@@ -51,7 +52,7 @@ function MechState(czm_mesh::CohesiveMesh)
     ndof = 2 * size(czm_mesh.node, 1)
     MechState(zeros(Float64, ndof),
               [DamageState() for _ in 1:length(czm_mesh.cohesive_elements)],
-              nothing, nothing, nothing, nothing, false, nothing, nothing)
+              nothing, nothing, nothing, nothing, false, nothing, nothing, nothing)
 end
 
 """
@@ -171,6 +172,15 @@ function check_mechanical_plane_history(mech::MechState, plane_assumption::Symbo
     if mech.mechanics_initialized && mech.plane_assumption !== plane_assumption
         throw(ArgumentError("accepted mechanics has plane assumption $(mech.plane_assumption), " *
             "requested $plane_assumption; use a fresh mechanical state to change assumptions"))
+    end
+    return nothing
+end
+
+function check_mechanical_plastic_history(mech::MechState, options::CzmOptions)
+    if options.j2_plasticity && mech.plastic_states !== nothing &&
+       mech.plastic_geo_nonlinear !== options.geo_nonlinear
+        throw(ArgumentError("accepted plastic history is inactive or uses a different strain measure; " *
+            "use a fresh mechanical state to change the J2 kinematics"))
     end
     return nothing
 end
@@ -369,7 +379,6 @@ function update_czm_damage!(case, mech::MechState, y; czm_workspace::CZMWorkspac
         prestress = mech.winding_prestress
     end
     if czm_opt.j2_plasticity
-        geo_nl || error("update_czm_damage!: j2_plasticity=true 需要 geo_nonlinear=true（D-B3-1）。")
         (param.PCC.sigma_y > 0.0 && param.NCC.sigma_y > 0.0) || error(
             "update_czm_damage!: j2_plasticity=true 但 PCC/NCC 的 sigma_y ≤ 0（未设置）。缺参即拦截，不默认、不置零（AGENTS 9.4/9.7）。")
     end

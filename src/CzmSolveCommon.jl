@@ -44,6 +44,8 @@ end
 mechanical_eigenstrain(load::MechanicalLoad) =
     (dT=load.dT, Δsn=load.Δsoc_n, Δsp=load.Δsoc_p)
 
+bulk_embeds_eigenstrain(options::CzmOptions) = options.geo_nonlinear || options.j2_plasticity
+
 function clone_damage_state(s::DamageState)
     new_state = DamageState()
     new_state.D = s.D
@@ -232,31 +234,32 @@ function prepare_czm_solver_variables(czm_mesh::CohesiveMesh, param::Params,
     gp_trial_states = similar(gp_damage_states)
     gp_weights = NCweight(czm_mesh.czm_submesh.mesh_bonded.gs.order)[1]
     damage_states = aggregate_gp_damage_states(gp_damage_states, gp_weights)
+    check_mechanical_plastic_history(ms, options)
     committed_plastic_states, trial_plastic_states =
         prepare_plastic_state_buffers(ms, czm_mesh, options.j2_plasticity)
     apply_czm_dirichlet!(u, bc_dofs, bc_vals)
     validate_mechanical_boundary_mode(boundary, options.geo_nonlinear)
 
-    F_thermo_chem = if options.geo_nonlinear
-        zeros(Float64, 2 * size(czm_mesh.node, 1))
+    rhs = if bulk_embeds_eigenstrain(options)
+        copy(load.F_ext)
     else
-        _assemble_thermal_chemical_load(czm_mesh, param,
+        load.F_ext + _assemble_thermal_chemical_load(czm_mesh, param,
             load.dT, load.Δsoc_n, load.Δsoc_p, czm_workspace.plane_assumption)
     end
     czm = CZMVariables(; workspace=czm_workspace, options, load,
         gp_damage_states, gp_trial_states, gp_capture=nothing,
         gp_history_loading=nothing, visc_beta, eigenstrain,
         committed_plastic_states, trial_plastic_states, prestress, boundary,
-        bc_dofs, bc_vals, rhs=load.F_ext + F_thermo_chem)
+        bc_dofs, bc_vals, rhs)
     return czm, (; u, damage_states, gp_weights)
 end
 
 function assemble_czm_solver_system!(czm_mesh::CohesiveMesh, u,
         param::Params; czm::CZMVariables)
-    if czm.options.geo_nonlinear
+    if bulk_embeds_eigenstrain(czm.options)
         return _assemble_coupled_system(czm_mesh, u, param; czm)
     end
-    # The original nongeometric main assembly did not consume eigenstrain/J2/prestress.
+    # The linear bulk uses an equivalent eigenstrain load on the right-hand side.
     data = linear_bulk_czm_context(czm;
         gp_trial_states=czm.gp_trial_states, gp_capture=czm.gp_capture,
         gp_history_loading=czm.gp_history_loading)
@@ -273,7 +276,7 @@ end
 # Prepare the actual successful load before publishing any mechanical field.
 # The caller supplies the strain fields actually used by the accepted assembly.
 function commit_czm_state!(ms, workspace::CZMWorkspace, u, damage, gp, strain::NamedTuple;
-        plastic_states=ms.plastic_states)
+        plastic_states=ms.plastic_states, plastic_geo_nonlinear::Union{Nothing,Bool}=nothing)
     load = (dT=copy(strain.dT),Δsn=copy(strain.Δsn),Δsp=copy(strain.Δsp))
     all(a->all(isfinite,a),(load.dT,load.Δsn,load.Δsp)) || throw(ArgumentError("non-finite successful mechanical load"))
     displacement=copy(u)
@@ -281,6 +284,7 @@ function commit_czm_state!(ms, workspace::CZMWorkspace, u, damage, gp, strain::N
     ms.damage_states=damage
     ms.gp_damage_states=gp
     ms.plastic_states=plastic_states
+    ms.plastic_geo_nonlinear=plastic_geo_nonlinear
     ms.last_eigenstrain=load
     ms.plane_assumption=workspace.plane_assumption
     ms.mechanics_initialized=true

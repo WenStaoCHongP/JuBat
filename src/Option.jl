@@ -39,14 +39,14 @@ end
     max_iter::Int64 = 100                # CZM 牛顿迭代最大步数
     tol::Float64 = 1e-4                  # CZM 收敛容差
     load_steps::Int64 = 2                # 初始载荷子步数（load_substep / arc_length）
-    arc_length_alpha::Float64 = 1.0      # geo=true: 球面载荷权重；柱面方向仅用位移余弦
-    wall_time_limit_seconds::Float64 = 0.0 # 非几何弧长单个机械步耗时上限；0=关闭
+    arc_length_alpha::Float64 = 1.0      # 球面弧长（几何非线性或 J2）的载荷权重
+    wall_time_limit_seconds::Float64 = 0.0 # 线弹性柱面弧长单个机械步耗时上限；0=关闭
     snapshot_path::String = ""            # 求解失败时保存机械步输入；空字符串=关闭
     viscous_enabled::Bool = false        # 粘性正则化开关
     viscous_tau::Float64 = 0.0           # 物理松弛时间 [s]，推荐 10~100 s
     geo_nonlinear::Bool = false          # 完全 Green-Lagrange TL 残差 + 标准初应力 K_G（Batch 2）
     winding_prestress::Bool = false      # 卷绕预应力初始应力场 σ₀(r)，缺参即 error（Batch 2'）
-    j2_plasticity::Bool = false          # PCC/NCC 一致 J2 返回映射，缺 sigma_y 即 error（Batch 3）
+    j2_plasticity::Bool = false          # PCC/NCC 一致 J2 返回映射，支持小应变与 Green–Lagrange 应变；须设置 sigma_y
     # continuous_feedback::Bool = false # 未实现的连续电热反馈/界面热阻，暂不提供此选项
     friction_mu::Float64 = 0.10          # SP Coulomb 摩擦系数（Batch 8 预留，当前无消费者）
 end

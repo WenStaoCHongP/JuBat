@@ -148,7 +148,7 @@ end
     return_mapping_plane_strain(e_mech, eps0, C, σ_y, H, eps_p, κ)
 
 三维 J2 径向返回，约束 `E33 = 0`，本征应变为每向 `eps0`。
-返回面内第二 Piola 应力、轴向第二 Piola 应力、面内一致切线和塑性增量。
+返回面内应力、轴向应力、面内一致切线和塑性增量。应力度量取决于输入应变的运动学约定。
 """
 function return_mapping_plane_strain(e_mech, eps0, C::Matrix{Float64},
                                      σ_y::Float64, H::Float64,
@@ -241,6 +241,29 @@ function material_point_response(E_vec, F_vec, D_mat, eps0, committed::PlasticSt
                                  plastic_params=nothing,
                                  prestress=(0.0, 0.0, 0.0),
                                  plane_assumption::Symbol=:plane_stress)
+    S_material, S_zz, C_ep, eps_p_new, kappa_new = material_point_update(
+        E_vec, D_mat, eps0, committed, plastic_params, plane_assumption)
+    S = ntuple(i -> S_material[i] + prestress[i], 3)
+    sigma, sigma_zz = cauchy_from_second_piola(
+        S, F_vec[1], F_vec[2], F_vec[3], F_vec[4], S_zz)
+    trial = PlasticState(eps_p_new, kappa_new, sigma, sigma_zz)
+    return S, C_ep, trial
+end
+
+"""小变形应变产生的面内和轴向应力直接作为 Cauchy 应力保存。"""
+function small_strain_material_point_response(strain, D_mat, eps0, committed::PlasticState;
+                                              plastic_params, plane_assumption::Symbol)
+    stress, sigma_zz, C_ep, eps_p_new, kappa_new = material_point_update(
+        strain, D_mat, eps0, committed, plastic_params, plane_assumption)
+    sigma = (stress[1], stress[2], stress[3])
+    all(isfinite, sigma) && isfinite(sigma_zz) ||
+        error("small_strain_material_point_response: non-finite Cauchy stress")
+    trial = PlasticState(eps_p_new, kappa_new, sigma, sigma_zz)
+    return sigma, C_ep, trial
+end
+
+function material_point_update(strain, D_mat, eps0, committed::PlasticState,
+                               plastic_params, plane_assumption::Symbol)
     plane_assumption in (:plane_stress, :plane_strain) ||
         throw(ArgumentError("unsupported plane assumption: $plane_assumption"))
     plane_strain = plane_assumption === :plane_strain
@@ -249,9 +272,9 @@ function material_point_response(E_vec, F_vec, D_mat, eps0, committed::PlasticSt
     if plane_strain && plastic_params === nothing
         λ, G = D_mat[1, 2], D_mat[3, 3]
         eps_inplane = plane_strain_inplane_eigenstrain(eps0, D_mat[1, 1], λ)
-        S_zz = plane_strain_axial_stress(λ, G, E_vec[1], E_vec[2], eps0)
+        S_zz = plane_strain_axial_stress(λ, G, strain[1], strain[2], eps0)
     end
-    e_mech = [E_vec[1] - eps_inplane, E_vec[2] - eps_inplane, E_vec[3]]
+    e_mech = [strain[1] - eps_inplane, strain[2] - eps_inplane, strain[3]]
     if plastic_params === nothing
         S_material = D_mat * e_mech
         C_ep = D_mat
@@ -269,13 +292,9 @@ function material_point_response(E_vec, F_vec, D_mat, eps0, committed::PlasticSt
         eps_p_new = ntuple(i -> committed.eps_p[i] + delta_p[i], 3)
         kappa_new = committed.kappa + delta_kappa
         all(isfinite, eps_p_new) && 0.0 <= kappa_new < Inf ||
-            error("material_point_response: invalid updated plastic state")
+            error("material_point_update: invalid updated plastic state")
     end
-    S = ntuple(i -> S_material[i] + prestress[i], 3)
-    sigma, sigma_zz = cauchy_from_second_piola(
-        S, F_vec[1], F_vec[2], F_vec[3], F_vec[4], S_zz)
-    trial = PlasticState(eps_p_new, kappa_new, sigma, sigma_zz)
-    return S, C_ep, trial
+    return S_material, S_zz, C_ep, eps_p_new, kappa_new
 end
 
 """

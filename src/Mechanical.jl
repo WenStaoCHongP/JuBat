@@ -505,6 +505,8 @@ end
 - `"displacement x/y [m]"`（L 归一化位移 ×scale.L）
 """
 function thermal_diffusion_stress_2D(case::Case, variables::Dict{String, Union{Array{Float64},Float64}})
+    case.opt.czm.j2_plasticity && !case.opt.czm.geo_nonlinear && throw(ArgumentError(
+        "thermal_diffusion_stress_2D only solves bonded linear elasticity; use Solve(case) with CZM enabled for small-strain J2"))
     # === 入口断言：参数集必须定义 E_coat 才能启用宏观力学 ===
     @assert case.param_dim.PE.E_coat > 0 && case.param_dim.NE.E_coat > 0 "bonded 宏观力学需要 PE/NE.E_coat > 0；请在参数文件中定义两侧涂层模量。"
 

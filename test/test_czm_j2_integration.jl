@@ -278,23 +278,16 @@ end
     ne = size(czm_mesh.bulk_element, 1)
     ndof = 2 * size(czm_mesh.node, 1)
     eig = (dT=fill(-1e-3, ne), Δsn=zeros(ne), Δsp=zeros(ne))
-    # plasticity 需 geo_nl
     gp=JuBat.gp_history_for_step(JuBat.MechState(czm_mesh),czm_mesh)
-    @test_throws ErrorException JuBat.assemble_coupled_system(
-        czm_mesh, zeros(ndof), case.param;
-        czm=(;workspace=czm_workspace,gp_damage_states=gp,gp_trial_states=nothing,
-            gp_capture=nothing,gp_history_loading=nothing,visc_beta=1.0,
-            options=(;model="model1",geo_nonlinear=false,j2_plasticity=true),
-            eigenstrain=nothing,committed_plastic_states=nothing,
-            trial_plastic_states=nothing,prestress=nothing))
-    # plasticity 无 committed/trial states
-    @test_throws ErrorException JuBat.assemble_coupled_system(
-        czm_mesh, zeros(ndof), case.param;
-        czm=(;workspace=czm_workspace,gp_damage_states=gp,gp_trial_states=nothing,
-            gp_capture=nothing,gp_history_loading=nothing,visc_beta=1.0,
-            options=(;model="model1",geo_nonlinear=true,j2_plasticity=true),
-            eigenstrain=eig,committed_plastic_states=nothing,
-            trial_plastic_states=nothing,prestress=nothing))
+    for geo_nonlinear in (false, true)
+        @test_throws "committed_plastic_states" JuBat.assemble_coupled_system(
+            czm_mesh, zeros(ndof), case.param;
+            czm=(;workspace=czm_workspace,gp_damage_states=gp,gp_trial_states=nothing,
+                gp_capture=nothing,gp_history_loading=nothing,visc_beta=1.0,
+                options=(;model="model1",geo_nonlinear,j2_plasticity=true),
+                eigenstrain=eig,committed_plastic_states=nothing,
+                trial_plastic_states=nothing,prestress=nothing))
+    end
     # Batch 5 起 arc_length + geo_nl 可路由（Crisfield geo 弧长，不再显式拒绝）
     case.opt.czm.iter_method = "arc_length"
     case.opt.czm.geo_nonlinear = true
