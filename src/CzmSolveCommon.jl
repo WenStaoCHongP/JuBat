@@ -79,25 +79,41 @@ function same_csc_contents(
            isequal(A.nzval, B.nzval)
 end
 
-"""
-    solve_czm_linear_system_cached!(ws, K_bc, R_bc) -> Δu
+# Keep the scaling with its factor so all Newton and affine right-hand sides
+# use the same change of variables, including when a factor is reused.
+struct EquilibratedCZMFactor{F}
+    factor::F
+    scale::Vector{Float64}
+end
 
-非几何 basic/arc_length 路径的线性求解缓存。只有 BC 后矩阵内容完全一致时复用
-`factorize(K_bc)`；否则重新分解，并在分解与回代均成功后提交新缓存。
+function EquilibratedCZMFactor(K)
+    Ks, d = equilibrate_czm_matrix(K)
+    return EquilibratedCZMFactor(lu(Ks), d)
+end
+
+Base.:\(f::EquilibratedCZMFactor, rhs::Vector{Float64}) =
+    f.scale .* (f.factor \ (f.scale .* rhs))
+
+"""
+    solve_czm_linear_system_cached!(ws, K_bc, R_bc; equilibrated=false) -> Δu
+
+仅在原始 BC 后矩阵内容与均衡模式均一致时复用。分解和回代成功后才提交缓存。
 """
 function solve_czm_linear_system_cached!(
     ws::CZMAssemblyWorkspace,
     K_bc::SparseMatrixCSC{Float64, Int64},
-    R_bc::Vector{Float64},
+    R_bc::Vector{Float64};
+    equilibrated::Bool=false,
 )
     cached_matrix = ws.K_bc_factor_matrix
     cached_factorization = ws.K_bc_factorization
     if cached_matrix !== nothing && cached_factorization !== nothing &&
+       (cached_factorization isa EquilibratedCZMFactor) == equilibrated &&
        same_csc_contents(cached_matrix, K_bc)
         return cached_factorization \ R_bc
     end
 
-    new_factorization = factorize(K_bc)
+    new_factorization = equilibrated ? EquilibratedCZMFactor(K_bc) : factorize(K_bc)
     Δu = new_factorization \ R_bc
     ws.K_bc_factor_matrix = copy(K_bc)
     ws.K_bc_factorization = new_factorization
@@ -114,14 +130,20 @@ geo 路径线性求解的对角均衡化：D = diag(1/√colmax)，求解 (D·K�
 自 2026-09-09 批次起按此数值口径重冻结。
 """
 function solve_equilibrated(K_bc::SparseMatrixCSC{Float64, Int64}, R_bc::Vector{Float64})
-    n = length(R_bc)
+    Ks, d = equilibrate_czm_matrix(K_bc)
+    return d .* (Ks \ (d .* R_bc))
+end
+
+function equilibrate_czm_matrix(K_bc::SparseMatrixCSC{Float64, Int64})
+    n = size(K_bc, 2)
     d = Vector{Float64}(undef, n)
     @inbounds for j in 1:n
         vmax = 0.0
         for p in K_bc.colptr[j]:(K_bc.colptr[j+1]-1)
-            a = abs(K_bc.nzval[p])
-            a > vmax && (vmax = a)
+            vmax = max(vmax, abs(K_bc.nzval[p]))
         end
+        iszero(vmax) && throw(SingularException(j))
+        isfinite(vmax) || throw(ArgumentError("non-finite CZM stiffness in column $j"))
         d[j] = 1.0 / sqrt(vmax)
     end
     nzval = similar(K_bc.nzval)
@@ -131,8 +153,7 @@ function solve_equilibrated(K_bc::SparseMatrixCSC{Float64, Int64}, R_bc::Vector{
             nzval[p] = d[K_bc.rowval[p]] * K_bc.nzval[p] * dj
         end
     end
-    Ks = SparseMatrixCSC(K_bc.m, K_bc.n, K_bc.colptr, K_bc.rowval, nzval)
-    return d .* (Ks \ (d .* R_bc))
+    return SparseMatrixCSC(K_bc.m, K_bc.n, K_bc.colptr, K_bc.rowval, nzval), d
 end
 
 """
@@ -338,11 +359,11 @@ function separator_affine_correction(K_bc, czm::CZMVariables)
     end
     ws = assembly_workspace(czm.workspace.mesh; czm_workspace=czm.workspace)
     cached = ws.K_bc_factorization
-    factorization = if cached isa SparseArrays.UMFPACK.UmfpackLU &&
+    factorization = if cached isa EquilibratedCZMFactor &&
         ws.K_bc_factor_matrix !== nothing && same_csc_contents(ws.K_bc_factor_matrix, K_bc)
         cached
     else
-        lu(K_bc)
+        EquilibratedCZMFactor(K_bc)
     end
     return R -> factorization \ R
 end

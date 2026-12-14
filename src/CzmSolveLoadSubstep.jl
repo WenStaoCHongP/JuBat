@@ -90,10 +90,8 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, param::Params,
 
             K_bc, R_bc = apply_bc_czm(K_total, R;
                 bc_dofs=czm.bc_dofs, bc_vals=czm.bc_vals)
-            # R1-d：geo 路径与 basic 统一走对角均衡化（装配切线量级失衡，未均衡化
-            # 分解填充 ~69×；非 geo 保持原路径）。失败语义不变：奇异即抛出
             Δu = czm_linear_solve(K_bc, R_bc, czm.bc_dofs;
-                equilibrated=czm.options.geo_nonlinear)
+                equilibrated=czm.options.geo_nonlinear || czm.separator_contact !== nothing)
 
             if any(isnan, Δu) || any(isinf, Δu)
                 break

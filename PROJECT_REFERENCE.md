@@ -95,6 +95,8 @@ Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`th
 
 摩擦模式保留三条圈内隔膜界面及 Φ 重叠段的双侧自由度。接触按参考构形中的节点对计算，允许张开、闭合和小滑移。法向使用增广约束，切向使用 Coulomb 黏滑返回。`kn`、`kt` 按相邻层厚与弹性刚度自动设定，算法收敛容差按最薄参与层厚的 `1e-6` 计。接受态 `MechState.separator_contact` 按 `mesh.contact_pairs` 顺序保存 `gap`、`pressure`、`tangential_traction`、`tangential_displacement` 和 `status`（`:open`、`:stick` 或 `:slip`）。间隙与位移乘 `scale.L` 转为 m，压力与牵引乘 `scale.σ_czm` 转为 Pa。续算时须保留该历史。箔–涂层四个内聚面和热单元映射沿用原有定义，摩擦接触只进入力学残差。[接触本构与参数适用范围](Theory/04_CZM.md#30d-隔膜接触与摩擦)
 
+摩擦接触线性校正默认做双边均衡。对施加边界后的矩阵取 `D[j,j] = 1 / sqrt(maximum(abs, K[:,j]))`，解 `(D K D) y = D R` 并还原 `Δu = D y`。`basic` 和 `gp_basic` 的常规支承路径在原矩阵内容相同且均衡模式相同时复用分解，平滑阶段的仿射校正共享这份分解。径向滑移的转动规范仍用带边方程。验收与回溯中的力残差在原坐标计算。
+
 隔膜摩擦接触的单步试验可用 `JuBat.solve_czm_step(mesh, param, ms; czm, exact_separator_restart=true)`。仅支持 `basic` 和 `gp_basic`。首轮预测不变，更新法向乘子后沿用上一轮平衡位移，直接重组精确方程，跳过活动集预测。该选项在默认边界的 5 K 升温算例中出现过不收敛，故默认关闭。`Solve(case)` 保持原算法。
 
 在同一单步入口设置 `predict_separator_active_set=true` 可单独启用 T3，也可与 `exact_separator_restart=true` 组合。仅在隔膜摩擦接触的 `basic` 或 `gp_basic` 精确残差回溯中使用。前半段试探均被拒绝后，若局部接触力预估显示原方向在最小试探步仍不能下降，且预测出现开闭、黏滑、滑移反向或重闭分支切换，则在预测点线性化接触力，同时修正矩阵和右端。每次搜索最多追加一次线性求解，剩余试探仍按原精确方程验收。实验开关默认关闭，不改变时间步、摩擦律与增广验收条件。

@@ -282,14 +282,14 @@ end
 
 function czm_linear_solve(K, R, d::AbstractVector{Int64}; czm_workspace::Union{Nothing,CZMWorkspace}=nothing, equilibrated=false)
     equilibrated && return solve_equilibrated(K,R)
-    return czm_workspace === nothing ? K\R : solve_czm_linear_system_cached!(
-        assembly_workspace(czm_workspace.mesh;czm_workspace=czm_workspace),K,R)
+    czm_workspace === nothing && return K\R
+    mesh = czm_workspace.mesh
+    return solve_czm_linear_system_cached!(assembly_workspace(mesh; czm_workspace), K, R;
+        equilibrated=mesh.separator_interface === :frictional)
 end
 function czm_linear_solve(K, R, d::MechanicalBCDOFs; czm_workspace::Union{Nothing,CZMWorkspace}=nothing, equilibrated=false)
     if d.gauge === nothing
-        delta = equilibrated ? solve_equilibrated(K,R) :
-            (czm_workspace === nothing ? K\R : solve_czm_linear_system_cached!(
-                assembly_workspace(czm_workspace.mesh;czm_workspace=czm_workspace),K,R))
+        delta = czm_linear_solve(K, R, d.ids; czm_workspace, equilibrated)
     else
         z = d.gauge
         norm(K*z) <= 1e-9*max(1.0,opnorm(K,Inf)) || throw(ArgumentError(

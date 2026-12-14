@@ -47,7 +47,7 @@ mutable struct CZMAssemblyWorkspace
     tractions::Vector{Tuple{Float64, Float64}}     # 单元牵引
     # cohesive 刚度矩阵；实际 DOF 稀疏模式由首次装配建立
     K_coh::SparseMatrixCSC{Float64, Int64}
-    # basic 非几何路径的 BC 后矩阵快照与原生 factorize 结果
+    # 缓存未缩放的 BC 后矩阵及对应分解，摩擦接触分解同时保存双边尺度。
     K_bc_factor_matrix::Union{Nothing, SparseMatrixCSC{Float64, Int64}}
     K_bc_factorization::Any
 

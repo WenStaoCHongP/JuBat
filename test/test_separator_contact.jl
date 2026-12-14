@@ -1,4 +1,4 @@
-using Test, LinearAlgebra, Serialization
+using Test, LinearAlgebra, Serialization, SparseArrays
 
 include(joinpath(@__DIR__, "..", "src", "JuBat.jl"))
 using .JuBat
@@ -222,6 +222,31 @@ end
             @test maximum(s -> max(0.0, -s.gap), ms.separator_contact) ≤ contact.gap_tolerance
         end
     end
+end
+
+@testset "Equilibrated contact correction and cache" begin
+    ws = JuBat.CZMAssemblyWorkspace(3, 0)
+    K = sparse([4e-4 -0.01 0.0; 0.02 3.0 -1.0; 0.0 0.5 2e5])
+    original = copy(K)
+    b = [0.5, -2.0, 4.0]
+    solve(rhs) = JuBat.solve_czm_linear_system_cached!(ws, K, rhs; equilibrated=true)
+    x = solve(b)
+    @test K*x ≈ b && JuBat.same_csc_contents(K, original)
+    scaled = ws.K_bc_factorization
+    @test scaled isa JuBat.EquilibratedCZMFactor
+    b2 = [0.25, 3.0, -0.5]
+    @test K*solve(b2) ≈ b2
+    @test ws.K_bc_factorization === scaled
+    @test K*JuBat.solve_czm_linear_system_cached!(ws, K, b) ≈ b
+    @test !(ws.K_bc_factorization isa JuBat.EquilibratedCZMFactor)
+    @test K*solve(b2) ≈ b2
+    saved = ws.K_bc_factorization
+    K[2,2] += 0.1
+    @test K*solve(b) ≈ b
+    @test ws.K_bc_factorization !== saved
+    saved = ws.K_bc_factorization
+    @test_throws SingularException JuBat.solve_czm_linear_system_cached!(ws, spzeros(3,3), b; equilibrated=true)
+    @test ws.K_bc_factorization === saved && JuBat.same_csc_contents(ws.K_bc_factor_matrix, K)
 end
 
 @testset "Opening and sliding overshoot caps" begin
