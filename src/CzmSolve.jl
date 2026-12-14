@@ -8,7 +8,9 @@ include("CzmSolveArcLength.jl")
     solve_czm_step(czm_mesh, param, ms; czm, exact_separator_restart=false, predict_separator_active_set=false, separator_constraint_search=false, predict_separator_reclosure=false)
 
 实验选项 exact_separator_restart=true 仅用于隔膜摩擦接触 basic/gp_basic 的单步对照。
-法向乘子更新后，在上一轮平衡位移直接组装精确方程，跳过活动集预测。默认保持原算法。
+法向乘子更新后，在上一轮平衡位移直接组装精确方程，跳过活动集预测。
+iter_method="gp_ptc" 独立选用伪瞬态 Newton 方向，不与平滑预测实验混用。
+该方法要求摩擦接触和无整体转动零模的边界，仍按精确力和间隙验收。
 predict_separator_active_set=true 在精确回溯连续被拒后，按预估的接触分支修正一次方向。
 separator_constraint_search=true 用开闭与黏滑指标限制精确 Newton 试探步长。
 predict_separator_reclosure=true 仅对预计重新承压的张开对做法向割线方向修正。
@@ -30,7 +32,7 @@ function solve_czm_step(czm_mesh::CohesiveMesh, param::Params, ms::MechState;
     validate_separator_options(czm_opt)
     check_separator_mesh(czm_mesh, czm_opt)
     if (exact_separator_restart || predict_separator_active_set || separator_constraint_search || predict_separator_reclosure) && (czm_mesh.separator_interface !== :frictional ||
-            lowercase(czm_opt.iter_method) == "load_substep")
+            lowercase(czm_opt.iter_method) ∉ ("basic", "gp_basic"))
         throw(ArgumentError("separator solver experiments require frictional basic or gp_basic"))
     end
     length(ms.u_prev)==2size(czm_mesh.node,1) || throw(DimensionMismatch("CZM displacement length"))
@@ -147,8 +149,8 @@ function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechSta
        any(s -> s.D_visc != s.D, ms.gp_damage_states)
         throw(ArgumentError("nongeometric arc_length cannot advance lagged GP viscous damage without physical-time relaxation"))
     end
-    if czm_opt.viscous_enabled && czm_opt.viscous_tau > 0.0 && method != "gp_basic"
-        throw(ArgumentError("Physical-time CZM viscosity requires gp_basic so damage relaxes once per accepted time step"))
+    if czm_opt.viscous_enabled && czm_opt.viscous_tau > 0.0 && method ∉ ("gp_basic", "gp_ptc")
+        throw(ArgumentError("Physical-time CZM viscosity requires gp_basic or gp_ptc so damage relaxes once per accepted time step"))
     end
     visc_beta = czm_viscous_beta(czm_opt, load.dt_seconds)
 
@@ -190,7 +192,7 @@ function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechSta
                 deepcopy(czm_opt); czm_workspace, visc_beta, boundary, bc_dofs, bc_vals)
             solve_czm_arc_length_step(czm_mesh, param, ms, initial; czm)
         else
-            error("Unknown CZM iteration method: $(czm_opt.iter_method). Use 'basic', 'gp_basic', 'load_substep', or 'arc_length'.")
+            error("Unknown CZM iteration method: $(czm_opt.iter_method). Use 'basic', 'gp_basic', 'gp_ptc' (frictional), 'load_substep', or 'arc_length'.")
         end
     catch err
         if snapshot_enabled
@@ -220,6 +222,11 @@ function solve_czm_separator_step(czm_mesh::CohesiveMesh, param::Params, ms::Mec
         throw(ArgumentError("accepted separator contact history violates the gap tolerance"))
     use_substeps = lowercase(options.iter_method) == "load_substep"
     staged = MechState(czm_mesh)
+    pseudo_transient = lowercase(options.iter_method) == "gp_ptc"
+    # A diagonal shift would remove the null mode checked by the bordered solve.
+    dofs = czm.bc_dofs
+    pseudo_transient && dofs isa MechanicalBCDOFs && dofs.gauge !== nothing &&
+        throw(ArgumentError("gp_ptc requires boundary constraints without a rotation gauge"))
     warm_start = nothing
     total_iterations = 0
     gap_error = Inf
@@ -236,11 +243,10 @@ function solve_czm_separator_step(czm_mesh::CohesiveMesh, param::Params, ms::Mec
         result = if use_substeps
             newton_raphson_czm(czm_mesh, param, ms, initial; czm=solver, commit_to=staged)
         else
-            # Keep the previous equilibrium displacement in both modes. The experimental
-            # restart skips traction prediction after each multiplier update.
-            active = warm_start === nothing || exact_separator_restart ? nothing : SeparatorActivePredictor(contact.state)
+            active = warm_start === nothing || exact_separator_restart || pseudo_transient ?
+                nothing : SeparatorActivePredictor(contact.state)
             solve_czm_basic_step(czm_mesh, param, ms, initial; czm=solver, commit_to=staged,
-                active, multiplier_updated=warm_start !== nothing, predict_separator_active_set, separator_constraint_search, predict_separator_reclosure)
+                active, pseudo_transient, multiplier_updated=warm_start !== nothing, predict_separator_active_set, separator_constraint_search, predict_separator_reclosure)
         end
         total_iterations += result.iterations
         result.iterations = total_iterations

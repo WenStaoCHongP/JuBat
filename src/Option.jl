@@ -35,7 +35,7 @@ end
     start_bc::Symbol = :none             # :none | :fixed | :fixed_except_a；仅决定起点端面贡献
     end_bc::Symbol = :fixed              # :none | :fixed | :fixed_except_b；仅决定终点端面贡献
     plane_assumption::Symbol = :plane_stress # 二维果冻卷实体（含 bonded）：:plane_stress | :plane_strain
-    iter_method::String = "basic"        # "basic" | "gp_basic" | "load_substep" | "arc_length"
+    iter_method::String = "basic"        # "basic" | "gp_basic" | "gp_ptc" (frictional) | "load_substep" | "arc_length"
     max_iter::Int64 = 100                # CZM 牛顿迭代最大步数
     tol::Float64 = 1e-4                  # CZM 收敛容差
     load_steps::Int64 = 2                # 初始载荷子步数（load_substep / arc_length）

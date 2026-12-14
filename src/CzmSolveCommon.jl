@@ -157,12 +157,12 @@ function equilibrate_czm_matrix(K_bc::SparseMatrixCSC{Float64, Int64})
 end
 
 """
-    backtrack_line_search!(evaluate, u, Δu, R_norm_current; czm, max_halvings=8, solve_correction=nothing, contact_system=nothing, limit_contact=false)
+    backtrack_line_search!(evaluate, u, Δu, R_norm_current; czm, max_halvings=8, solve_correction=nothing, contact_system=nothing, limit_contact=false, work=nothing)
 
 回溯线搜索（零化式 BC 残差）；装配由调用算法的 evaluate 闭包提供。
 返回 (u_new, R_new_norm, accepted, α_used, assembly)。
 accepted 时返回的 u_new 已含 BC 赋值，外部无需再执行 u = u + α*Δu；
-未 accepted 时返回原始 u（未修改），外部应 break。
+未 accepted 时返回原始 u（未修改），调用者须退出或在原点重建方向。
 accepted 时 assembly = 被接受试探点的 (K_total, f_int, separations, tractions)。
 接受试探点是本函数执行的最后一次装配，其输入（u_trial 与冻结的损伤/塑性试探态/
 本征应变/预应力/粘性系数/BC）与下一轮 Newton 入口装配完全一致，故结果可被入口
@@ -170,10 +170,11 @@ accepted 时 assembly = 被接受试探点的 (K_total, f_int, separations, trac
 逐位一致。
 
 光滑隔膜接触预测可传入当前切线的线性求解，按试探残差产生的位移修正量判步。
+伪瞬态方向受移位主导时，可传入初始不平衡力沿方向做功的绝对值 work。
 返回的残差仍是试探点的力残差范数。
 """
 function backtrack_line_search!(evaluate, u, Δu, R_norm_current;
-        czm, max_halvings::Int=8, solve_correction=nothing, contact_system=nothing, limit_contact=false)
+        czm, max_halvings::Int=8, solve_correction=nothing, contact_system=nothing, limit_contact=false, work=nothing)
     α = 1.0
     merit_current = solve_correction === nothing ? R_norm_current : norm(Δu)
     for trial in 1:max_halvings
@@ -192,7 +193,9 @@ function backtrack_line_search!(evaluate, u, Δu, R_norm_current;
             zero_czm_bc_entries!(R_trial, czm.bc_dofs)
             norm(solve_correction(R_trial))
         end
-        if merit < merit_current
+        # Directional work is a globalization test only. A trial must
+        # still satisfy the full residual and gap checks before commitment.
+        if merit < merit_current || (work !== nothing && abs(dot(Δu, R_trial)) < work)
             if limit_contact
                 # PorePy's global search sets the upper bound for local constraints.
                 # Reassemble a shortened step within the original trial budget.

@@ -390,24 +390,34 @@ end
     load = JuBat.MechanicalLoad(mesh; dT=zeros_bulk, Δsoc_n=zeros_bulk, Δsoc_p=zeros_bulk,
         F_ext=force, dt_seconds=1.0, sample_time_seconds=1.0)
     czm = (; load, options, workspace, prestress=nothing, boundary, bc_dofs, bc_vals)
-    result = JuBat.solve_czm_step(mesh, param, ms; czm)
-    @test result.converged && ms.mechanics_initialized
-    @test result.residual_norm ≤ options.tol
-    @test all(ms.u_prev[2 .* meta.top_nodes_after_czm] .< 0.0)
-    for (p, state) in zip(mesh.contact_pairs, ms.separator_contact)
-        u_jump = ms.u_prev[2p.outer-1:2p.outer] - ms.u_prev[2p.inner-1:2p.inner]
-        @test state.gap ≈ dot(collect(p.normal), u_jump) atol=1e-12
-        @test abs(state.gap) ≤ contact.gap_tolerance
-        @test state.pressure ≈ pressure rtol=1e-4
-        @test abs(state.tangential_traction) ≤ 1e-12
-    end
+    @test_throws ArgumentError JuBat.validate_separator_options(JuBat.CzmOptions(iter_method="gp_ptc"))
+    @testset "Pressure and rollback with $method" for method in ("basic", "gp_ptc")
+        trial = JuBat.MechState(mesh)
+        algorithm = deepcopy(options)
+        algorithm.iter_method = method
+        problem = merge(czm, (; options=algorithm))
+        if method == "gp_ptc"
+            @test_throws ArgumentError JuBat.solve_czm_step(mesh, param, trial; czm=problem, exact_separator_restart=true)
+        end
+        result = JuBat.solve_czm_step(mesh, param, trial; czm=problem)
+        @test result.converged && trial.mechanics_initialized
+        @test result.residual_norm ≤ algorithm.tol
+        @test all(trial.u_prev[2 .* meta.top_nodes_after_czm] .< 0.0)
+        for (p, state) in zip(mesh.contact_pairs, trial.separator_contact)
+            u_jump = trial.u_prev[2p.outer-1:2p.outer] - trial.u_prev[2p.inner-1:2p.inner]
+            @test state.gap ≈ dot(collect(p.normal), u_jump) atol=1e-12
+            @test abs(state.gap) ≤ contact.gap_tolerance
+            @test state.pressure ≈ pressure rtol=1e-4
+            @test abs(state.tangential_traction) ≤ 1e-12
+        end
 
-    before = contact_fixture_bytes(ms)
-    options.max_iter = 1
-    rejected = JuBat.MechanicalLoad(mesh; dT=zeros_bulk, Δsoc_n=zeros_bulk, Δsoc_p=zeros_bulk,
-        F_ext=-5force, dt_seconds=1.0, sample_time_seconds=2.0)
-    @test !JuBat.solve_czm_step(mesh, param, ms; czm=merge(czm, (; load=rejected))).converged
-    @test contact_fixture_bytes(ms) == before
+        before = contact_fixture_bytes(trial)
+        algorithm.max_iter = 1
+        rejected = JuBat.MechanicalLoad(mesh; dT=zeros_bulk, Δsoc_n=zeros_bulk, Δsoc_p=zeros_bulk,
+            F_ext=-5force, dt_seconds=1.0, sample_time_seconds=2.0)
+        @test !JuBat.solve_czm_step(mesh, param, trial; czm=merge(problem, (; load=rejected))).converged
+        @test contact_fixture_bytes(trial) == before
+    end
 
     @testset "Plane-strain J2 with load substeps" begin
         options = JuBat.CzmOptions(separator_interface=:frictional, friction_mu=0.10,

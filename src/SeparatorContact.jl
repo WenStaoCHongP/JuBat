@@ -26,6 +26,8 @@ function validate_separator_options(options::CzmOptions)
     mode = options.separator_interface
     mode in (:merged, :frictional) || throw(ArgumentError(
         "separator_interface must be :merged or :frictional, got $mode"))
+    method = lowercase(options.iter_method)
+    mode === :merged && method == "gp_ptc" && throw(ArgumentError("gp_ptc requires frictional separator contact"))
     mode === :merged && return nothing
     mu = options.friction_mu
     mu !== nothing && isfinite(mu) && mu >= 0.0 || throw(ArgumentError(
@@ -34,8 +36,8 @@ function validate_separator_options(options::CzmOptions)
         "frictional separator contact uses fixed reference directions and requires geo_nonlinear=false"))
     options.winding_prestress && throw(ArgumentError(
         "winding prestress requires geometric nonlinearity and is unavailable with frictional separator contact"))
-    lowercase(options.iter_method) in ("basic", "gp_basic", "load_substep") || throw(ArgumentError(
-        "frictional separator contact supports basic, gp_basic, and load_substep"))
+    method in ("basic", "gp_basic", "gp_ptc", "load_substep") || throw(ArgumentError(
+        "frictional separator contact supports basic, gp_basic, gp_ptc, and load_substep"))
     iszero(options.wall_time_limit_seconds) || throw(ArgumentError(
         "wall_time_limit_seconds is only supported by linear-elastic cylindrical arc_length"))
     return nothing
