@@ -81,6 +81,14 @@ Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`th
 
 字段与默认值查 [CzmOptions](src/Option.jl)。材料和模型组合查 [SetCase](src/SetCase.jl)，预应力、塑性和历史要求查 [CouplingState](src/CouplingState.jl)，迭代方法与黏性更新查 [CzmSolve](src/CzmSolve.jl)。
 
+在算例开始前设置 `opt.czm.plane_assumption`，选择二维果冻卷截面的轴向条件。默认的 `:plane_stress` 假设电芯高度方向的应力 `σzz=0`。设为 `:plane_strain` 时，该方向的总应变 `εzz=0`。两种模式都将热膨胀和化学膨胀视为各向同性自由应变。该选项适用于粘结力学和 CZM，包括 CZM 的几何非线性与集流箔 J2 塑性。平面应变下，`σzz` 计入已有的 von Mises 输出。
+
+对照时用相同初态分别求解，续算须沿用已接受力学状态的假设。`Solve(case)` 根据选项自动构造工作区。直接调用 `solve_czm_step` 时，用 `CZMWorkspace(mesh, param; plane_assumption=opt.czm.plane_assumption)` 构造匹配的工作区。
+
+设置 `opt.czm.j2_plasticity=true` 启用 PCC、NCC 的逐积分点 J2 塑性。`geo_nonlinear=false` 时使用小应变与 Cauchy 应力，`geo_nonlinear=true` 时使用 Green–Lagrange 应变与参考应力返回，再推前得到输出应力。延续已接受的塑性状态时须保持同一运动学。独立粘结应力计算 `thermal_diffusion_stress_2D` 使用线弹性，卷绕预应力要求 `geo_nonlinear=true`。
+
+小应变 J2 支持 `basic`、`gp_basic`、`load_substep` 和 `arc_length`。`load_substep` 保持目标本征应变，子步求解用于到达端点。`arc_length` 使用球面约束跟踪本征应变，从已平衡的参考态出发，保持外力固定。旧柱面弧长的快照与限时选项 `snapshot_path`、`wall_time_limit_seconds` 不适用于小应变 J2。正物理时间黏性仍用 `gp_basic`。
+
 启用 CZM 后，每个正时长接受步都推进一次力学。求解使用当前试步的实际时长 `h_used * case.param.scale.t0`（秒），包括启动微步和截短的相位末步。算例在调用 `Solve(case)` 前显式设置 `case.opt.output_dir`。一次调用在该目录从 `step=0` 写一次全程初态，保留已有的界面损伤。此后每接受一步加一，跨相位和圈次连续编号。再次调用会覆盖该目录的六张力学表，需要保留两次结果时指定不同目录。
 
 | 文件 | 每个完整步可读取的结果 |
