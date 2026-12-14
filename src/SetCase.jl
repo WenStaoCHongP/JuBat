@@ -5,6 +5,7 @@ function SetCase(param_dim::Params, opt::Option, y0::Array=[])
         Output: case 
     """
 
+    validate_case_separator_options(opt)
     if opt.mix
         opt.model == "SPMe" && opt.per_element_spme && opt.thermal_enabled &&
             opt.thermalmodel == "distributed2D" ||

@@ -108,7 +108,8 @@ println("="^60)
 
 mesh_data = JuBat.jellyroll_collector_seed_mesh(param_dim; nθ=20, czm_enabled=true, gsorder=2)
 case = JuBat.setup_thermal2D_mesh(case, mesh_data)
-case.mesh["czm"] = JuBat.create_czm_mesh(mesh_data.czm_submesh, case.mesh["thermal2D"])
+case.mesh["czm"] = JuBat.create_czm_mesh(mesh_data.czm_submesh, case.mesh["thermal2D"];
+    separator_interface=case.opt.czm.separator_interface)
 case.mesh["mechanical boundary nodes"] = (
     bonded=JuBat.mechanical_boundary_nodes(mesh_data.czm_submesh.mesh_bonded,
         mesh_data.czm_submesh.mesh_bonded.element, mesh_data.czm_submesh, case.param),

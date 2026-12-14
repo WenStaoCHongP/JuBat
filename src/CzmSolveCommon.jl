@@ -21,6 +21,7 @@ using Parameters: @with_kw
     bc_dofs::D
     bc_vals::Vector{Float64}
     rhs::Vector{Float64}
+    separator_contact::Union{Nothing,SeparatorContactTrial} = nothing
 end
 
 mutable struct CZMResult
@@ -135,7 +136,7 @@ function solve_equilibrated(K_bc::SparseMatrixCSC{Float64, Int64}, R_bc::Vector{
 end
 
 """
-    backtrack_line_search!(evaluate, u, Δu, R_norm_current; czm, max_halvings=8)
+    backtrack_line_search!(evaluate, u, Δu, R_norm_current; czm, max_halvings=8, solve_correction=nothing)
 
 回溯线搜索（零化式 BC 残差）；装配由调用算法的 evaluate 闭包提供。
 返回 (u_new, R_new_norm, accepted, α_used, assembly)。
@@ -146,10 +147,14 @@ accepted 时 assembly = 被接受试探点的 (K_total, f_int, separations, trac
 本征应变/预应力/粘性系数/BC）与下一轮 Newton 入口装配完全一致，故结果可被入口
 逐位复用；未 accepted 时为 nothing。trial 塑性缓冲停留在接受点，同样与入口重写
 逐位一致。
+
+光滑隔膜接触预测可传入当前切线的线性求解，按试探残差产生的位移修正量判步。
+返回的残差仍是试探点的力残差范数。
 """
 function backtrack_line_search!(evaluate, u, Δu, R_norm_current;
-        czm, max_halvings::Int=8)
+        czm, max_halvings::Int=8, solve_correction=nothing)
     α = 1.0
+    merit_current = solve_correction === nothing ? R_norm_current : norm(Δu)
     for _ in 1:max_halvings
         u_trial = u + α * Δu
         apply_czm_dirichlet!(u_trial, czm.bc_dofs, czm.bc_vals)
@@ -160,7 +165,13 @@ function backtrack_line_search!(evaluate, u, Δu, R_norm_current;
         set_czm_residual!(R_trial, u_trial, czm.bc_dofs, czm.bc_vals)
 
         R_trial_norm = norm(R_trial)
-        if R_trial_norm < R_norm_current
+        merit = if solve_correction === nothing
+            R_trial_norm
+        else
+            zero_czm_bc_entries!(R_trial, czm.bc_dofs)
+            norm(solve_correction(R_trial))
+        end
+        if merit < merit_current
             return u_trial, R_trial_norm, true, α,
                 (K_trial, f_int_trial, sep_trial, trac_trial)
         end
@@ -168,6 +179,22 @@ function backtrack_line_search!(evaluate, u, Δu, R_norm_current;
         α *= 0.5
     end
     return u, R_norm_current, false, 0.0, nothing
+end
+
+function separator_affine_correction(K_bc, czm::CZMVariables)
+    dofs = czm.bc_dofs
+    if dofs isa MechanicalBCDOFs && dofs.gauge !== nothing
+        return R -> czm_linear_solve(K_bc, R, dofs; czm_workspace=czm.workspace)
+    end
+    ws = assembly_workspace(czm.workspace.mesh; czm_workspace=czm.workspace)
+    cached = ws.K_bc_factorization
+    factorization = if cached isa SparseArrays.UMFPACK.UmfpackLU &&
+        ws.K_bc_factor_matrix !== nothing && same_csc_contents(ws.K_bc_factor_matrix, K_bc)
+        cached
+    else
+        lu(K_bc)
+    end
+    return R -> factorization \ R
 end
 
 function gp_history_for_step(ms::MechState, czm_mesh::CohesiveMesh)
@@ -227,7 +254,8 @@ end
 
 function prepare_czm_solver_variables(czm_mesh::CohesiveMesh, param::Params,
         ms::MechState, load::MechanicalLoad, options::CzmOptions;
-        czm_workspace::CZMWorkspace, visc_beta, prestress, boundary, bc_dofs, bc_vals)
+        czm_workspace::CZMWorkspace, visc_beta, prestress, boundary, bc_dofs, bc_vals,
+        separator_contact=nothing)
     eigenstrain = mechanical_eigenstrain(load)
     u = copy(ms.u_prev)
     gp_damage_states = gp_history_for_step(ms, czm_mesh)
@@ -250,20 +278,22 @@ function prepare_czm_solver_variables(czm_mesh::CohesiveMesh, param::Params,
         gp_damage_states, gp_trial_states, gp_capture=nothing,
         gp_history_loading=nothing, visc_beta, eigenstrain,
         committed_plastic_states, trial_plastic_states, prestress, boundary,
-        bc_dofs, bc_vals, rhs)
+        bc_dofs, bc_vals, rhs, separator_contact)
     return czm, (; u, damage_states, gp_weights)
 end
 
 function assemble_czm_solver_system!(czm_mesh::CohesiveMesh, u,
-        param::Params; czm::CZMVariables)
+        param::Params; czm::CZMVariables, separator_active=nothing)
     if bulk_embeds_eigenstrain(czm.options)
-        return _assemble_coupled_system(czm_mesh, u, param; czm)
+        return _assemble_coupled_system(czm_mesh, u, param; czm,
+            separator_contact=czm.separator_contact, separator_active)
     end
     # The linear bulk uses an equivalent eigenstrain load on the right-hand side.
     data = linear_bulk_czm_context(czm;
         gp_trial_states=czm.gp_trial_states, gp_capture=czm.gp_capture,
         gp_history_loading=czm.gp_history_loading)
-    return _assemble_coupled_system(czm_mesh, u, param; czm=data)
+    return _assemble_coupled_system(czm_mesh, u, param; czm=data,
+        separator_contact=czm.separator_contact, separator_active)
 end
 
 function apply_czm_dirichlet!(u::AbstractVector{Float64}, bc_dofs::AbstractVector{Int64}, bc_vals::AbstractVector{Float64})
@@ -276,7 +306,8 @@ end
 # Prepare the actual successful load before publishing any mechanical field.
 # The caller supplies the strain fields actually used by the accepted assembly.
 function commit_czm_state!(ms, workspace::CZMWorkspace, u, damage, gp, strain::NamedTuple;
-        plastic_states=ms.plastic_states, plastic_geo_nonlinear::Union{Nothing,Bool}=nothing)
+        plastic_states=ms.plastic_states, plastic_geo_nonlinear::Union{Nothing,Bool}=nothing,
+        separator_contact=ms.separator_contact)
     load = (dT=copy(strain.dT),Δsn=copy(strain.Δsn),Δsp=copy(strain.Δsp))
     all(a->all(isfinite,a),(load.dT,load.Δsn,load.Δsp)) || throw(ArgumentError("non-finite successful mechanical load"))
     displacement=copy(u)
@@ -287,6 +318,7 @@ function commit_czm_state!(ms, workspace::CZMWorkspace, u, damage, gp, strain::N
     ms.plastic_geo_nonlinear=plastic_geo_nonlinear
     ms.last_eigenstrain=load
     ms.plane_assumption=workspace.plane_assumption
+    ms.separator_contact=separator_contact
     ms.mechanics_initialized=true
     return ms
 end

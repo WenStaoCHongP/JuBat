@@ -89,6 +89,16 @@ Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`th
 
 小应变 J2 支持 `basic`、`gp_basic`、`load_substep` 和 `arc_length`。`load_substep` 保持目标本征应变，子步求解用于到达端点。`arc_length` 使用球面约束跟踪本征应变，从已平衡的参考态出发，保持外力固定。旧柱面弧长的快照与限时选项 `snapshot_path`、`wall_time_limit_seconds` 不适用于小应变 J2。正物理时间黏性仍用 `gp_basic`。
 
+#### 隔膜与电极的力学界面
+
+`opt.czm.separator_interface=:merged` 是默认设置。圈内隔膜–涂层共用节点，跨匝 Φ 配对节点合并。选择 `:frictional` 时须启用 CZM，设置 `geo_nonlinear=false`，选用 `basic`、`gp_basic` 或 `load_substep`，并显式给出有限非负的 `opt.czm.friction_mu`。两种平面假设和小应变箔 J2 均可组合使用。用 `create_czm_mesh(submesh, thermal_mesh; separator_interface=case.opt.czm.separator_interface)` 建网，选项须与网格一致。独立粘结应力路径使用合并节点。
+
+摩擦模式保留三条圈内隔膜界面及 Φ 重叠段的双侧自由度。接触按参考构形中的节点对计算，允许张开、闭合和小滑移。法向使用增广约束，切向使用 Coulomb 黏滑返回。`kn`、`kt` 按相邻层厚与弹性刚度自动设定，算法收敛容差按最薄参与层厚的 `1e-6` 计。接受态 `MechState.separator_contact` 按 `mesh.contact_pairs` 顺序保存 `gap`、`pressure`、`tangential_traction`、`tangential_displacement` 和 `status`（`:open`、`:stick` 或 `:slip`）。间隙与位移乘 `scale.L` 转为 m，压力与牵引乘 `scale.σ_czm` 转为 Pa。续算时须保留该历史。箔–涂层四个内聚面和热单元映射沿用原有定义，摩擦接触只进入力学残差。[接触本构与参数适用范围](Theory/04_CZM.md#30d-隔膜接触与摩擦)
+
+两种模式的隔膜–电极物理界面计数相同。跨匝 SP–PE 界面记到外一匝的 PE，因此第一圈每角段有 3 个面段，第二圈起的 Φ 重叠部分每角段有 4 个。若总共有 `N` 个角段且第一整圈有 `nθ` 个角段，面段总数为 `3N + (N - nθ)`。摩擦模式下，每条圈内界面有 `N + 1` 对节点，跨匝重叠链有 `N - nθ + 1` 对节点。合并模式通过共享节点传力。
+
+`setup_thermal2D_mesh` 默认在两种力学模式下都合并热网格的跨匝 Φ 节点，两侧热单元共享边上的温度自由度。卷绕层的等效径向导热率由各材料层的厚度占比和串联热阻计算。摩擦开度、压力和滑移不会进入当前导热矩阵，热模型仍按原有连续传热计算。`use_merged=false` 是独立的热网格选项。[热网格](src/Jellyrollmodel.jl) · [材料导热率](src/Materialmatrix.jl) · [热学装配](src/ThermalDistributed.jl)
+
 启用 CZM 后，每个正时长接受步都推进一次力学。求解使用当前试步的实际时长 `h_used * case.param.scale.t0`（秒），包括启动微步和截短的相位末步。算例在调用 `Solve(case)` 前显式设置 `case.opt.output_dir`。一次调用在该目录从 `step=0` 写一次全程初态，保留已有的界面损伤。此后每接受一步加一，跨相位和圈次连续编号。再次调用会覆盖该目录的六张力学表，需要保留两次结果时指定不同目录。
 
 | 文件 | 每个完整步可读取的结果 |
@@ -125,7 +135,7 @@ Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`th
 | `start_bc` | `:none` | 起始端面可选 `:none`、`:fixed`、`:fixed_except_a` |
 | `end_bc` | `:fixed` | 终止端面可选 `:none`、`:fixed`、`:fixed_except_b` |
 
-端面排除只去掉该端面的贡献。例如 `end_bc=:fixed_except_b` 时，`b` 仍受外圈约束。多重约束以双向固定优先，可查 `MechanicalBoundary.provenance` 追踪来源。历史输入 `fix_start`、`fix_end` 和 `endpoint_variant` 已不适用。`friction_mu` 仍是预留字段。
+端面排除只去掉该端面的贡献。例如 `end_bc=:fixed_except_b` 时，`b` 仍受外圈约束。多重约束以双向固定优先，可查 `MechanicalBoundary.provenance` 追踪来源。历史输入 `fix_start`、`fix_end` 和 `endpoint_variant` 已不适用。
 
 ## 输出与运行导航
 

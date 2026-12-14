@@ -6,6 +6,7 @@ include("SetMesh.jl")
 include("SetParams.jl")
 include("CzmPlasticity.jl")  # PCC/NCC J2 塑性
 include("CouplingState.jl")  # 固定边界几何及 CZM 工作区类型定义
+include("SeparatorContact.jl")
 include("SetCase.jl")
 include("CzmBC.jl")  # CZM 边界条件（含支承/端点约束解析、方向投影与刚体转动规范）
 include("czm.jl")  # CZM 本构与系统装配
@@ -60,6 +61,7 @@ export compute_heat_sources, solve_branch_currents
 export thermal_diffusion_stress_2D
 # CZM exports
 export CohesiveElement, CohesiveMesh, DamageState, MechanicalLoad, CZMResult
+export SeparatorContactPair, SeparatorContactState
 export CzmSubmesh
 export create_czm_mesh, create_unit_czm_strip, compute_separation
 export BilinearCohesiveLaw, CohesiveStepData, cohesive_response

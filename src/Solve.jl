@@ -23,6 +23,13 @@ read-only.
 function Solve(case::Case; kwargs...)
     case.opt.model == "thermal" &&
         throw(ArgumentError("Use solve_thermal for pure thermal cases."))
+    validate_case_separator_options(case.opt)
+    if case.opt.czm.separator_interface === :frictional && !haskey(case.mesh, "czm")
+        throw(ArgumentError("frictional separator contact requires a frictional CZM mesh"))
+    end
+    if haskey(case.mesh, "czm")
+        check_separator_mesh(case.mesh["czm"], case.opt.czm)
+    end
     return solve_coupled(case, case.opt.cycle; kwargs...)
 end
 

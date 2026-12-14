@@ -60,7 +60,8 @@ function main()
     mesh_th = case.mesh["thermal2D"]
     ne = size(mesh_th.element, 1)
 
-    czm_mesh = JuBat.create_czm_mesh(mesh_data.czm_submesh, mesh_th)
+    czm_mesh = JuBat.create_czm_mesh(mesh_data.czm_submesh, mesh_th;
+        separator_interface=case.opt.czm.separator_interface)
     case.mesh["czm"] = czm_mesh
     case.mesh["mechanical boundary nodes"] = (
         bonded=JuBat.mechanical_boundary_nodes(mesh_data.czm_submesh.mesh_bonded,

@@ -18,12 +18,17 @@ load.F_ext 为二维单位高度节点力的无量纲向量：物理 N/m 除 σ_
 function solve_czm_step(czm_mesh::CohesiveMesh, param::Params, ms::MechState; czm)
     czm_opt, czm_workspace = czm.options, czm.workspace
     prestress, boundary = czm.prestress, czm.boundary
+    validate_separator_options(czm_opt)
+    check_separator_mesh(czm_mesh, czm_opt)
     length(ms.u_prev)==2size(czm_mesh.node,1) || throw(DimensionMismatch("CZM displacement length"))
     all(isfinite,ms.u_prev) || throw(ArgumentError("non-finite CZM displacement"))
+    check_separator_contact_history(czm_mesh, ms, czm_opt)
     length(ms.damage_states)==length(czm_mesh.cohesive_elements) || throw(DimensionMismatch("element damage history length"))
     all(s->all(f->isfinite(getfield(s,f)),fieldnames(typeof(s))) && 0<=s.D<=1 && 0<=s.D_visc<=1,ms.damage_states) || throw(ArgumentError("invalid element damage history"))
     czm_opt.winding_prestress && prestress===nothing && throw(ArgumentError(
         "winding_prestress=true requires explicit prestress input"))
+    czm_mesh.separator_interface === :frictional && prestress !== nothing && throw(ArgumentError(
+        "frictional separator contact requires small strain without winding prestress"))
     check_czm_workspace(czm_mesh, czm_workspace)
     czm_workspace.param === param || throw(ArgumentError("CZM workspace belongs to different frozen parameters"))
     check_czm_plane_assumption(czm_opt, czm_workspace)
@@ -151,7 +156,9 @@ function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechSta
     end
 
     result = try
-        if method == "load_substep"
+        if czm_mesh.separator_interface === :frictional
+            solve_czm_separator_step(czm_mesh, param, ms; czm, visc_beta)
+        elseif method == "load_substep"
             czm, initial = prepare_czm_solver_variables(czm_mesh, param, ms, load,
                 deepcopy(czm_opt); czm_workspace, visc_beta, prestress, boundary, bc_dofs, bc_vals)
             newton_raphson_czm(czm_mesh, param, ms, initial; czm)
@@ -186,4 +193,54 @@ function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechSta
             ms_before, param, load_before, czm_opt, boundary)
     end
     return result
+end
+
+function solve_czm_separator_step(czm_mesh::CohesiveMesh, param::Params, ms::MechState; czm, visc_beta)
+    czm_workspace, options = czm.workspace, czm.options
+    contact = prepare_separator_contact(czm_mesh, param, czm_workspace.plane_assumption,
+        ms.separator_contact, options.friction_mu)
+    separator_contact_gap_error(contact.previous) <= contact.gap_tolerance ||
+        throw(ArgumentError("accepted separator contact history violates the gap tolerance"))
+    use_substeps = lowercase(options.iter_method) == "load_substep"
+    staged = MechState(czm_mesh)
+    warm_start = nothing
+    total_iterations = 0
+    gap_error = Inf
+    max_augmentations = 20
+    for _ in 1:max_augmentations
+        # All Newton trials re-evaluate material evolution from the accepted
+        # time step, regardless of the number of multiplier updates.
+        solver, initial = prepare_czm_solver_variables(czm_mesh, param, ms, czm.load,
+            options; czm_workspace, visc_beta, prestress=czm.prestress, boundary=czm.boundary,
+            bc_dofs=czm.bc_dofs, bc_vals=czm.bc_vals, separator_contact=contact)
+        if warm_start !== nothing
+            copyto!(initial.u, warm_start)
+        end
+        result = if use_substeps
+            newton_raphson_czm(czm_mesh, param, ms, initial; czm=solver, commit_to=staged)
+        else
+            # A new multiplier uses the last augmentation's exact tractions
+            # as its predictor. Accepted time-step history remains unchanged.
+            active = warm_start === nothing ? nothing : SeparatorActivePredictor(contact.state)
+            solve_czm_basic_step(czm_mesh, param, ms, initial; czm=solver, commit_to=staged, active)
+        end
+        total_iterations += result.iterations
+        result.iterations = total_iterations
+        result.converged || return result
+
+        gap_error = separator_contact_gap_error(contact.state)
+        if gap_error <= contact.gap_tolerance
+            commit_czm_state!(ms, czm_workspace, staged.u_prev, staged.damage_states,
+                staged.gp_damage_states, staged.last_eigenstrain; plastic_states=staged.plastic_states,
+                plastic_geo_nonlinear=staged.plastic_geo_nonlinear, separator_contact=contact.state)
+            return result
+        end
+        for i in eachindex(contact.multiplier)
+            contact.multiplier[i] = contact.state[i].pressure
+        end
+        # load_substep uses accepted displacement to define its reference force.
+        use_substeps || (warm_start = result.displacement)
+    end
+    error("separator contact did not converge after $max_augmentations normal augmentations " *
+          "(maximum gap error = $gap_error, tolerance = $(contact.gap_tolerance))")
 end

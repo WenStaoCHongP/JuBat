@@ -1,5 +1,8 @@
 function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
-        ms::MechState, initial; czm::CZMVariables)
+        ms::MechState, initial; czm::CZMVariables, commit_to::MechState=ms,
+        active::Union{Nothing,SeparatorActivePredictor}=nothing)
+        czm.separator_contact !== nothing && commit_to === ms && throw(ArgumentError(
+            "frictional separator contact must advance via solve_czm_step"))
         nnode = size(czm_mesh.node, 1)
         ndof = 2 * nnode
         n_coh = length(czm_mesh.cohesive_elements)
@@ -25,6 +28,9 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
         cached_f_int = nothing
         cached_separations = nothing
         cached_tractions = nothing
+        contact = czm.separator_contact
+        contact === nothing || (contact.smoothing_force = 0.0)
+        initial_smoothing = 0.0
 
         # One final assembly after the last Newton correction is needed to
         # judge that correction; it does not grant an extra Newton step.
@@ -54,7 +60,14 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
 
             R_norm = norm(R)
             failure_R_norm = R_norm
-            if R_norm < czm.options.tol
+            if contact !== nothing && active === nothing &&
+               advance_separator_predictor!(contact, R_norm, czm.options.tol, iter)
+                if iter == 1
+                    initial_smoothing = contact.smoothing_force
+                end
+                continue
+            end
+            if R_norm < czm.options.tol && (contact === nothing || iszero(contact.smoothing_force))
                 trial_gp_states = clone_damage_states(gp_trial_states)
                 trial_damage_states = aggregate_gp_damage_states(trial_gp_states, gp_weights)
                 czm.gp_damage_states = trial_gp_states
@@ -78,6 +91,12 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
             end
 
             iter > czm.options.max_iter && break
+            if active !== nothing
+                K_total, f_int_active, _, _ =
+                    assemble_czm_solver_system!(czm_mesh, u, param; czm, separator_active=active)
+                R = czm.rhs - f_int_active
+                set_czm_residual!(R, u, czm.bc_dofs, czm.bc_vals)
+            end
             K_bc, R_bc = apply_bc_czm(K_total, R;
                 bc_dofs=czm.bc_dofs, bc_vals=czm.bc_vals)
 
@@ -97,11 +116,34 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
                 break
             end
 
+            if active !== nothing
+                fraction = separator_contact_entry_fraction(czm_mesh, contact, Δu, R_norm)
+                direction = fraction * Δu
+                extrapolate_separator_traction!(active, czm_mesh, direction)
+                u = u + direction
+                apply_czm_dirichlet!(u, czm.bc_dofs, czm.bc_vals)
+                continue
+            end
+            solve_correction = contact !== nothing && contact.smoothing_force > 0.0 ?
+                separator_affine_correction(K_bc, czm) : nothing
             u, R_norm, ls_accepted, α_used, ls_assembly =
-                backtrack_line_search!(evaluate, u, Δu, R_norm; czm)
+                backtrack_line_search!(evaluate, u, Δu, R_norm; czm, solve_correction)
             failure_R_norm = R_norm
 
             if !ls_accepted
+                if contact !== nothing && contact.smoothing_force > 0.0
+                    if contact.smoothing_force <= 1e-4*initial_smoothing
+                        # The rejected line-search point last wrote the
+                        # output buffer. Seed at the current iterate instead.
+                        evaluate(u)
+                        active = SeparatorActivePredictor(contact.state)
+                        contact.smoothing_force = 0.0
+                        continue
+                    elseif contact.smoothing_force <= 4*czm.options.tol / sqrt(length(contact.previous))
+                        contact.smoothing_force = 0.0
+                        continue
+                    end
+                end
                 break
             end
             cached_K, cached_f_int, cached_separations, cached_tractions = ls_assembly
@@ -113,6 +155,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
         end
 
         if !converged
+            contact === nothing || (contact.smoothing_force = 0.0)
             czm.gp_damage_states = gp_states
             czm.gp_trial_states = nothing
             czm.visc_beta = 0.0
@@ -133,7 +176,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
         result.displacement = u
         fill_czm_result!(result, u, damage_states, separations, tractions)
         if converged
-            commit_czm_state!(ms,czm.workspace,u,damage_states,gp_states,czm.eigenstrain;
+            commit_czm_state!(commit_to,czm.workspace,u,damage_states,gp_states,czm.eigenstrain;
                 plastic_states=czm.options.j2_plasticity ? czm.trial_plastic_states : ms.plastic_states,
                 plastic_geo_nonlinear=czm.options.j2_plasticity ? czm.options.geo_nonlinear : nothing)
         end

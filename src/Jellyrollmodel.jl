@@ -751,9 +751,11 @@ function mechanical_boundary_nodes(mesh, elements::Matrix{Int64}, submesh::CzmSu
 end
 
 """
-    create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh) -> CohesiveMesh
+    create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh; separator_interface=:merged)
 
 基于细化 CZM 子网格构造内聚力网格（spec §4.4）。
+隔膜界面默认共享节点。`:frictional` 保留层内和跨匝隔膜接触的双侧自由度，
+并按参考构形构造接触节点对。
 
 # 核心算法
 1. 建立 共边(2 节点) → 单元对 映射，识别每个周向分段的 4 个真实箔–涂层面；按材料组合归入 PE-PCC / NE-NCC 两种类型
@@ -763,16 +765,21 @@ end
 
 # 参数
 - `czm_submesh`: 细化 CZM 子网格（含 material_type / thermal_elem_map）
-- `thermal_mesh`: 保留的粗热网格接口参数；本函数不读取其连接
+- `thermal_mesh`: 粗热网格，摩擦模式用其实际边验证跨匝配对
 
 # 返回
-- `CohesiveMesh`: 内聚力网格对象，bulk_mesh 指向 czm_submesh.mesh
+- `CohesiveMesh`: 含实体单元、箔–涂层内聚单元及独立隔膜接触对
 """
-function create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh)
-    # v1.5 §3.4：拓扑消费 Φ 合并网格（完美粘结）。
-    sub_mesh = czm_submesh.mesh_bonded
+function create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh;
+        separator_interface::Symbol=:merged)
+    separator_interface in (:merged, :frictional) ||
+        throw(ArgumentError("unknown separator interface: $separator_interface"))
+    frictional = separator_interface === :frictional
+    sub_mesh = frictional ? czm_submesh.mesh : czm_submesh.mesh_bonded
     ne_sub = size(sub_mesh.element, 1)
     nnode_sub = sub_mesh.nlen
+    n_segments = size(thermal_mesh.element, 1)
+    separator_layers = frictional ? separator_contact_layers(czm_submesh, n_segments) : Tuple{Int,Symbol}[]
 
     # Step 1: 建立 共边 → 单元对 映射
     edge_to_elems = Dict{Tuple{Int, Int}, Vector{Int}}()
@@ -819,7 +826,7 @@ function create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh)
     node_copy = Dict{Int, Int}()
 
     n_cohesive = length(interface_pairs)
-    max_new_nodes = 2 * n_cohesive
+    max_new_nodes = 2 * n_cohesive + length(separator_layers) * (n_segments + 1)
     extended_node = zeros(Float64, nnode_sub + max_new_nodes, 2)
     extended_node[1:nnode_sub, :] = sub_mesh.node
     new_node_count = nnode_sub
@@ -879,13 +886,166 @@ function create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh)
         push!(cohesive_elements, coh)
     end
 
-    # 裁剪 extended_node
-    extended_node = extended_node[1:new_node_count, :]
+    contact_pairs = SeparatorContactPair[]
+    if frictional
+        n_cohesive == 4 * n_segments ||
+            throw(ArgumentError("expected four foil–coating faces per segment, found $n_cohesive cohesive elements"))
+        new_node_count = build_separator_contacts!(contact_pairs, extended_node,
+            bulk_element_new, new_node_count, czm_submesh, thermal_mesh, separator_layers)
+    end
 
     # Step 4: 组装 CohesiveMesh（损伤状态自 2026-08-30 重构起存于 MechState，不在网格上）
-    czm_mesh = CohesiveMesh(extended_node, bulk_element_new, cohesive_elements, czm_submesh)
+    return CohesiveMesh(extended_node[1:new_node_count, :], bulk_element_new, cohesive_elements,
+        czm_submesh, separator_interface, contact_pairs)
+end
 
-    return czm_mesh
+function separator_contact_layers(submesh::CzmSubmesh, n_segments::Int)
+    ne = size(submesh.mesh.element, 1)
+    n_segments > 0 && ne % n_segments == 0 ||
+        throw(ArgumentError("invalid thermal segment count for the layered mechanical mesh"))
+    all(submesh.thermal_elem_map[e] == mod1(e, n_segments) for e in 1:ne) ||
+        throw(ArgumentError("mechanical layer segments do not match their thermal parents"))
+
+    layers = submesh.material_type[1:n_segments:ne]
+    interfaces = Tuple{Int,Symbol}[]
+    for layer in 1:length(layers)-1
+        m_inner, m_outer = layers[layer], layers[layer+1]
+        if (m_inner, m_outer) in ((:PE, :SP), (:SP, :PE))
+            push!(interfaces, (layer, :SP_PE))
+        elseif (m_inner, m_outer) in ((:NE, :SP), (:SP, :NE))
+            push!(interfaces, (layer, :SP_NE))
+        end
+    end
+    length(interfaces) == 3 ||
+        throw(ArgumentError("expected three separator–coating faces within each winding segment"))
+    return interfaces
+end
+
+function build_separator_contacts!(pairs, node, bulk, last_node, submesh, thermal, separator_layers)
+    raw = submesh.mesh.element
+    n_segments = size(thermal.element, 1)
+    n_angles = n_segments + 1
+    for (layer, interface_type) in separator_layers
+        inner_elems = (layer - 1) * n_segments .+ (1:n_segments)
+        outer_elems = layer * n_segments .+ (1:n_segments)
+        # Both mesh generators number each layer boundary as one continuous node chain.
+        inner = layer * n_angles .+ (1:n_angles)
+        outer = last_node .+ (1:n_angles)
+        node[outer, :] = node[inner, :]
+        for k in 1:n_segments, j in k:k+1
+            e_inner, e_outer = inner_elems[k], outer_elems[k]
+            inner[j] in view(bulk, e_inner, :) ||
+                throw(ArgumentError("missing separator node $(inner[j]) on inner element $e_inner"))
+            col = findfirst(==(inner[j]), view(bulk, e_outer, :))
+            col === nothing &&
+                throw(ArgumentError("missing separator node $(inner[j]) on outer element $e_outer"))
+            bulk[e_outer, col] = outer[j]
+        end
+        append_separator_contact_chain!(pairs, node, raw, inner, outer,
+            inner_elems, outer_elems, interface_type, false)
+        last_node += n_angles
+    end
+
+    phi_inner_elems, phi_outer_elems = separator_phi_elements(submesh, thermal)
+    if !isempty(submesh.phi_pairs)
+        # The outer node of this turn's SP is the physically inner side of the interface.
+        append_separator_contact_chain!(pairs, node, raw, first.(submesh.phi_pairs),
+            last.(submesh.phi_pairs), phi_inner_elems, phi_outer_elems, :SP_PE, true)
+    end
+    used = falses(last_node)
+    used[vec(bulk)] .= true
+    all(used) || throw(ArgumentError("separator contact mesh contains unreferenced bulk nodes"))
+    return last_node
+end
+
+function separator_phi_elements(submesh, thermal)
+    n_segments = size(thermal.element, 1)
+    phi = submesh.phi_pairs
+    if n_segments == 1  # The flat unit strip has no interturn surface.
+        isempty(phi) || throw(ArgumentError("the unit strip cannot have Φ contact pairs"))
+        return 1:0, 1:0
+    end
+
+    # The parent segment of the first Q4 in turn two gives the shift, independently of Φ.
+    turn2 = findfirst(==(2), view(submesh.winding_turn, 1:n_segments))
+    turn2 === nothing && throw(ArgumentError("the spiral mesh has no second turn"))
+    n_turn = turn2 - 1
+    n_overlap = n_segments - n_turn
+    length(phi) == n_overlap + 1 ||
+        throw(ArgumentError("expected $(n_overlap + 1) Φ pairs, found $(length(phi))"))
+    allunique(first.(phi)) && allunique(last.(phi)) ||
+        throw(ArgumentError("Φ pairs must map each node to a unique node on the opposite winding edge"))
+
+    raw = submesh.mesh
+    first_sp = size(raw.element, 1) - n_segments
+    sp_elems = first_sp .+ (1:n_overlap)
+    pe_elems = n_turn .+ (1:n_overlap)
+    for k in 1:n_overlap
+        sp, pe = sp_elems[k], pe_elems[k]
+        raw_sp = (raw.element[sp, 2], raw.element[sp, 3])
+        raw_pe = (raw.element[pe, 1], raw.element[pe, 4])
+        (phi[k], phi[k+1]) == ((raw_sp[1], raw_pe[1]), (raw_sp[2], raw_pe[2])) ||
+            throw(ArgumentError("Φ pairs $k and $(k+1) do not match consecutive winding edges"))
+    end
+
+    thermal_sp = [thermal.element[1, 2]; thermal.element[1:n_overlap, 3]]
+    thermal_pe = [thermal.element[turn2, 1]; thermal.element[pe_elems, 4]]
+    for ((n_sp, n_pe), t_sp, t_pe) in zip(phi, thermal_sp, thermal_pe)
+        coincident_mesh_nodes(raw.node, n_sp, raw.node, n_pe) &&
+            coincident_mesh_nodes(raw.node, n_sp, thermal.node, t_sp) &&
+            coincident_mesh_nodes(raw.node, n_pe, thermal.node, t_pe) ||
+            throw(ArgumentError("Φ pair ($n_sp, $n_pe) must be coincident on the mechanical and thermal edges"))
+    end
+    return sp_elems, pe_elems
+end
+
+function coincident_mesh_nodes(node_a, a, node_b, b)
+    return hypot(node_a[a, 1] - node_b[b, 1], node_a[a, 2] - node_b[b, 2]) <= 1e-9
+end
+
+function append_separator_contact_chain!(pairs, node, raw, inner, outer,
+        inner_elems, outer_elems, interface_type, interturn)
+    weights = zeros(length(inner))
+    normals = zeros(length(inner), 2)
+    tangents = zeros(length(inner), 2)
+    for k in eachindex(inner_elems, outer_elems)
+        a, b = inner[k], inner[k+1]
+        dx, dy = node[b, 1] - node[a, 1], node[b, 2] - node[a, 2]
+        edge_length = hypot(dx, dy)
+        isfinite(edge_length) && edge_length > 0 ||
+            throw(ArgumentError("degenerate separator contact edge ($a, $b)"))
+        ei, eo = inner_elems[k], outer_elems[k]
+        q_inner, q_outer = view(raw, ei, :), view(raw, eo, :)
+        cx = sum(node[q_outer, 1]) - sum(node[q_inner, 1])
+        cy = sum(node[q_outer, 2]) - sum(node[q_inner, 2])
+        orientation = dy * cx - dx * cy
+        isfinite(orientation) && !iszero(orientation) ||
+            throw(ArgumentError("cannot orient separator contact edge ($a, $b) from element $ei toward element $eo"))
+        # A rotated edge vector already includes the edge length used in the nodal quadrature.
+        side = sign(orientation)
+        for j in k:k+1
+            weights[j] += edge_length / 2
+            normals[j, 1] += side * dy / 2
+            normals[j, 2] -= side * dx / 2
+            tangents[j, 1] += dx / 2
+            tangents[j, 2] += dy / 2
+        end
+    end
+    for j in eachindex(inner, outer)
+        nx, ny = normals[j, 1], normals[j, 2]
+        normal_length = hypot(nx, ny)
+        normal_length > 0 ||
+            throw(ArgumentError("cannot orient separator contact pair ($(inner[j]), $(outer[j]))"))
+        normal = (nx / normal_length, ny / normal_length)
+        # The tangent follows the layer chain in both the spiral and the flat strip.
+        side = sign(-ny * tangents[j, 1] + nx * tangents[j, 2])
+        isfinite(side) && !iszero(side) ||
+            throw(ArgumentError("cannot orient separator contact tangent at node $(inner[j])"))
+        tangent = (-side * normal[2], side * normal[1])
+        push!(pairs, SeparatorContactPair(inner[j], outer[j], normal, tangent, weights[j],
+            interface_type, interturn))
+    end
+    return pairs
 end
 
 # build_czm_submesh - v3 内部辅助：构造径向 8 层分层 Q4 子网格

@@ -1093,19 +1093,26 @@ end
 """
     assemble_coupled_system(czm_mesh, u, param; czm)
 
-组装耦合系统（体刚度 + 内聚力）。签名按 spec v2 §7.1 改为接受 `param`，
+组装耦合系统（体刚度、内聚力及启用时的隔膜接触）。签名按 spec v2 §7.1 改为接受 `param`，
 体内刚度按 `czm_submesh.material_type` 分组取模量。
 逐GP历史必须显式提供，元素损伤汇总不参与装配。
 返回 `(K_total, f_int_total, separations, tractions)`。载荷残差由调用者计算，
 线弹性可使用 `assemble_coupled_system_full` 同时计算载荷残差。
 K_total/f_int_total 为新数组；separations/tractions 借用会话缓冲，跨后续装配保留须 copy。
 """
-function assemble_coupled_system(czm_mesh::CohesiveMesh, u, param::Params; czm)
+function assemble_coupled_system(czm_mesh::CohesiveMesh, u, param::Params; czm, separator_contact=nothing)
     check_czm_plane_assumption(czm.options, czm.workspace)
-    return _assemble_coupled_system(czm_mesh, u, param; czm)
+    return _assemble_coupled_system(czm_mesh, u, param; czm, separator_contact)
 end
 
-function _assemble_coupled_system(czm_mesh::CohesiveMesh, u, param::Params; czm)
+function _assemble_coupled_system(czm_mesh::CohesiveMesh, u, param::Params;
+        czm, separator_contact::Union{Nothing,SeparatorContactTrial}=nothing, separator_active=nothing)
+    if czm_mesh.separator_interface === :frictional
+        separator_contact === nothing && throw(ArgumentError(
+            "frictional mesh assembly requires a separator contact trial from accepted history"))
+    elseif separator_contact !== nothing
+        throw(ArgumentError("merged mesh cannot assemble separator contact"))
+    end
     # GL 和小变形塑性在实体应力中计入本征应变。小变形线弹性由调用方组装热化学载荷。
     f_int_bulk, K_bulk = assemble_bulk_residual_tangent(
         czm_mesh, u, param; czm_workspace=czm.workspace,
@@ -1125,6 +1132,10 @@ function _assemble_coupled_system(czm_mesh::CohesiveMesh, u, param::Params; czm)
     # 总内力 = 固体内力 + 内聚力内力
     f_int_total = f_int_bulk + f_int_coh
 
+    if separator_contact !== nothing
+        K_total += assemble_separator_contact!(f_int_total, czm_mesh, u, separator_contact;
+            active=separator_active)
+    end
     return K_total, f_int_total, separations, tractions
 end
 

@@ -27,6 +27,17 @@ mutable struct DamageState
     DamageState() = new(0.0, 0.0, 0.0, 0.0, 0.0, false, 0.0)
 end
 
+"""Accepted separator contact in mesh pair order. Gap/slip are scaled by L;
+pressure and signed tangential traction are scaled by σ_czm."""
+struct SeparatorContactState
+    gap::Float64
+    pressure::Float64
+    tangential_traction::Float64
+    tangential_displacement::Float64
+    status::Symbol
+end
+SeparatorContactState() = SeparatorContactState(0.0, 0.0, 0.0, 0.0, :open)
+
 """
     MechState
 
@@ -45,14 +56,17 @@ mutable struct MechState
     last_eigenstrain::Union{Nothing,NamedTuple{(:dT,:Δsn,:Δsp),Tuple{Vector{Float64},Vector{Float64},Vector{Float64}}}} # actual last successful bulk load
     plane_assumption::Union{Nothing, Symbol} # mode of the accepted mechanical state
     plastic_geo_nonlinear::Union{Nothing, Bool} # strain measure of the active accepted J2 history
+    separator_contact::Union{Nothing, Vector{SeparatorContactState}}
 end
 
 """便捷构造器：从 czm_mesh 初始化"""
 function MechState(czm_mesh::CohesiveMesh)
     ndof = 2 * size(czm_mesh.node, 1)
+    contact = czm_mesh.separator_interface === :frictional ?
+        fill(SeparatorContactState(), length(czm_mesh.contact_pairs)) : nothing
     MechState(zeros(Float64, ndof),
               [DamageState() for _ in 1:length(czm_mesh.cohesive_elements)],
-              nothing, nothing, nothing, nothing, false, nothing, nothing, nothing)
+              nothing, nothing, nothing, nothing, false, nothing, nothing, nothing, contact)
 end
 
 """

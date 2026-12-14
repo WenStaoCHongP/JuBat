@@ -12,7 +12,9 @@ Newton-Raphson nonlinear solver with load substeps.
 - `new_czm_mesh`: updated CZM mesh with damage states
 """
 function newton_raphson_czm(czm_mesh::CohesiveMesh, param::Params,
-        ms::MechState, initial; czm::CZMVariables)
+        ms::MechState, initial; czm::CZMVariables, commit_to::MechState=ms)
+    czm.separator_contact !== nothing && commit_to === ms && throw(ArgumentError(
+        "frictional separator contact must advance via solve_czm_step"))
     nnode = size(czm_mesh.node, 1)
     ndof = 2 * nnode
     n_coh = length(czm_mesh.cohesive_elements)
@@ -189,7 +191,7 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, param::Params,
     fill_czm_result!(result, u, damage_states, separations, tractions)
 
     if result.converged
-        commit_czm_state!(ms,czm.workspace,u,damage_states,gp_start,czm.eigenstrain;
+        commit_czm_state!(commit_to,czm.workspace,u,damage_states,gp_start,czm.eigenstrain;
             plastic_states=czm.options.j2_plasticity ? czm.trial_plastic_states : ms.plastic_states,
             plastic_geo_nonlinear=czm.options.j2_plasticity ? czm.options.geo_nonlinear : nothing)
     end

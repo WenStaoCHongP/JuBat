@@ -127,6 +127,9 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     opt.czm.load_steps = 10
     opt.czm.tol = 1e-3
     opt.czm.geo_nonlinear = false   # 调试工况使用小应变运动学
+    # 可选隔膜–电极摩擦接触。Shi 等（2026，DOI 10.1007/s11340-026-01287-1）的工况取 μ=0.10。
+    # opt.czm.separator_interface = :frictional
+    # opt.czm.friction_mu = 0.10
     opt.czm.j2_plasticity = false
     tau_seconds = get(ENV, "JUBAT_CZM_TAU_SECONDS", "")
     if !isempty(tau_seconds)
@@ -177,7 +180,8 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     case = JuBat.setup_thermal2D_mesh(case, mesh_data)
     mesh_th = case.mesh["thermal2D"]
 
-    case.mesh["czm"] = JuBat.create_czm_mesh(mesh_data.czm_submesh, case.mesh["thermal2D"])
+    case.mesh["czm"] = JuBat.create_czm_mesh(mesh_data.czm_submesh, case.mesh["thermal2D"];
+        separator_interface=case.opt.czm.separator_interface)
     case.mesh["mechanical boundary nodes"] = (
         bonded=JuBat.mechanical_boundary_nodes(mesh_data.czm_submesh.mesh_bonded,
             mesh_data.czm_submesh.mesh_bonded.element, mesh_data.czm_submesh, case.param),

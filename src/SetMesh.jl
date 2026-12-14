@@ -56,12 +56,28 @@ struct CzmSubmesh
     phi_keep::Vector{Int}                    # 未合并节点中保留的行（升序原索引），用于 raw→bonded 对应
 end
 
+"""未变形构形中的隔膜接触节点对，inner → outer 为正张开方向。"""
+struct SeparatorContactPair
+    inner::Int
+    outer::Int
+    normal::NTuple{2,Float64}
+    tangent::NTuple{2,Float64}
+    weight::Float64              # 两个相邻段各分配半条参考边长
+    interface_type::Symbol       # :SP_PE 或 :SP_NE
+    interturn::Bool
+end
+
 mutable struct CohesiveMesh
     node::Matrix{Float64}
     bulk_element::Matrix{Int64}
     cohesive_elements::Vector{CohesiveElement}
     czm_submesh::Union{Nothing, CzmSubmesh}
+    separator_interface::Symbol
+    contact_pairs::Vector{SeparatorContactPair}
 end
+
+CohesiveMesh(node, bulk_element, cohesive_elements, czm_submesh) =
+    CohesiveMesh(node, bulk_element, cohesive_elements, czm_submesh, :merged, SeparatorContactPair[])
 
 CohesiveMesh() = CohesiveMesh(zeros(0,2), zeros(Int64,0,4), CohesiveElement[], nothing)
 

@@ -1,10 +1,12 @@
 """
-    create_unit_czm_strip(param; width=nothing, y0=1.0, gsorder=2)
+    create_unit_czm_strip(param; width=nothing, y0=1.0, gsorder=2, separator_interface=:merged)
 
 平直 8 层单元条带：8×Q4 + 经 create_czm_mesh 得到 4×COH2D4。
 层序自下而上 PE→PCC→PE→SP→NE→NCC→NE→SP。底边 y=y0>0，节点 id 沿 x 递增。
+`:frictional` 在条带的三个隔膜–涂层面上分离节点。
 """
-function create_unit_czm_strip(param; width=nothing, y0::Float64=1.0, gsorder::Int=2)
+function create_unit_czm_strip(param; width=nothing, y0::Float64=1.0, gsorder::Int=2,
+        separator_interface::Symbol=:merged)
     layer_materials = [:PE, :PCC, :PE, :SP, :NE, :NCC, :NE, :SP]
     heights = [
         param.PE.thickness, param.PCC.thickness,
@@ -60,7 +62,7 @@ function create_unit_czm_strip(param; width=nothing, y0::Float64=1.0, gsorder::I
     tgs = GetGS(te, tn, gsorder, "Q4")
     dummy_thermal = Mesh("Q4", 2, tn, 4, te, tgs)
 
-    czm_mesh = create_czm_mesh(submesh, dummy_thermal)
+    czm_mesh = create_czm_mesh(submesh, dummy_thermal; separator_interface)
 
     types = [e.interface_type for e in czm_mesh.cohesive_elements]
 

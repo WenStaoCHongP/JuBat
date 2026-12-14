@@ -15,6 +15,7 @@ function solve_thermal(case::Case;
     polar_mesh_data=nothing,
 )
     case.opt.model == "thermal" || throw(ArgumentError("solve_thermal requires case.opt.model == \"thermal\""))
+    validate_case_separator_options(case.opt)
 
     t0_s = case.opt.time[1]
     end_s = case.opt.time[end]

@@ -48,7 +48,8 @@ end
     winding_prestress::Bool = false      # 卷绕预应力初始应力场 σ₀(r)，缺参即 error（Batch 2'）
     j2_plasticity::Bool = false          # PCC/NCC 一致 J2 返回映射，支持小应变与 Green–Lagrange 应变；须设置 sigma_y
     # continuous_feedback::Bool = false # 未实现的连续电热反馈/界面热阻，暂不提供此选项
-    friction_mu::Float64 = 0.10          # SP Coulomb 摩擦系数（Batch 8 预留，当前无消费者）
+    separator_interface::Symbol = :merged # :merged | :frictional
+    friction_mu::Union{Nothing,Float64} = nothing # :frictional 必须显式设置 Coulomb 系数
 end
 
 @with_kw mutable struct Option

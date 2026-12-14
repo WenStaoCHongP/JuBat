@@ -505,6 +505,8 @@ end
 - `"displacement x/y [m]"`（L 归一化位移 ×scale.L）
 """
 function thermal_diffusion_stress_2D(case::Case, variables::Dict{String, Union{Array{Float64},Float64}})
+    case.opt.czm.separator_interface === :merged || throw(ArgumentError(
+        "thermal_diffusion_stress_2D requires merged separator interfaces"))
     case.opt.czm.j2_plasticity && !case.opt.czm.geo_nonlinear && throw(ArgumentError(
         "thermal_diffusion_stress_2D only solves bonded linear elasticity; use Solve(case) with CZM enabled for small-strain J2"))
     # === 入口断言：参数集必须定义 E_coat 才能启用宏观力学 ===
@@ -513,7 +515,9 @@ function thermal_diffusion_stress_2D(case::Case, variables::Dict{String, Union{A
     param = case.param
     all(x -> isfinite(x) && x > 0, (param.scale.E_coat, param.scale.σ_czm)) ||
         throw(ArgumentError("bonded stress requires finite positive coating and stress reference scales"))
-    submesh = case.mesh["czm"].czm_submesh
+    czm_mesh = case.mesh["czm"]
+    check_separator_mesh(czm_mesh, case.opt.czm)
+    submesh = czm_mesh.czm_submesh
     mesh = submesh.mesh_bonded
     T_nodes = variables["T_nodes"]
     T_nodes = isa(T_nodes, AbstractVector) ? T_nodes : T_nodes[:, end]

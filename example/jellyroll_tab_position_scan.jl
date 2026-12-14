@@ -166,7 +166,8 @@ function solve_tab_layout(case, submesh, groups, path)
          for i in eachindex(time) for e in axes(branch, 1)))
 
     # Attach the mesh only for the standalone bonded solve, after electrothermal time integration.
-    case.mesh["czm"] = JuBat.create_czm_mesh(submesh, thermal)
+    case.mesh["czm"] = JuBat.create_czm_mesh(submesh, thermal;
+        separator_interface=case.opt.czm.separator_interface)
     bonded = submesh.mesh_bonded
     case.mesh["mechanical boundary nodes"] =
         (bonded=JuBat.mechanical_boundary_nodes(bonded, bonded.element, submesh, case.param),)
