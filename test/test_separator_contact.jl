@@ -249,6 +249,38 @@ end
     @test ws.K_bc_factorization === saved && JuBat.same_csc_contents(ws.K_bc_factor_matrix, K)
 end
 
+@testset "Reclosure prediction uses the open part of the actual normal law" begin
+    param = JuBat.SetCase(JuBat.ChooseCell("Jellyroll"), JuBat.Option()).param
+    mesh, _ = JuBat.create_unit_czm_strip(param; separator_interface=:frictional)
+    ms = JuBat.MechState(mesh)
+    c = JuBat.prepare_separator_contact(mesh, param, :plane_strain, ms.separator_contact, 0.10)
+    pair = first(mesh.contact_pairs)
+    kn, _ = c.stiffness[1]
+    gap = 1e-5
+    # Nonzero multiplier, strictly open at the base point.
+    c.multiplier[1] = 0.25 * kn * gap
+    u = zeros(length(ms.u_prev))
+    u[2pair.outer-1:2pair.outer] .= gap .* pair.normal
+    f = zero(u)
+    JuBat.assemble_separator_contact!(f, mesh, u, c)
+    @test all(iszero, f)
+    before = contact_fixture_bytes(c)
+    predict(step, tol) = JuBat.separator_reclosure_stiffness(mesh, c, step, Int[], tol)
+    @test predict(u, 0.0) === nothing
+    @test predict(-0.5u, 0.0) === nothing
+    d = -2u
+    @test predict(d, 10kn*pair.weight*gap) === nothing
+    extra = predict(d, 0.0)
+    @test extra !== nothing
+    @test contact_fixture_bytes(c) == before
+    end_force = zero(u)
+    JuBat.assemble_separator_contact!(end_force, mesh, u+d, c)
+    @test c.state[1].pressure > 0
+    @test extra*d ≈ end_force-f
+    @test dot(d,extra*d) > 0
+    @test predict(d, 0.0) === nothing
+end
+
 @testset "Opening and sliding overshoot caps" begin
     pair=JuBat.SeparatorContactPair(1,2,(1.,0.),(0.,1.),1.,:SP_PE,false)
     old=JuBat.SeparatorContactState(0.,1.,0.,0.,:stick)

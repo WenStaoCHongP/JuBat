@@ -1,7 +1,8 @@
 function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
         ms::MechState, initial; czm::CZMVariables, commit_to::MechState=ms,
         active::Union{Nothing,SeparatorActivePredictor}=nothing, multiplier_updated::Bool=false,
-        predict_separator_active_set::Bool=false, separator_constraint_search::Bool=false)
+        predict_separator_active_set::Bool=false, separator_constraint_search::Bool=false,
+        predict_separator_reclosure::Bool=false)
         czm.separator_contact !== nothing && commit_to === ms && throw(ArgumentError(
             "frictional separator contact must advance via solve_czm_step"))
         nnode = size(czm_mesh.node, 1)
@@ -102,12 +103,17 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
                 bc_dofs=czm.bc_dofs, bc_vals=czm.bc_vals)
 
             Δu = try
-                if czm.options.geo_nonlinear
+                d = if czm.options.geo_nonlinear
                     solve_equilibrated(K_bc, R_bc)
                 else
                     czm_linear_solve(K_bc, R_bc, czm.bc_dofs;
                         czm_workspace=czm.workspace)
                 end
+                if predict_separator_reclosure && active === nothing &&
+                        iszero(contact.smoothing_force) && all(isfinite, d)
+                    d = predict_separator_reclosure_direction(czm, d, K_total, R, R_norm)
+                end
+                d
             catch err
                 err isa Union{SingularException,ZeroPivotException} || rethrow()
                 break

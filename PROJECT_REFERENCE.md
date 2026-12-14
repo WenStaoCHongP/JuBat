@@ -99,6 +99,8 @@ Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`th
 
 隔膜摩擦接触的单步试验可用 `JuBat.solve_czm_step(mesh, param, ms; czm, exact_separator_restart=true)`。仅支持 `basic` 和 `gp_basic`。首轮预测不变，更新法向乘子后沿用上一轮平衡位移，直接重组精确方程，跳过活动集预测。该选项在默认边界的 5 K 升温算例中出现过不收敛，故默认关闭。`Solve(case)` 保持原算法。
 
+单步选项 `predict_separator_reclosure=true` 仅供摩擦接触 `basic`、`gp_basic` 的独立对照，默认关闭。精确 Newton 方向若使当前张开的接触对重新承压，按该方向进入受压区的行程比例乘以 `kn`，估计新增法向刚度。仅当预计新增法向力投影的范数超过当前力残差才额外求解一次。保持真实力和切向律不变，仍用精确残差回溯，T3 与局部限步开关独立。
+
 在同一单步入口设置 `predict_separator_active_set=true` 可单独启用 T3，也可与 `exact_separator_restart=true` 组合。仅在隔膜摩擦接触的 `basic` 或 `gp_basic` 精确残差回溯中使用。前半段试探均被拒绝后，若局部接触力预估显示原方向在最小试探步仍不能下降，且预测出现开闭、黏滑、滑移反向或重闭分支切换，则在预测点线性化接触力，同时修正矩阵和右端。每次搜索最多追加一次线性求解，剩余试探仍按原精确方程验收。实验开关默认关闭，不改变时间步、摩擦律与增广验收条件。
 
 单步入口的 `separator_constraint_search=true` 可独立启用，也可与 T2、T3 组合，沿用相同的摩擦界面与方法限制。默认关闭。参考 PorePy [接触指标](https://github.com/pmgbergen/porepy/blob/0ee933fcadcbd512364cd30a8cc26d7eb701422c/src/porepy/models/solution_strategy.py#L892-L1080) 和 [约束线搜索](https://github.com/pmgbergen/porepy/blob/0ee933fcadcbd512364cd30a8cc26d7eb701422c/src/porepy/numerics/solvers/line_search.py#L650-L842)。精确 Newton 回溯先找到降低力残差的候选位移，再依次检查法向 `λ − kₙg` 和闭合时的切向 `|τ_trial| − μp`。前者采用本轮固定乘子，后者沿用重闭后的有效滑移。以当前牵引估计的五次幂平均值开五次方归一化，变号且越界超过 0.3 时对所有接触对取最小步长比例。法向解析求交，切向局部二分。缩步后在原试探预算内重新装配，只有真实残差下降才可继续。该选项不改变物理时间步、内外层容差、摩擦律和状态提交条件。

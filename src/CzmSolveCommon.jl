@@ -299,6 +299,57 @@ function separator_constraint_weight(czm, u, endpoint)
     return α
 end
 
+# Only a direction model. A strictly open pair exerts zero force at u.
+# Integrate its unilateral normal tangent over the predicted closing part
+# of the free Newton step. The actual trial uses the original Coulomb law.
+function separator_reclosure_stiffness(mesh, contact, step, bc_dofs, residual_norm)
+    rows = Int[]
+    cols = Int[]
+    entries = Float64[]
+    closing_force = zeros(length(step))
+    for (i, pair) in pairs(mesh.contact_pairs)
+        state = contact.state[i]
+        # g = λ = 0 already has the contact-side tangent at the touching point.
+        state.pressure == 0.0 && state.gap > 0.0 || continue
+        kn, _ = contact.stiffness[i]
+        dg, _ = separator_contact_displacement(pair, step)
+        dp = -kn * dg
+        dp > 0 || continue
+        p = (contact.multiplier[i] - kn * state.gap) + dp
+        p > 0 || continue
+        k = pair.weight * kn * (p / dp)
+        nx, ny = pair.normal
+        bn = (-nx, -ny, nx, ny)
+        dofs = (2*pair.inner-1, 2*pair.inner, 2*pair.outer-1, 2*pair.outer)
+        for a in 1:4
+            closing_force[dofs[a]] -= pair.weight * p * bn[a]
+            for b in 1:4
+                push!(rows, dofs[a])
+                push!(cols, dofs[b])
+                push!(entries, k * bn[a] * bn[b])
+            end
+        end
+    end
+    isempty(entries) && return nothing
+    # Only pay for a second factorization if the predicted new normal forces
+    # alone exceed the current free force imbalance.
+    zero_czm_bc_entries!(closing_force, bc_dofs)
+    norm(closing_force) > residual_norm || return nothing
+    return sparse(rows, cols, entries, length(step), length(step))
+end
+
+function predict_separator_reclosure_direction(czm, step, K, R, residual_norm)
+    extra = separator_reclosure_stiffness(czm.workspace.mesh, czm.separator_contact,
+        step, czm.bc_dofs, residual_norm)
+    extra === nothing && return step
+    A, rhs = apply_bc_czm(K + extra, R; bc_dofs=czm.bc_dofs, bc_vals=czm.bc_vals)
+    d = czm_linear_solve(A, rhs, czm.bc_dofs; czm_workspace=czm.workspace)
+    # Always let the caller reject non-finite linear solves. If the new
+    # direction fails the base descent test, retain the original Newton step.
+    all(isfinite, d) || return d
+    return dot(R, K*d) > 0 ? d : step
+end
+
 # Linearize contact at the predicted endpoint while keeping bulk and CZM at u.
 # Trial assemblies must not overwrite the physical history or the live search buffers.
 function predicted_separator_direction(czm, u, step, min_step, K, R)
