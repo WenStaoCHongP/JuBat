@@ -103,20 +103,20 @@ function arc_split_event_fractions(path, start_gaps, mesh, param, history,
                         continue
                     end
 
-                    dn, dt = cohesive_gp_gap_map(geom[i], g, gap_scale)(point.u)
+                    δ_n, δ_t = cohesive_gp_gap_map(geom[i], g, gap_scale)(point.u)
                     samples += 1
-                    all(isfinite, (dn,dt)) ||
+                    all(isfinite, (δ_n,δ_t)) ||
                         return (;fractions=Float64[], key, status=:nonfinite, samples)
-                    env = bilinear_opening_envelope(dn, dt, ip, "mix")
-                    value = kind == 4 ? dn : env.e - level
+                    env = bilinear_opening_envelope(δ_n, δ_t, ip, "mix")
+                    value = kind == 4 ? δ_n : env.e - level
                     if abs(value) > gap_error
                         if x < first_unresolved
                             first_unresolved, unresolved_key, unresolved_status = x, key, :localization_precision
                         end
                         continue
                     end
-                    sector == 2 && dn < -gap_error && continue
-                    abs(sector) == 1 && dn > gap_error && continue
+                    sector == 2 && δ_n < -gap_error && continue
+                    abs(sector) == 1 && δ_n > gap_error && continue
                     kind == 4 && D == 0.0 && bilinear_envelope_damage(env) == 0.0 && continue
                     first_event, event_key = x, key
                 end

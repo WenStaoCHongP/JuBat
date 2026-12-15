@@ -287,28 +287,7 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
     end
 
     # --- CSV 导出：逐循环汇总 + 逐相位明细 ---
-    open(joinpath(outdir, "cycle_summary.csv"), "w") do io
-        println(io, "cycle_idx,capacity_charge_Ah,capacity_discharge_Ah,coulombic_efficiency,D_max,D_mean,n_fractured,T_max_K,soh")
-        for k in eachindex(result.cycle_idx)
-            println(io, join((
-                result.cycle_idx[k], result.capacity_charge[k], result.capacity_discharge[k],
-                result.coulombic_efficiency[k], result.D_max[k], result.D_mean[k],
-                result.n_fractured[k], result.T_max[k], result.soh[k]), ","))
-        end
-    end
-    open(joinpath(outdir, "phase_summary.csv"), "w") do io
-        println(io, "cycle_idx,phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,V_start_valid,V_end_valid,capacity_Ah,terminated_by,T_max_K,T_mean_end_K,D_max,D_mean,dD_max")
-        for cr in result.cycle_results
-            for (label, ph) in (("discharge", cr.discharge), ("rest1", cr.rest1),
-                                ("charge", cr.charge), ("rest2", cr.rest2))
-                ph === nothing && continue
-                println(io, join((
-                    cr.cycle_idx, label, ph.t_start, ph.t_end, ph.duration,
-                    ph.V_start, ph.V_end, isfinite(ph.V_start), isfinite(ph.V_end), ph.capacity, string(ph.terminated_by),
-                    ph.T_max, ph.T_mean_end, ph.D_max, ph.D_mean, ph.ΔD_max), ","))
-            end
-        end
-    end
+    JuBat.write_cycle_summary_csv(outdir, result)
     println("\n  cycle_summary.csv / phase_summary.csv 已导出")
 
     # --- 场数据长表导出（JUBAT_EXPORT_FIELD_DATA=1，需 save_detailed 求解） ---
@@ -333,19 +312,19 @@ function main(; n_theta=80, phase_times=(discharge=1800.0, rest1=600.0, charge=1
             end
         end
 
-        # element_currents.csv（热单元电流）
+        # element_currents.csv（按完整材料折算的无量纲单元电流）
         open(joinpath(outdir, "element_currents.csv"), "w") do f
-            println(f, "cycle,phase,time_s,elem_id,q_e")
+            println(f, "cycle,phase,time_s,elem_id,normalized_full_material_current")
             for cr in result.cycle_results, (pname, ph) in
                     (("discharge", cr.discharge), ("rest1", cr.rest1),
                      ("charge", cr.charge), ("rest2", cr.rest2))
                 ph === nothing && continue
-                raw = ph.solve_result["thermal2D branch current ratio"]
-                tvec = cycling_csv_times(ph, size(raw, 2))
-                for k in axes(raw, 2)
+                I_e = ph.solve_result["thermal2D element normalized full-material current"]
+                tvec = cycling_csv_times(ph, size(I_e, 2))
+                for k in axes(I_e, 2)
                     t = tvec[k]
-                    for e in 1:size(raw, 1)
-                        println(f, "$(cr.cycle_idx),$pname,$t,$e,$(raw[e, k])")
+                    for e in 1:size(I_e, 1)
+                        println(f, "$(cr.cycle_idx),$pname,$t,$e,$(I_e[e, k])")
                     end
                 end
             end

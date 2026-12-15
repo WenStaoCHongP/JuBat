@@ -89,12 +89,12 @@ end
     for current in (1e-6,-1e-6)
         c=activity_case();y=JuBat.ModelInitialisation_MultiSPMe(c)
         resting,_,_=activity_branch(c,y;current=0.0,heterogeneous=true)
-        ocv=resting["thermal2D element OCV"] .* c.param.scale.phi
-        @test minimum(ocv)<maximum(ocv)
+        V_zero_current_V = resting["thermal2D element zero-current voltage"] .* c.param.scale.phi
+        @test minimum(V_zero_current_V) < maximum(V_zero_current_V)
         voltage_window = if current>0.0
-            (maximum(ocv),maximum(ocv)+0.5)
+            (maximum(V_zero_current_V),maximum(V_zero_current_V)+0.5)
         else
-            (minimum(ocv)-0.5,minimum(ocv))
+            (minimum(V_zero_current_V)-0.5,minimum(V_zero_current_V))
         end
         c=activity_case(;voltage_window);y=JuBat.ModelInitialisation_MultiSPMe(c)
         vars,I,V=activity_branch(c,y;current,heterogeneous=true)

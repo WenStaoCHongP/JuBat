@@ -136,7 +136,7 @@ function tab_discharge_recorded_end(path)
         header = split(readline(io), ',')
         idx(key) = only(findall(==(key), header))
         time_idx, voltage_idx, peak_idx, capacity_idx =
-            idx("time_s"), idx("voltage_V"), idx("T_node_max_K"), idx("capacity_Ah")
+            idx("time_s"), idx("accepted_terminal_voltage_V"), idx("T_node_max_K"), idx("capacity_Ah")
         time, first_voltage, last_voltage, peak, peak_time, capacity = NaN, NaN, NaN, -Inf, NaN, NaN
         for (step, line) in enumerate(eachline(io))
             fields = split(line, ',')

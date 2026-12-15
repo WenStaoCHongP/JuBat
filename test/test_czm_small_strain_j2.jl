@@ -63,7 +63,7 @@ end
                             @test state.kappa ≈ κ rtol=1e-6
                             @test [state.sigma..., state.sigma_zz] ≈ [-flow_stress, 0.0, 0.0, σzz] rtol=1e-6
                         end
-                        @test stress.vonMises[e] ≈ flow_stress rtol=1e-6
+                        @test stress.sigma_vm[e] ≈ flow_stress rtol=1e-6
                     else
                         @test all(state -> iszero(state.kappa), view(ms.plastic_states, e, :))
                     end

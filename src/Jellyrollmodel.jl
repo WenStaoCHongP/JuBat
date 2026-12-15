@@ -899,6 +899,22 @@ function create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh;
         czm_submesh, separator_interface, contact_pairs)
 end
 
+"""
+    create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh, options::CzmOptions)
+
+按算例选项构造力学网格。关闭内聚力时直接复用共享节点的分层网格；启用内聚力时
+按隔膜界面模式生成独立界面自由度。摩擦接触要求同时启用内聚力。
+"""
+function create_czm_mesh(czm_submesh::CzmSubmesh, thermal_mesh::Mesh, options::CzmOptions)
+    if options.enabled
+        return create_czm_mesh(czm_submesh, thermal_mesh; separator_interface=options.separator_interface)
+    end
+    options.separator_interface === :merged || throw(ArgumentError(
+        "czm.enabled=false requires separator_interface=:merged"))
+    bonded = czm_submesh.mesh_bonded
+    return CohesiveMesh(bonded.node, bonded.element, CohesiveElement[], czm_submesh)
+end
+
 function separator_contact_layers(submesh::CzmSubmesh, n_segments::Int)
     ne = size(submesh.mesh.element, 1)
     n_segments > 0 && ne % n_segments == 0 ||

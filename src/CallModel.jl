@@ -56,9 +56,9 @@ end
 # 积分：q = gs.x²·weight·detJ，c_bar = Σ q_gp·c_h(r_gp)/Σ q_gp = 1ᵀMc/1ᵀM1）。
 # 网格必须是 NE/PE 对应的 negative/positive particle 径向网格（Nrn/Nrp 决定），
 # 不得使用电极厚度坐标网格。
-function particle_volume_average(c::AbstractVector{Float64}, mesh::Mesh)
-    all(isfinite, c) || throw(ArgumentError("non-finite particle concentration"))
-    c_gs = vec(sum(mesh.gs.Ni .* c[mesh.element[mesh.gs.ele, :]], dims=2))
+function particle_volume_average(cs::AbstractVector{Float64}, mesh::Mesh)
+    all(isfinite, cs) || throw(ArgumentError("non-finite particle concentration"))
+    c_gs = vec(sum(mesh.gs.Ni .* cs[mesh.element[mesh.gs.ele, :]], dims=2))
     q = vec(mesh.gs.x).^2 .* mesh.gs.weight .* mesh.gs.detJ
     den = sum(q)
     isfinite(den) && den > 0 || throw(ArgumentError("invalid particle volume measure"))
@@ -67,16 +67,10 @@ function particle_volume_average(c::AbstractVector{Float64}, mesh::Mesh)
     return c_bar
 end
 
-function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi::String, mech::Union{Nothing,MechState})
+function solve_multispme_branches!(case, variables, yt, t, mech)
     mesh_th = case.mesh["thermal2D"]
     ne = size(mesh_th.element, 1)
     n_chem = case.index["SPMe chemical block length"]
-    nT = mesh_th.nlen
-    param = case.param
-    
-    # 唯一完整输出容器；电化学量由各单元真实结果填入。
-    variables = StandardVariables(case, 1)
-    
     # 1) 解析状态向量
     # 提取热场
     T_nodes = get_thermal_dofs(yt, case)
@@ -93,19 +87,34 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     T_e = ElementNodalMean(mesh_th, T_nodes)
     # 3) 分流求解（获取 I_e）
     # 使用与 SPMe 变量一致的电流无量纲尺度（param.scale.I_typ）
-    I_applied = case.opt.Current(t * case.param.scale.t0)
-    I_total = I_applied / case.param.scale.I_typ
+    I_app_A = case.opt.Current(t * case.param.scale.t0)
+    I_total = I_app_A / case.param.scale.I_typ
     
     # 结果电流沿用 I1C 尺度；分流方程使用上面的 I_typ 尺度。
-    variables["cell current"] = I_applied / case.param_dim.cell.I1C
+    variables["cell current"] = I_app_A / case.param_dim.cell.I1C
     variables["thermal2D temperature at nodes"] = T_nodes
     variables["thermal2D element area"] = areas
 
     t_branch_ns = time_ns()
     electrical = electrical_resistance_data(case, mech)
-    variables, I_e, Vc = solve_branch_currents(case, variables, t, I_total, areas, T_e, nothing;
+    variables, I_e, V_cell = solve_branch_currents(case, variables, t, I_total, areas, T_e, nothing;
         yt_chem=yt_chem, electrical=electrical)
     t_branch_s = (time_ns() - t_branch_ns) * 1e-9
+    variables["cell voltage"] = V_cell
+    return (; T_nodes, yt_chem, T_e, areas, I_e, V_cell, electrical, t_branch_s)
+end
+
+function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64;
+        jacobi::String, mech::Union{Nothing,MechState}, collect_output::Bool=true, output_fields=())
+    mesh_th = case.mesh["thermal2D"]
+    ne = size(mesh_th.element, 1)
+    variables = if collect_output
+        StandardVariables(case, 1)
+    else
+        allocate_thermal_source_components!(Dict{String,Union{Array{Float64},Float64}}(), ne, 1)
+    end
+    (; T_nodes, yt_chem, T_e, areas, I_e, V_cell, electrical, t_branch_s) =
+        solve_multispme_branches!(case, variables, yt, t, mech)
 
     # active_elements：电子连接且实际参与分流的支路索引。
     active_idx = findall(==(1.0), variables["thermal2D active_mask"])
@@ -142,9 +151,10 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
     # 6) 计算逐单元热源（调用 ThermalDistributed.jl 中的统一函数)
     t_thermal_ns = time_ns()
     t_czm_model_s = 0.0
-    record_czm_summary = case.opt.czm.enabled
+    record_czm_summary = collect_output && case.opt.czm.enabled
     record_czm_summary && (t_czm_ns = time_ns())
-    variables = compute_heat_sources(case, variables, variables_elems, I_e, T_e, areas; electrical=electrical)
+    variables = compute_heat_sources(case, variables, variables_elems, I_e, T_e, areas; electrical,
+        collect_output=collect_output || :heat_sources in output_fields)
     if record_czm_summary
         t_czm_model_s = (time_ns() - t_czm_ns) * 1e-9
         # 记录 CZM 摘要统计
@@ -164,7 +174,134 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
         variables["czm n_fractured"] = [Float64(stats.n_fractured)]
     end
 
-    # 保存辅助变量（用于调试）；M0：体积平均改用 NE/PE 对应 particle 径向网格
+    if collect_output
+        record_multispme_element_output!(case, variables, variables_elems)
+    end
+
+    # 7) 装配热学矩阵
+    MT, KT, FT = ThermalDistributed2D(case, variables)
+    # 统一时间尺度：电化学和热模型使用相同时间尺度 t0，时间比为 1
+    KT, FT = ThermalDistributed2D_BC(KT, FT, case, t)
+    t_thermal_s = (time_ns() - t_thermal_ns) * 1e-9
+
+    # 8) 全局拼装
+    M = blockdiag(M_chem, MT)
+    K = blockdiag(K_chem, KT)
+    F = [F_chem; FT]
+
+    V_electrochemical = [variables_elems[e]["cell voltage"] for e in 1:ne]
+    V_branch_terminal = check_multispme_local_voltages(variables, V_electrochemical, V_cell; collect_output)
+    y_phi = Float64[]
+
+    if !collect_output
+        selected_variables = Dict{String,Union{Array{Float64},Float64}}(
+            name => variables[name] for name in ("cell voltage", "cell current",
+                "thermal2D terminal voltage valid", "thermal2D Vsolve status")
+        )
+        if case.opt.czm.contact_resistance_enabled
+            for name in ("thermal2D positive contact damage used", "thermal2D negative contact damage used")
+                selected_variables[name] = variables[name]
+            end
+        end
+        # Export quantities from this exact operator when requested. Selected temperatures
+        # come directly from the accepted state in Results.
+        if :current_density in output_fields
+            for electrode in ("negative", "positive")
+                key = electrode * " electrode interfacial current density"
+                selected_variables[key] = [only(vars_e[key]) for vars_e in variables_elems]
+            end
+        end
+        if :electrochemistry in output_fields
+            soc_parameters_n = electrode_soc_parameters(case.param.NE, :negative)
+            soc_parameters_p = electrode_soc_parameters(case.param.PE, :positive)
+            mesh_np = case.mesh["negative particle"]
+            mesh_pp = case.mesh["positive particle"]
+            theta_n_vol = [particle_volume_average(vec(vars_e["negative particle lithium concentration"]), mesh_np)
+                for vars_e in variables_elems]
+            theta_p_vol = [particle_volume_average(vec(vars_e["positive particle lithium concentration"]), mesh_pp)
+                for vars_e in variables_elems]
+            soc_n = electrode_soc.(theta_n_vol, soc_parameters_n...)
+            soc_p = electrode_soc.(theta_p_vol, soc_parameters_p...)
+
+            key = "thermal2D element branch current"
+            selected_variables[key] = variables[key]
+            for electrode in ("negative", "positive")
+                surface = electrode * " particle surface lithium concentration"
+                selected_variables[surface] = [only(vars_e[surface]) for vars_e in variables_elems]
+            end
+            selected_variables["thermal2D element theta_n_vol"] = theta_n_vol
+            selected_variables["thermal2D element theta_p_vol"] = theta_p_vol
+            selected_variables["thermal2D element soc_n"] = soc_n
+            selected_variables["thermal2D element soc_p"] = soc_p
+        end
+        if :heat_sources in output_fields
+            for (key, value) in variables
+                startswith(key, "thermal2D q_") && (selected_variables[key] = value)
+            end
+        end
+        if :tab_heat_current in output_fields && case.opt.foil_collection_enabled && case.opt.cool_method == "tab"
+            for key in ("thermal2D positive tab currents", "thermal2D negative tab currents")
+                selected_variables[key] = variables[key]
+            end
+        end
+        return M, K, F, selected_variables, y_phi
+    end
+
+    variables["time"] = t
+    variables["temperature"] = thermal2D_volume_average_temperature(mesh_th, T_nodes)
+    variables["thermal2D temperature at nodes"] = T_nodes
+    variables["thermal2D electrochemical voltage"] = V_electrochemical
+    variables["thermal2D branch terminal voltage"] = V_branch_terminal
+    variables["timing branch solver [s]"] = t_branch_s
+    variables["timing spme solve [s]"] = t_spme_s
+    variables["timing thermal distributed [s]"] = t_thermal_s
+    variables["timing czm model [s]"] = t_czm_model_s
+    return M, K, F, variables, y_phi
+end
+
+function check_multispme_local_voltages(variables, V_electrochemical, V_cell; collect_output)
+    all(isfinite, V_electrochemical) || error("non-finite local electrochemical voltage")
+    V_branch_terminal = collect_output ? fill(NaN, length(V_electrochemical)) : nothing
+    active_mask = variables["thermal2D active_mask"]
+    collector_drop = variables["thermal2D collector voltage drop"]
+    contact_drop = variables["thermal2D contact voltage drop"]
+    residual = 0.0
+    for e in eachindex(V_electrochemical)
+        active_mask[e] == 1.0 || continue
+        # SPMe gives the local electrochemical voltage. Foil and contact drops
+        # apply at the branch terminal.
+        V_branch_terminal_local = V_electrochemical[e] - collector_drop[e] - contact_drop[e]
+        residual = max(residual, abs(V_branch_terminal_local - V_cell))
+        collect_output && (V_branch_terminal[e] = V_branch_terminal_local)
+    end
+    residual <= 1e-8 || error("MultiSPMe local voltage mismatch: residual=$residual")
+    return V_branch_terminal
+end
+
+function sample_multispme_terminal_voltage(case, yt, t, mech)
+    variables = Dict{String,Union{Array{Float64},Float64}}()
+    (; yt_chem, T_e, I_e, V_cell) = solve_multispme_branches!(case, variables, yt, t, mech)
+    # SPMe_variables and the optional particle mechanics produce the same
+    # local voltage used in assembly, before either diffusion operator is built.
+    local_variables = empty(variables)
+    V_electrochemical = Vector{Float64}(undef, length(yt_chem))
+    for e in eachindex(yt_chem)
+        SPMe_variables(case, yt_chem[e], t; I_app=I_e[e], T_e=T_e[e], workspace=local_variables)
+        if case.opt.mechanicalmodel == "full"
+            Mechanical(case, local_variables)
+        end
+        V_electrochemical[e] = local_variables["cell voltage"]
+    end
+    check_multispme_local_voltages(variables, V_electrochemical, V_cell; collect_output=false)
+    return V_cell, require_terminal_voltage(case, variables)
+end
+
+function record_multispme_element_output!(case, variables, variables_elems)
+    param = case.param
+    soc_parameters_n = electrode_soc_parameters(param.NE, :negative)
+    soc_parameters_p = electrode_soc_parameters(param.PE, :positive)
+    ne = length(variables_elems)
+    # 体积平均使用 NE/PE 对应的 particle 径向网格。
     mesh_np = case.mesh["negative particle"]
     mesh_pp = case.mesh["positive particle"]
     element_output_keys = SPMe_element_output_keys(case)
@@ -181,71 +318,36 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64; jacobi:
         end
         variables["thermal2D eta_n_e"][e] = vars_e["negative electrode overpotential"][1]
         variables["thermal2D eta_p_e"][e] = vars_e["positive electrode overpotential"][end]
-        cn_surf_e = vars_e["negative particle surface lithium concentration"][1]
-        cp_surf_e = vars_e["positive particle surface lithium concentration"][end]
-        variables["thermal2D dUdT_n_e"][e] = param.NE.dUdT(cn_surf_e)[1]
-        variables["thermal2D dUdT_p_e"][e] = param.PE.dUdT(cp_surf_e)[1]
-        csn_data = vars_e["negative particle lithium concentration"]
-        csp_data = vars_e["positive particle lithium concentration"]
+        csn_surf = vars_e["negative particle surface lithium concentration"][1]
+        csp_surf = vars_e["positive particle surface lithium concentration"][end]
+        variables["thermal2D dUdT_n_e"][e] = param.NE.dUdT(csn_surf)[1]
+        variables["thermal2D dUdT_p_e"][e] = param.PE.dUdT(csp_surf)[1]
+        cs_n = vars_e["negative particle lithium concentration"]
+        cs_p = vars_e["positive particle lithium concentration"]
         # M1（2026-10-12 用户裁决）：生产化学膨胀消费切换为 FE 球体积平均（1ᵀMc/1ᵀM1，
         # 与扩散质量装配同一积分；静置零通量时库存守恒、平均严格不变）。
         # 旧节点均值保留为有界诊断键（*_nodeavg）。
-        vol_n = particle_volume_average(vec(csn_data), mesh_np)
-        vol_p = particle_volume_average(vec(csp_data), mesh_pp)
-        variables["thermal2D element soc_n"][e] = vol_n
-        variables["thermal2D element soc_p"][e] = vol_p
-        variables["thermal2D element soc_n_vol"][e] = vol_n   # 同一正确值，不再各算一套
-        variables["thermal2D element soc_p_vol"][e] = vol_p
-        variables["thermal2D element soc_n_nodeavg"][e] = mean(vec(csn_data))
-        variables["thermal2D element soc_p_nodeavg"][e] = mean(vec(csp_data))
+        theta_n_vol = particle_volume_average(vec(cs_n), mesh_np)
+        theta_p_vol = particle_volume_average(vec(cs_p), mesh_pp)
+        soc_n = electrode_soc(theta_n_vol, soc_parameters_n...)
+        soc_p = electrode_soc(theta_p_vol, soc_parameters_p...)
+        theta_n_nodeavg = mean(vec(cs_n))
+        theta_p_nodeavg = mean(vec(cs_p))
+        variables["thermal2D element theta_n_vol"][e] = theta_n_vol
+        variables["thermal2D element theta_p_vol"][e] = theta_p_vol
+        variables["thermal2D element soc_n"][e] = soc_n
+        variables["thermal2D element soc_p"][e] = soc_p
+        variables["thermal2D element theta_n_nodeavg"][e] = theta_n_nodeavg
+        variables["thermal2D element theta_p_nodeavg"][e] = theta_p_nodeavg
     end
-    variables["thermal2D branch current ratio"] = I_e
-    
-    # 7) 装配热学矩阵
-    MT, KT, FT = ThermalDistributed2D(case, variables)
-    # 统一时间尺度：电化学和热模型使用相同时间尺度 t0，时间比为 1
-    KT, FT = ThermalDistributed2D_BC(KT, FT, case, t)
-    t_thermal_s = (time_ns() - t_thermal_ns) * 1e-9
-    
-    # 8) 全局拼装
-    M = blockdiag(M_chem, MT)
-    K = blockdiag(K_chem, KT)
-    F = [F_chem; FT]
-    
-    # 9) 合并 variables（保留关键全局信息）
-    # 电压取公共电压 Vc
-    variables["cell voltage"] = Vc
-    variables["time"] = t
-    variables["temperature"] = thermal2D_volume_average_temperature(case.mesh["thermal2D"], T_nodes)  # 体积平均温度
-    variables["thermal2D temperature at nodes"] = T_nodes
-
-    # 基础SPMe电压保留BV/体内项；独立金属与接触压降只在端口扣除。
-    V0 = [variables_elems[e]["cell voltage"] for e in 1:ne]
-    all(isfinite, V0) || error("non-finite local electrochemical voltage")
-    variables["thermal2D electrochemical voltage"] = V0
-    Vterminal = fill(NaN, ne)
-    if !isempty(active_idx)
-        for e in active_idx
-            Vterminal[e] = V0[e] - variables["thermal2D collector voltage drop"][e] -
-                variables["thermal2D contact voltage drop"][e]
-        end
-        residual = maximum(abs(Vterminal[e] - Vc) for e in active_idx)
-        residual <= 1e-8 || error("MultiSPMe local voltage mismatch: residual=$residual")
-    end
-    variables["thermal2D branch terminal voltage"] = Vterminal
-    variables["timing branch solver [s]"] = t_branch_s
-    variables["timing spme solve [s]"] = t_spme_s
-    variables["timing thermal distributed [s]"] = t_thermal_s
-    variables["timing czm model [s]"] = t_czm_model_s
-    
-    y_phi = Float64[]
-    
-    return M, K, F, variables, y_phi
+    return nothing
 end
-function CallModel(case::Case, yt::Array{Float64}, t::Float64; jacobi::String, mech::Union{Nothing,MechState}=nothing)
+
+function CallModel(case::Case, yt::Array{Float64}, t::Float64;
+        jacobi::String, mech::Union{Nothing,MechState}=nothing, collect_output::Bool=true, output_fields=())
     # 多SPMe模式：由 per_element_spme 控制，直接委托给 CallModel_MultiSPMe
     if case.opt.per_element_spme
-        return CallModel_MultiSPMe(case, yt, t; jacobi=jacobi,mech=mech)
+        return CallModel_MultiSPMe(case, yt, t; jacobi, mech, collect_output, output_fields)
     end
 
     # 单模型模式：与 main 分支逻辑一致
@@ -275,7 +377,7 @@ end
     copy_element_results(case, vars_e)
 
 从 workspace Dict 中保留逐单元输出及热源所需的结果。
-这些键均由 SPMe_variables / Mechanicaloutput 替换赋值，后续 workspace
+这些键均由 SPMe_variables / Mechanical 替换赋值，后续 workspace
 复用不会原位修改已保存数组；包括 full 模式真实颗粒应力结果。
 """
 function copy_element_results(case::Case, vars_e)

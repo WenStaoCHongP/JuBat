@@ -86,7 +86,7 @@ function PostProcessing(case::Case, variables::Dict{String, Union{Array{Float64}
         result["thermal2D Q_rev_NE [W/m3]"] = variables["thermal2D q_rev_ne"][:, 1:v] * case.param.scale.q
         result["thermal2D Q_ohm_s_NE [W/m3]"] = variables["thermal2D q_ohm_s_ne"][:, 1:v] * case.param.scale.q
         result["thermal2D Q_ohm_e_NE [W/m3]"] = variables["thermal2D q_ohm_e_ne"][:, 1:v] * case.param.scale.q
-        result["thermal2D Q_SP [W/m3]"] = variables["thermal2D q_sp"][:, 1:v] * case.param.scale.q
+        result["thermal2D Q_ohm_e_SP [W/m3]"] = variables["thermal2D q_ohm_e_sp"][:, 1:v] * case.param.scale.q
         result["thermal2D Q_rxn_PE [W/m3]"] = variables["thermal2D q_rxn_pe"][:, 1:v] * case.param.scale.q
         result["thermal2D Q_rev_PE [W/m3]"] = variables["thermal2D q_rev_pe"][:, 1:v] * case.param.scale.q
         result["thermal2D Q_ohm_s_PE [W/m3]"] = variables["thermal2D q_ohm_s_pe"][:, 1:v] * case.param.scale.q
@@ -95,7 +95,7 @@ function PostProcessing(case::Case, variables::Dict{String, Union{Array{Float64}
         result["thermal2D Q_NCC [W/m3]"] = variables["thermal2D q_ncc"][:, 1:v] * case.param.scale.q
         result["thermal2D Q_collector [W/m3]"] = variables["thermal2D q_collector"][:, 1:v] * case.param.scale.q
         result["thermal2D Q_contact [W/m3]"] = variables["thermal2D q_contact"][:, 1:v] * case.param.scale.q
-        result["thermal2D Q_EL [W/m3]"] = variables["thermal2D q_el"][:, 1:v] * case.param.scale.q
+        result["thermal2D Q_conc_EL [W/m3]"] = variables["thermal2D q_conc_el"][:, 1:v] * case.param.scale.q
         result["thermal2D Q_mix_NE [W/m3]"] = variables["thermal2D q_mix_ne"][:, 1:v] * case.param.scale.q
         result["thermal2D Q_mix_PE [W/m3]"] = variables["thermal2D q_mix_pe"][:, 1:v] * case.param.scale.q
 
@@ -127,16 +127,19 @@ function PostProcessing(case::Case, variables::Dict{String, Union{Array{Float64}
         result["total heat source [W]"] = total_heat * (case.param.scale.P_ref*case.param_dim.cell.width/case.param.scale.L)
 
         # ── 单元级变量（无量纲直传）──
-        for key in ["thermal2D branch current ratio", "thermal2D eta_n_e", "thermal2D eta_p_e",
-                    "thermal2D element soc_n", "thermal2D element soc_p",
-                    "thermal2D element soc_n_vol", "thermal2D element soc_p_vol",
-                    "thermal2D element soc_n_nodeavg", "thermal2D element soc_p_nodeavg",
-                    "thermal2D dUdT_n_e", "thermal2D dUdT_p_e"]
+        for key in ["thermal2D eta_n_e", "thermal2D eta_p_e", "thermal2D dUdT_n_e", "thermal2D dUdT_p_e"]
             result[key] = variables[key][:, 1:v]
         end
-        result["thermal2D element OCV"] = variables["thermal2D element OCV"][:, 1:v] * case.param.scale.phi
 
         if case.opt.per_element_spme
+            for key in ("thermal2D element normalized full-material current",
+                    "thermal2D element theta_n_vol", "thermal2D element theta_p_vol",
+                    "thermal2D element soc_n", "thermal2D element soc_p",
+                    "thermal2D element theta_n_nodeavg", "thermal2D element theta_p_nodeavg")
+                result[key] = variables[key][:, 1:v]
+            end
+            result["thermal2D element zero-current voltage [V]"] =
+                variables["thermal2D element zero-current voltage"][:, 1:v] * case.param.scale.phi
             result["thermal2D branch material fraction"] = variables["thermal2D branch material fraction"][:, 1:v]
             result["thermal2D element branch current [A]"] =
                 variables["thermal2D element branch current"][:, 1:v] * case.param.scale.I_typ
@@ -207,17 +210,21 @@ function PostProcessing(case::Case, variables::Dict{String, Union{Array{Float64}
         result["czm separation normal [m]"] = variables["czm separation normal"][:, 1:v] * case.param.scale.δ_czm
         result["czm separation tangent [m]"] = variables["czm separation tangent"][:, 1:v] * case.param.scale.δ_czm
         result["czm separation effective [m]"] = variables["czm separation effective"][:, 1:v] * case.param.scale.δ_czm
-        if haskey(variables, "diffusion stress xx")
-            result["diffusion stress xx [Pa]"] = variables["diffusion stress xx"][:, 1:v] * case.param.scale.σ_czm
-            result["diffusion stress yy [Pa]"] = variables["diffusion stress yy"][:, 1:v] * case.param.scale.σ_czm
-            result["diffusion stress xy [Pa]"] = variables["diffusion stress xy"][:, 1:v] * case.param.scale.σ_czm
-            result["diffusion stress vonMises [Pa]"] = variables["diffusion stress vonMises"][:, 1:v] * case.param.scale.σ_czm
-            if haskey(variables, "diffusion stress max vonMises")
-                result["diffusion stress max vonMises [Pa]"] =
-                    variables["diffusion stress max vonMises"][:, 1:v] * case.param.scale.σ_czm
-                result["equivalent plastic strain max [-]"] =
-                    variables["equivalent plastic strain max"][:, 1:v]
-            end
+    end
+    if uses_bonded_mechanics(case)
+        result["displacement x [m]"] = variables["displacement x"][:, 1:v] * case.param.scale.L
+        result["displacement y [m]"] = variables["displacement y"][:, 1:v] * case.param.scale.L
+    end
+    if has_macro_stress_output(case)
+        result["diffusion stress xx [Pa]"] = variables["diffusion stress xx"][:, 1:v] * case.param.scale.σ_czm
+        result["diffusion stress yy [Pa]"] = variables["diffusion stress yy"][:, 1:v] * case.param.scale.σ_czm
+        result["diffusion stress xy [Pa]"] = variables["diffusion stress xy"][:, 1:v] * case.param.scale.σ_czm
+        result["diffusion stress vonMises [Pa]"] = variables["diffusion stress vonMises"][:, 1:v] * case.param.scale.σ_czm
+        if case.opt.czm.enabled && case.opt.czm.j2_plasticity
+            result["diffusion stress max vonMises [Pa]"] =
+                variables["diffusion stress max vonMises"][:, 1:v] * case.param.scale.σ_czm
+            result["equivalent plastic strain max [-]"] =
+                variables["equivalent plastic strain max"][:, 1:v]
         end
     end
     return result

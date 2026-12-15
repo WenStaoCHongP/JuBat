@@ -109,28 +109,28 @@ function solve_tab_layout(case, submesh, groups, path)
     # Under constant applied current each interval assembly is evaluated at the accepted
     # left state. Pair its electrical/chemical values with that earlier time.
     recorded = result["cell voltage [V]"]
-    voltage = [recorded[2:end]; final["cell voltage"] * scale.phi]
+    V_cell_V = [recorded[2:end]; final["cell voltage"] * scale.phi]
     function aligned(history_key, assembly_key, factor)
         return hcat(result[history_key][:, 2:end], vec(final[assembly_key]) .* factor)
     end
-    branch = aligned("thermal2D element branch current [A]", "thermal2D element branch current", scale.I_typ)
-    sn = aligned("negative particle surface lithium concentration [mol/m^3]",
+    I_branch_A = aligned("thermal2D element branch current [A]", "thermal2D element branch current", scale.I_typ)
+    csn_surf = aligned("negative particle surface lithium concentration [mol/m^3]",
         "negative particle surface lithium concentration", scale.cn_max) ./ scale.cn_max
-    sp = aligned("positive particle surface lithium concentration [mol/m^3]",
+    csp_surf = aligned("positive particle surface lithium concentration [mol/m^3]",
         "positive particle surface lithium concentration", scale.cp_max) ./ scale.cp_max
-    all(x -> 0 < x < 1, sn) && all(x -> 0 < x < 1, sp) || error("表面化学计量比无效")
-    all(i -> isapprox(sum(@view branch[:, i]), current; atol=1e-8), eachindex(time)) ||
+    all(x -> 0 < x < 1, csn_surf) && all(x -> 0 < x < 1, csp_surf) || error("表面化学计量比无效")
+    all(i -> isapprox(sum(@view I_branch_A[:, i]), current; atol=1e-8), eachindex(time)) ||
         error("逐支路电流与外加电流不守恒")
-    avg_n_key, avg_p_key = "thermal2D element soc_n", "thermal2D element soc_p"
-    avg_n, avg_p = aligned(avg_n_key, avg_n_key, 1.0), aligned(avg_p_key, avg_p_key, 1.0)
+    theta_n_vol_key, theta_p_vol_key = "thermal2D element theta_n_vol", "thermal2D element theta_p_vol"
+    theta_n_vol, theta_p_vol = aligned(theta_n_vol_key, theta_n_vol_key, 1.0), aligned(theta_p_vol_key, theta_p_vol_key, 1.0)
     T = result["thermal2D temperature at nodes [K]"]
-    crossing = findfirst(i -> voltage[i] > p.cell.v_l >= voltage[i+1], 1:length(time)-1)
+    crossing = findfirst(i -> V_cell_V[i] > p.cell.v_l >= V_cell_V[i+1], 1:length(time)-1)
     cutoff = if crossing === nothing
         (missing, missing, missing)
     else
         i = crossing
-        (time[i], time[i+1], time[i] + (time[i+1] - time[i]) * (voltage[i] - p.cell.v_l) /
-            (voltage[i] - voltage[i+1]))
+        (time[i], time[i+1], time[i] + (time[i+1] - time[i]) * (V_cell_V[i] - p.cell.v_l) /
+            (V_cell_V[i] - V_cell_V[i+1]))
     end
 
     mkpath(path)
@@ -151,7 +151,7 @@ function solve_tab_layout(case, submesh, groups, path)
             std_T = sqrt(JuBat.IntV((Tg .- mean_T).^2, thermal) / volume)
             peak, hot_node = findmax(Ti)
             cooling = hA * sum(weights .* (Ti[nodes] .- p.cell.T_amb))
-            println(io, join((time[i], current, voltage[i], recorded[i], current * time[i] / 3600,
+            println(io, join((time[i], current, V_cell_V[i], recorded[i], current * time[i] / 3600,
                 minimum(Ti), mean_T, peak, std_T, hot_node, tab_heat, cooling), ','))
         end
     end
@@ -162,8 +162,8 @@ function solve_tab_layout(case, submesh, groups, path)
         ((time[i], j, T[j, i]) for i in eachindex(time) for j in axes(T, 1)))
     write_result_csv(joinpath(path, "electrochemistry.csv"),
         "time_s,thermal_element_id,branch_current_A,theta_n_surface,theta_p_surface,theta_n_volume_mean,theta_p_volume_mean",
-        ((time[i], e, branch[e, i], sn[e, i], sp[e, i], avg_n[e, i], avg_p[e, i])
-         for i in eachindex(time) for e in axes(branch, 1)))
+        ((time[i], e, I_branch_A[e, i], csn_surf[e, i], csp_surf[e, i], theta_n_vol[e, i], theta_p_vol[e, i])
+         for i in eachindex(time) for e in axes(I_branch_A, 1)))
 
     # Attach the mesh only for the standalone bonded solve, after electrothermal time integration.
     case.mesh["czm"] = JuBat.create_czm_mesh(submesh, thermal;
@@ -179,14 +179,14 @@ function solve_tab_layout(case, submesh, groups, path)
             println(disp_io, "time_s,bonded_node_id,ux_m,uy_m")
             for i in openings
                 load = Dict{String, Union{Array{Float64},Float64}}(
-                    "T_nodes" => T[:, i] ./ scale.T_ref, avg_n_key => avg_n[:, i], avg_p_key => avg_p[:, i])
+                    "T_nodes" => T[:, i] ./ scale.T_ref, theta_n_vol_key => theta_n_vol[:, i], theta_p_vol_key => theta_p_vol[:, i])
                 mech = JuBat.thermal_diffusion_stress_2D(case, load)
-                xx, yy, xy, vm = (mech["diffusion stress " * s * " [Pa]"] for s in ("xx", "yy", "xy", "vonMises"))
+                sigma_xx_Pa, sigma_yy_Pa, sigma_xy_Pa, sigma_vm_Pa = (mech["diffusion stress " * s * " [Pa]"] for s in ("xx", "yy", "xy", "vonMises"))
                 ux, uy = mech["displacement x [m]"], mech["displacement y [m]"]
-                all(isfinite, vm) && all(isfinite, ux) && all(isfinite, uy) || error("完美粘结解含非有限值")
-                for e in eachindex(vm)
+                all(isfinite, sigma_vm_Pa) && all(isfinite, ux) && all(isfinite, uy) || error("完美粘结解含非有限值")
+                for e in eachindex(sigma_vm_Pa)
                     println(stress_io, join((time[i], e, submesh.thermal_elem_map[e], submesh.material_type[e],
-                        xx[e], yy[e], xy[e], vm[e]), ','))
+                        sigma_xx_Pa[e], sigma_yy_Pa[e], sigma_xy_Pa[e], sigma_vm_Pa[e]), ','))
                 end
                 for n in eachindex(ux)
                     println(disp_io, join((time[i], n, ux[n], uy[n]), ','))
@@ -200,7 +200,7 @@ function solve_tab_layout(case, submesh, groups, path)
     mean_end = JuBat.IntV(final_gp_temperature, thermal) / volume
     std_end = sqrt(JuBat.IntV((final_gp_temperature .- mean_end).^2, thermal) / volume)
     return (; hA, tab_heat, ear_current, ear_heat, weights, time, T, termination=result["termination_reason"],
-        t_end=last(time), end_voltage=voltage[end], cutoff, mean_end, std_end, peak, peak_time=time[at[2]], hotspot_node=at[1])
+        t_end=last(time), end_voltage=V_cell_V[end], cutoff, mean_end, std_end, peak, peak_time=time[at[2]], hotspot_node=at[1])
 end
 
 function jellyroll_tab_position_scan(angles=[0.0, 10.5, 21.0, 31.5, 42.0];

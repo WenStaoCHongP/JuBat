@@ -46,28 +46,28 @@ end
 
 function phase_metrics(case,label,r)
     sr=r.solve_result
-    xx=sr["diffusion stress xx [Pa]"][:,end]
-    yy=sr["diffusion stress yy [Pa]"][:,end]
-    xy=sr["diffusion stress xy [Pa]"][:,end]
-    cm=case.mesh["czm"];hoop=Float64[];shear=Float64[]
+    sigma_xx_Pa=sr["diffusion stress xx [Pa]"][:,end]
+    sigma_yy_Pa=sr["diffusion stress yy [Pa]"][:,end]
+    sigma_xy_Pa=sr["diffusion stress xy [Pa]"][:,end]
+    cm=case.mesh["czm"];sigma_hoop_Pa=Float64[];sigma_r_theta_Pa=Float64[]
     for e in axes(cm.bulk_element,1)
         nodes=cm.bulk_element[e,:]
         x=mean(cm.node[nodes,1]);y=mean(cm.node[nodes,2]);r2=x*x+y*y
-        push!(hoop,(y*y*xx[e]-2x*y*xy[e]+x*x*yy[e])/r2)
-        push!(shear,(x*y*(yy[e]-xx[e])+(x*x-y*y)*xy[e])/r2)
+        push!(sigma_hoop_Pa,(y*y*sigma_xx_Pa[e]-2x*y*sigma_xy_Pa[e]+x*x*sigma_yy_Pa[e])/r2)
+        push!(sigma_r_theta_Pa,(x*y*(sigma_yy_Pa[e]-sigma_xx_Pa[e])+(x*x-y*y)*sigma_xy_Pa[e])/r2)
     end
     gp=r.final_state.mech.gp_damage_states
     gp === nothing && error("Completed gp_basic phase has no real GP history")
     # geo/J2 are off: this is recovered element stress history, not a J2 GP maximum.
-    vm=vec(sr["diffusion stress vonMises [Pa]"])
-    first_valid=findfirst(isfinite,vm)
+    sigma_vm_Pa=vec(sr["diffusion stress vonMises [Pa]"])
+    first_valid=findfirst(isfinite,sigma_vm_Pa)
     first_valid===nothing && error("No committed stress history")
-    all(isnan,@view vm[1:first_valid-1]) || error("Invalid leading stress history")
-    all(isfinite,@view vm[first_valid:end]) || error("Nonfinite committed stress history")
+    all(isnan,@view sigma_vm_Pa[1:first_valid-1]) || error("Invalid leading stress history")
+    all(isfinite,@view sigma_vm_Pa[first_valid:end]) || error("Nonfinite committed stress history")
     return (label,r.t_start,r.t_end,r.duration,r.V_start,r.V_end,isfinite(r.V_start),isfinite(r.V_end),r.capacity,
         sr["termination_reason"],r.T_max,r.T_mean_end,r.D_max,r.D_mean,
         maximum(s.D for s in gp),maximum(s.D_visc for s in gp),count(s->s.fractured,gp),
-        minimum(hoop),maximum(hoop),minimum(shear),maximum(shear),maximum(@view vm[first_valid:end]),length(sr["time [s]"]))
+        minimum(sigma_hoop_Pa),maximum(sigma_hoop_Pa),minimum(sigma_r_theta_Pa),maximum(sigma_r_theta_Pa),maximum(@view sigma_vm_Pa[first_valid:end]),length(sr["time [s]"]))
 end
 
 function main()

@@ -77,7 +77,7 @@ function summarize_tab_charge(outdir, casedir, reason, accepted_time, cfg)
         [Row(Tuple(split(line, ','))) for line in eachline(io)]
     end
     time, voltage, current, capacity = (parse.(Float64, getproperty.(rows, col)) for col in
-        (:time_s, :voltage_V, :current_A, :charge_Ah))
+        (:time_s, :accepted_terminal_voltage_V, :current_A, :charge_Ah))
     first(time) == 0 && all(>(0), diff(time)) && last(time) == accepted_time ||
         error("历史时刻与已接受充电状态不匹配")
     all(i -> isapprox(i, cfg.current_A; atol=1e-10, rtol=0), current) &&

@@ -94,16 +94,16 @@ function ThermalLumped(case::Case, variables::Dict{String, Union{Array{Float64},
     T = variables["temperature"][1]
     MT = param.cell.mass * param.cell.heat_Q * ones(1,1)    
     if case.opt.model == "SPM" 
-        I_app = variables["cell current"]
+        I_app_1C = variables["cell current"]
         eta_n = variables["negative electrode overpotential"][1]
         eta_p = variables["positive electrode overpotential"][end]
         csn_surf = variables["negative particle surface lithium concentration"][1]
         csp_surf = variables["positive particle surface lithium concentration"][end]
         Q_ohm = 0
-        Q_rxn = abs(I_app * (eta_p - eta_n) ) # reaction heat is always positive
-        Q_rev = -I_app * T * (param.PE.dUdT(csp_surf) - param.NE.dUdT(csn_surf))
+        Q_rxn = abs(I_app_1C * (eta_p - eta_n) ) # reaction heat is always positive
+        Q_rev = -I_app_1C * T * (param.PE.dUdT(csp_surf) - param.NE.dUdT(csn_surf))
     elseif case.opt.model == "SPMe"
-        I_app = variables["cell current"]
+        I_app_1C = variables["cell current"]
         eta_n = variables["negative electrode overpotential"][1]
         eta_p = variables["positive electrode overpotential"][end]
         csn_surf = variables["negative particle surface lithium concentration"][1]
@@ -122,16 +122,16 @@ function ThermalLumped(case::Case, variables::Dict{String, Union{Array{Float64},
         kappa_ne_av = IntV(kappa_ne_gs, mesh_ne) / param.NE.thickness
         kappa_pe_av = IntV(kappa_pe_gs, mesh_pe) / param.PE.thickness
         kappa_sp_av = IntV(kappa_sp_gs, mesh_sp) / param.SP.thickness
-        dphi_S = I_app / 3 * (param.NE.thickness / sig_n_eff + param.PE.thickness / sig_p_eff)
+        dphi_S = I_app_1C / 3 * (param.NE.thickness / sig_n_eff + param.PE.thickness / sig_p_eff)
         R_EL = param.NE.thickness / (3.0 * kappa_ne_av) + param.SP.thickness / kappa_sp_av + param.PE.thickness / (3.0 * kappa_pe_av)
-        csn_av = IntV(ce_n_gs, mesh_ne) / param.NE.thickness
-        csp_av = IntV(ce_p_gs, mesh_pe) / param.PE.thickness
+        ce_n_av = IntV(ce_n_gs, mesh_ne) / param.NE.thickness
+        ce_p_av = IntV(ce_p_gs, mesh_pe) / param.PE.thickness
         # Evaluate the transference number at the concentration used for linearization.
         tplus = param.EL.tplus(param.EL.ce0, T)
-        dphi_e = 2.0 * T * (1 - tplus) * (csp_av - csn_av) / param.EL.ce0 - I_app * R_EL - dphi_S
-        Q_ohm = -I_app * dphi_e
-        Q_rxn = abs(I_app * (eta_p - eta_n) ) # reaction heat is always positive
-        Q_rev = -I_app * T * (param.PE.dUdT(csp_surf) - param.NE.dUdT(csn_surf))
+        dphi_e = 2.0 * T * (1 - tplus) * (ce_p_av - ce_n_av) / param.EL.ce0 - I_app_1C * R_EL - dphi_S
+        Q_ohm = -I_app_1C * dphi_e
+        Q_rxn = abs(I_app_1C * (eta_p - eta_n) ) # reaction heat is always positive
+        Q_rev = -I_app_1C * T * (param.PE.dUdT(csp_surf) - param.NE.dUdT(csn_surf))
     else
         eta_n_gs = variables["negative electrode overpotential at Gauss point"]
         eta_p_gs = variables["positive electrode overpotential at Gauss point"]

@@ -35,7 +35,8 @@ else
     end
     cr = only(result.cycle_results)
     phase_results = [getproperty(cr, Symbol(p)) for p in phases]
-    cycle_result = (capacity=only(result.capacity_discharge), damage=only(result.D_max), temperature=only(result.T_max))
+    cycle_result = (capacity=only(result.capacity_discharge), damage=only(result.D_max), temperature=only(result.T_max),
+        efficiency_pct=only(result.coulombic_efficiency), soh_fraction=only(result.soh))
     mesh = (mechanical=case.mesh["czm"], thermal=case.mesh["thermal2D"])
     scale = case.param.scale
     serialize(evidence, (; dir, phase_results, cycle_result, mesh, scale))
@@ -57,6 +58,12 @@ function rows_by_step(name)
 end
 
 @testset failfast=true "Real four-phase CSV timeline and values: $mode / $tag" begin
+    @test readline(joinpath(dir, "mechanical_steps.csv")) ==
+        "cycle,phase,step,time_s,phase_time_s,mechanical_dt_s,method,czm_model,plasticity_enabled,converged,iterations,residual_norm,mechanics_initialized,D_max,D_max_GP,D_visc_GP_max,bulk_element_max_von_Mises_Pa"
+    @test readline(joinpath(dir, "phase_summary.csv")) ==
+        "cycle_idx,phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,V_start_valid,V_end_valid,capacity_Ah,terminated_by,T_max_K,T_mean_end_K,D_max,D_mean,dD_max"
+    @test readline(joinpath(dir, "cycle_summary.csv")) ==
+        "cycle_idx,capacity_charge_Ah,capacity_discharge_Ah,coulombic_efficiency_pct,D_max,D_mean,n_fractured,T_max_K,soh_fraction"
     steps = rows("mechanical_steps.csv")
     @test getproperty.(steps, :step) == 0:length(steps)-1
     @test first(steps).phase == first(phases)
@@ -68,6 +75,8 @@ end
     @test getproperty.(ps, :t_start_s)[2:end] == getproperty.(ps, :t_end_s)[1:end-1]
     cs = only(rows("cycle_summary.csv"))
     @test near(cs.capacity_discharge_Ah, cycle_result.capacity)
+    @test near(cs.coulombic_efficiency_pct, cycle_result.efficiency_pct)
+    @test near(cs.soh_fraction, cycle_result.soh_fraction)
     @test near(cs.D_max, cycle_result.damage)
     @test near(cs.T_max_K, cycle_result.temperature)
 
@@ -130,8 +139,9 @@ end
     @test length(rows("element_map.csv")) == length(mesh.mechanical.cohesive_elements)
 
     if mode == "czm_cycling"
+        @test readline(joinpath(dir, "element_currents.csv")) == "cycle,phase,time_s,elem_id,normalized_full_material_current"
         for (filename,key,id,value) in (("node_temperature.csv","thermal2D temperature at nodes [K]",:node_id,:T_K),
-                                        ("element_currents.csv","thermal2D branch current ratio",:elem_id,:q_e))
+                                        ("element_currents.csv","thermal2D element normalized full-material current",:elem_id,:normalized_full_material_current))
             actual = rows(filename)
             offset = 0
             for (label,ph) in zip(phases,phase_results)
@@ -151,11 +161,11 @@ end
         @test sort!(collect(keys(strain))) == 0:expected_step-1
         for step in steps
             u = reduce(vcat, ([r.ux_m/scale.L,r.uy_m/scale.L] for r in displacement[step.step]))
-            xx, yy, xy = JuBat.recover_bulk_strain(cm.node, cm.bulk_element, u)
-            @test length(strain[step.step]) == length(xx)
+            eps_xx, eps_yy, gam_xy = JuBat.recover_bulk_strain(cm.node, cm.bulk_element, u)
+            @test length(strain[step.step]) == length(eps_xx)
             for (j,r) in enumerate(strain[step.step])
                 @test (r.cycle,r.phase,r.step,r.time_s,r.elem_id) == (1,step.phase,step.step,step.time_s,j)
-                @test near(r.eps_xx,xx[j]) && near(r.eps_yy,yy[j]) && near(r.gam_xy,xy[j])
+                @test near(r.eps_xx,eps_xx[j]) && near(r.eps_yy,eps_yy[j]) && near(r.gam_xy,gam_xy[j])
             end
         end
     else
@@ -169,7 +179,8 @@ end
         ts = ph.t_start .+ vec(ph.solve_result["time [s]"])
         k = only(findall(==(selected.time_s), ts))
         @test all(near.(getproperty.(rows("cloud_temperature.csv"), :T_K), ph.solve_result["thermal2D temperature at nodes [K]"][:,k]))
-        @test all(near.(getproperty.(rows("cloud_current.csv"), :q_e), ph.solve_result["thermal2D branch current ratio"][:,k]))
+        @test readline(joinpath(dir, "cloud_current.csv")) == "elem_id,normalized_full_material_current"
+        @test all(near.(getproperty.(rows("cloud_current.csv"), :normalized_full_material_current), ph.solve_result["thermal2D element normalized full-material current"][:,k]))
         @test length(rows("mesh_nodes.csv")) == mesh.thermal.nlen
         @test length(rows("mesh_elements.csv")) == size(mesh.thermal.element,1)
         @test !isempty(rows("tab_nodes.csv"))

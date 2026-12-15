@@ -1,7 +1,7 @@
 function SPM(case::Case, yt::Array{Float64}, t::Float64; jacobi::String)
     variables = SPM_variables(case, yt, t)
     if case.opt.mechanicalmodel == "full"
-        variables = Mechanicaloutput(case,variables)
+        variables = Mechanical(case,variables)
         theta_Mn = variables["negative particle stress coupling diffusion coefficient"][1]
         theta_Mp = variables["positive particle stress coupling diffusion coefficient"][1]
     else
@@ -64,12 +64,12 @@ function SPM_variables(case::Case, yt::Array{Float64}, t::Float64)
     else
         T = only(yt[case.index["temperature"]])
     end
-    cn_surf = variables["negative particle surface lithium concentration"]
-    cp_surf = variables["positive particle surface lithium concentration"]
-    u_n = param.NE.U(cn_surf) .+ (T .- param.cell.T0) * param.NE.dUdT(cn_surf)
-    u_p = param.PE.U(cp_surf) .+ (T .- param.cell.T0) * param.PE.dUdT(cp_surf)
-    j0_n =  param.NE.k * Arrhenius(param.NE.Eac_k, T, param.cell.T0) * sqrt.(cn_surf .* param.EL.ce0 .* abs.(1.0 .- cn_surf))
-    j0_p =  param.PE.k * Arrhenius(param.PE.Eac_k, T, param.cell.T0) * sqrt.(cp_surf .* param.EL.ce0 .* abs.(1.0 .- cp_surf))
+    csn_surf = variables["negative particle surface lithium concentration"]
+    csp_surf = variables["positive particle surface lithium concentration"]
+    u_n = param.NE.U(csn_surf) .+ (T .- param.cell.T0) * param.NE.dUdT(csn_surf)
+    u_p = param.PE.U(csp_surf) .+ (T .- param.cell.T0) * param.PE.dUdT(csp_surf)
+    j0_n =  param.NE.k * Arrhenius(param.NE.Eac_k, T, param.cell.T0) * sqrt.(csn_surf .* param.EL.ce0 .* abs.(1.0 .- csn_surf))
+    j0_p =  param.PE.k * Arrhenius(param.PE.Eac_k, T, param.cell.T0) * sqrt.(csp_surf .* param.EL.ce0 .* abs.(1.0 .- csp_surf))
     eta_n = 2 * T .* asinh.(j_n / 2.0 ./ j0_n)
     eta_p = 2 * T .* asinh.(j_p / 2.0 ./ j0_p)
     V_cell = u_p - u_n + eta_p - eta_n 

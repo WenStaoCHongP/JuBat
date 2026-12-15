@@ -131,7 +131,7 @@ function main()
         "thermal2D Q_rev_NE [W/m3]",
         "thermal2D Q_ohm_s_NE [W/m3]",
         "thermal2D Q_ohm_e_NE [W/m3]",
-        "thermal2D Q_SP [W/m3]",
+        "thermal2D Q_ohm_e_SP [W/m3]",
         "thermal2D Q_rxn_PE [W/m3]",
         "thermal2D Q_rev_PE [W/m3]",
         "thermal2D Q_ohm_s_PE [W/m3]",
@@ -266,7 +266,7 @@ function main()
     isdir(out_dir) || mkpath(out_dir)
     out_csv = joinpath(out_dir, "thermal_error_breakdown.csv")
     open(out_csv, "w") do io
-        println(io, "time_s,T_jubat_vol_K,T_pybamm_interp_K,P_internal_W,P_boundary_outer_W,P_boundary_surface_W,P_boundary_total_W,P_net_jubat_W,P_net_pybamm_equiv_W,P_Q_rxn_NE_W,P_Q_rev_NE_W,P_Q_ohm_s_NE_W,P_Q_ohm_e_NE_W,P_Q_SP_W,P_Q_rxn_PE_W,P_Q_rev_PE_W,P_Q_ohm_s_PE_W,P_Q_ohm_e_PE_W,P_Q_PCC_W,P_Q_NCC_W")
+        println(io, "time_s,T_jubat_vol_K,T_pybamm_interp_K,P_internal_W,P_boundary_outer_W,P_boundary_surface_W,P_boundary_total_W,P_net_jubat_W,P_net_pybamm_equiv_W,P_Q_rxn_NE_W,P_Q_rev_NE_W,P_Q_ohm_s_NE_W,P_Q_ohm_e_NE_W,P_Q_ohm_e_SP_W,P_Q_rxn_PE_W,P_Q_rev_PE_W,P_Q_ohm_s_PE_W,P_Q_ohm_e_PE_W,P_Q_PCC_W,P_Q_NCC_W")
         @inbounds for k in 1:nstep
             @printf(io, "%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g\n",
                 t[k], T_vol[k], T_ref_on_t[k], P_internal[k], P_boundary_outer[k], P_boundary_surface[k],
@@ -275,7 +275,7 @@ function main()
                 P_components["thermal2D Q_rev_NE [W/m3]"][k],
                 P_components["thermal2D Q_ohm_s_NE [W/m3]"][k],
                 P_components["thermal2D Q_ohm_e_NE [W/m3]"][k],
-                P_components["thermal2D Q_SP [W/m3]"][k],
+                P_components["thermal2D Q_ohm_e_SP [W/m3]"][k],
                 P_components["thermal2D Q_rxn_PE [W/m3]"][k],
                 P_components["thermal2D Q_rev_PE [W/m3]"][k],
                 P_components["thermal2D Q_ohm_s_PE [W/m3]"][k],
@@ -303,7 +303,7 @@ function main()
     plot!(p3, t, P_components["thermal2D Q_rxn_PE [W/m3]"], label="Q_rxn_PE", linewidth=2)
     plot!(p3, t, P_components["thermal2D Q_ohm_e_NE [W/m3]"], label="Q_ohm_e_NE", linewidth=2)
     plot!(p3, t, P_components["thermal2D Q_ohm_e_PE [W/m3]"], label="Q_ohm_e_PE", linewidth=2)
-    plot!(p3, t, P_components["thermal2D Q_SP [W/m3]"], label="Q_SP", linewidth=2)
+    plot!(p3, t, P_components["thermal2D Q_ohm_e_SP [W/m3]"], label="Q_ohm_e_SP", linewidth=2)
     savefig(p3, joinpath(out_dir, "thermal_error_component_breakdown.png"))
 
     println("已写出: output/thermal_error_power_breakdown.png")

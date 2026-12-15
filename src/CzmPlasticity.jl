@@ -23,7 +23,7 @@ PlasticState() = PlasticState(
     (0.0, 0.0, 0.0), 0.0, (NaN, NaN, NaN), NaN)
 
 """
-    foil_params_of(param, mt) -> (σ_y, H)
+    foil_params_of(param, mt) -> (sigma_y, H)
 
 箔塑性屈服/硬化参数（Batch 3，`/σ_czm` 归一）。弹性模量/泊松比不在此取——
 统一走 `moduli_of(param, mt)`：`param_dim.PCC.E/NCC.E`以Pa给定，
@@ -43,19 +43,19 @@ plane_stress_C(E::Float64, ν::Float64) =
     E / (1.0 - ν^2) * [1.0 ν 0.0; ν 1.0 0.0; 0.0 0.0 (1.0 - ν) / 2.0]
 
 """
-    qbar(σ) -> σ̄（σ33≡0 的 J2 等效应力：σ̄² = σ11²+σ22²−σ11σ22+3σ12²）
+    qbar(sigma) -> σ̄（σ33≡0 的 J2 等效应力：σ̄² = σ11²+σ22²−σ11σ22+3σ12²）
 """
-qbar(σ) =
-    sqrt(σ[1]^2 + σ[2]^2 - σ[1] * σ[2] + 3 * σ[3]^2)
+qbar(sigma) =
+    sqrt(sigma[1]^2 + sigma[2]^2 - sigma[1] * sigma[2] + 3 * sigma[3]^2)
 
 """von Mises 等效应力对静水应力平移不变，减去 σ_zz I 后复用平面公式。"""
-qbar(σ, σ_zz) = qbar((σ[1] - σ_zz, σ[2] - σ_zz, σ[3]))
+qbar(sigma, sigma_zz) = qbar((sigma[1] - sigma_zz, sigma[2] - sigma_zz, sigma[3]))
 
 const _A_PS = [1.0 -0.5 0.0; -0.5 1.0 0.0; 0.0 0.0 3.0]  # σ̄ = sqrt(σᵀAσ)
 const _I4 = Matrix{Float64}(I, 4, 4)  # 一致切线 J⁻¹ 提取用，避免每 GP 构造
 
 """
-    return_mapping_plane_stress(e_mech, C, σ_y, H, eps_p, κ) -> (σ, C_ep, Δeps_p, Δκ)
+    return_mapping_plane_stress(e_mech, C, sigma_y, H, eps_p, kappa) -> (σ, C_ep, Δeps_p, Δκ)
 
 平面应力一致 J2 返回映射（关联流动、各向同性线性硬化 σ_y+Hκ）。
 
@@ -66,39 +66,40 @@ const _I4 = Matrix{Float64}(I, 4, 4)  # 一致切线 J⁻¹ 提取用，避免�
 - 一致切线：收敛系统线性化 `J[dσ;dΔγ] = −∂R/∂e·de`，`∂R₁․₃/∂e = −C` ⟹
   `C_ep = dσ/de = (J⁻¹)[1:3,1:3]·C`（算法一致性切线，有限差分可精确复现）。
 """
-function return_mapping_plane_stress(e_mech, C::Matrix{Float64}, σ_y::Float64,
-                                     H::Float64, eps_p::NTuple{3, Float64}, κ::Float64;
+function return_mapping_plane_stress(e_mech, C::Matrix{Float64}, sigma_y::Float64,
+                                     H::Float64, eps_p::NTuple{3, Float64}, kappa::Float64;
                                      max_iter::Int=50, tol::Float64=1e-12)
     max_iter > 0 || throw(ArgumentError("return_mapping_plane_stress: max_iter must be positive, got $max_iter"))
     isfinite(tol) && tol > 0.0 || throw(ArgumentError(
         "return_mapping_plane_stress: tol must be finite and positive, got $tol"))
-    0.0 < σ_y < Inf && 0.0 <= H < Inf || throw(ArgumentError(
-        "return_mapping_plane_stress: requires finite σ_y > 0 and H ≥ 0, got σ_y=$σ_y, H=$H"))
+    0.0 < sigma_y < Inf && 0.0 <= H < Inf || throw(ArgumentError(
+        "return_mapping_plane_stress: requires finite σ_y > 0 and H ≥ 0, got σ_y=$sigma_y, H=$H"))
     e_trial = [e_mech[1] - eps_p[1], e_mech[2] - eps_p[2], e_mech[3] - eps_p[3]]
-    σ = C * e_trial
-    q_trial = qbar(σ)
-    yield_level = σ_y + H * κ
+    sigma_trial = C * e_trial
+    q_trial = qbar(sigma_trial)
+    yield_level = sigma_y + H * kappa
     f = q_trial - yield_level
     yield_scale = max(q_trial, abs(yield_level))
     if yield_scale == 0.0 || f ≤ tol * yield_scale
-        return σ, C, (0.0, 0.0, 0.0), 0.0
+        return sigma_trial, C, (0.0, 0.0, 0.0), 0.0
     end
 
     G = C[3, 3]
     Δγ0 = f / (3.0 * G + H)
-    x = [σ[1], σ[2], σ[3], Δγ0]
+    x = [sigma_trial[1], sigma_trial[2], sigma_trial[3], Δγ0]
     J = zeros(4, 4)
     converged = false
     final_residual = Inf
     iterations = 0
     for iter in 1:max_iter
         iterations = iter
-        σ1, σ2, σ3, Δγ = x
+        sigma_xx, sigma_yy, sigma_xy, Δγ = x
         q = qbar(@view x[1:3])
         q > 1e-300 || error("return_mapping_plane_stress: σ̄→0 in plastic step (invalid state)")
-        n = (_A_PS * [σ1, σ2, σ3]) / q
+        n = (_A_PS * [sigma_xx, sigma_yy, sigma_xy]) / q
         σhat = C * (e_trial .- Δγ .* n)
-        R = [σ1 - σhat[1], σ2 - σhat[2], σ3 - σhat[3], q - σ_y - H * (κ + Δγ)]
+        R = [sigma_xx - σhat[1], sigma_yy - σhat[2], sigma_xy - σhat[3],
+             q - sigma_y - H * (kappa + Δγ)]
         Dn = (_A_PS - n * n') / q
         J[1:3, 1:3] .= (Δγ .* (C * Dn)) + I
         J[1:3, 4] .= C * n
@@ -106,7 +107,7 @@ function return_mapping_plane_stress(e_mech, C::Matrix{Float64}, σ_y::Float64,
         J[4, 4] = -H
         δ = -(J \ R)
         x .+= δ
-        residual_scale = max(1.0, norm(x[1:3], Inf), abs(σ_y + H * (κ + x[4])))
+        residual_scale = max(1.0, norm(x[1:3], Inf), abs(sigma_y + H * (kappa + x[4])))
         increment_scale = max(1.0, norm(x, Inf))
         if norm(R, Inf) <= tol * residual_scale && norm(δ, Inf) <= tol * increment_scale
             converged = true
@@ -120,9 +121,9 @@ function return_mapping_plane_stress(e_mech, C::Matrix{Float64}, σ_y::Float64,
     n = (_A_PS * σn) / q
     σhat = C * (e_trial .- Δγ .* n)
     R_final = [σn[1] - σhat[1], σn[2] - σhat[2], σn[3] - σhat[3],
-               q - σ_y - H * (κ + Δγ)]
+               q - sigma_y - H * (kappa + Δγ)]
     final_residual = norm(R_final, Inf)
-    residual_scale = max(1.0, norm(σn, Inf), abs(σ_y + H * (κ + Δγ)))
+    residual_scale = max(1.0, norm(σn, Inf), abs(sigma_y + H * (kappa + Δγ)))
     relative_residual = final_residual / residual_scale
     all(isfinite, R_final) || error(
         "return_mapping_plane_stress: non-finite residual after $iterations iterations")
@@ -145,16 +146,16 @@ function return_mapping_plane_stress(e_mech, C::Matrix{Float64}, σ_y::Float64,
 end
 
 """
-    return_mapping_plane_strain(e_mech, eps0, C, σ_y, H, eps_p, κ)
+    return_mapping_plane_strain(e_mech, eps0, C, sigma_y, H, eps_p, kappa)
 
 三维 J2 径向返回，约束 `E33 = 0`，本征应变为每向 `eps0`。
 返回面内应力、轴向应力、面内一致切线和塑性增量。应力度量取决于输入应变的运动学约定。
 """
 function return_mapping_plane_strain(e_mech, eps0, C::Matrix{Float64},
-                                     σ_y::Float64, H::Float64,
-                                     eps_p::NTuple{3, Float64}, κ::Float64)
-    0.0 < σ_y < Inf && 0.0 <= H < Inf || throw(ArgumentError(
-        "return_mapping_plane_strain: requires finite σ_y > 0 and H ≥ 0, got σ_y=$σ_y, H=$H"))
+                                     sigma_y::Float64, H::Float64,
+                                     eps_p::NTuple{3, Float64}, kappa::Float64)
+    0.0 < sigma_y < Inf && 0.0 <= H < Inf || throw(ArgumentError(
+        "return_mapping_plane_strain: requires finite σ_y > 0 and H ≥ 0, got σ_y=$sigma_y, H=$H"))
     λ, G = C[1, 2], C[3, 3]
     K = λ + 2.0 * G / 3.0
     e11 = e_mech[1] - eps_p[1]
@@ -169,7 +170,7 @@ function return_mapping_plane_strain(e_mech, eps0, C::Matrix{Float64},
     s33 = 2.0 * G * (e33 - mean_e)
     s12 = G * γ12
     q_trial = qbar((s11, s22, s12), s33)
-    yield_level = σ_y + H * κ
+    yield_level = sigma_y + H * kappa
     isfinite(q_trial) && 0.0 < yield_level < Inf ||
         error("return_mapping_plane_strain: invalid trial equivalent stress or yield stress")
     if q_trial <= yield_level
@@ -179,7 +180,7 @@ function return_mapping_plane_strain(e_mech, eps0, C::Matrix{Float64},
     plastic_modulus = 3.0 * G + H
     0.0 < plastic_modulus < Inf ||
         error("return_mapping_plane_strain: invalid plastic modulus")
-    Δκ = (q_trial - yield_level) / plastic_modulus
+    delta_kappa = (q_trial - yield_level) / plastic_modulus
     slope = (3.0 * G / plastic_modulus) * (yield_level / q_trial)
     β = H / plastic_modulus + slope
     direction = [s11 / q_trial, s22 / q_trial, s12 / q_trial]
@@ -189,8 +190,8 @@ function return_mapping_plane_strain(e_mech, eps0, C::Matrix{Float64},
     C_ep[1:2, 1:2] .+= (1.0 - β) * K
     C_ep .-= (3.0 * G * slope) .* (direction * direction')
     all(isfinite, C_ep) || error("return_mapping_plane_strain: non-finite tangent")
-    Δeps_p = (1.5 * Δκ * direction[1], 1.5 * Δκ * direction[2], 3.0 * Δκ * direction[3])
-    return (p + β * s11, p + β * s22, β * s12), p + β * s33, C_ep, Δeps_p, Δκ
+    Δeps_p = (1.5 * delta_kappa * direction[1], 1.5 * delta_kappa * direction[2], 3.0 * delta_kappa * direction[3])
+    return (p + β * s11, p + β * s22, β * s12), p + β * s33, C_ep, Δeps_p, delta_kappa
 end
 
 """
@@ -253,9 +254,9 @@ end
 """小变形应变产生的面内和轴向应力直接作为 Cauchy 应力保存。"""
 function small_strain_material_point_response(strain, D_mat, eps0, committed::PlasticState;
                                               plastic_params, plane_assumption::Symbol)
-    stress, sigma_zz, C_ep, eps_p_new, kappa_new = material_point_update(
+    sigma_inplane, sigma_zz, C_ep, eps_p_new, kappa_new = material_point_update(
         strain, D_mat, eps0, committed, plastic_params, plane_assumption)
-    sigma = (stress[1], stress[2], stress[3])
+    sigma = (sigma_inplane[1], sigma_inplane[2], sigma_inplane[3])
     all(isfinite, sigma) && isfinite(sigma_zz) ||
         error("small_strain_material_point_response: non-finite Cauchy stress")
     trial = PlasticState(eps_p_new, kappa_new, sigma, sigma_zz)

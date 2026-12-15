@@ -9,7 +9,7 @@ from pathlib import Path
 
 PREFIX = "cycle,phase,step,time_s,phase_time_s,mechanical_dt_s"
 MECHANICAL = {
-    "mechanical_steps.csv": "method,czm_model,plasticity_enabled,converged,iterations,residual_norm,mechanics_initialized,D_max,D_max_GP,D_visc_GP_max,bulk_max_von_Mises_Pa",
+    "mechanical_steps.csv": "method,czm_model,plasticity_enabled,converged,iterations,residual_norm,mechanics_initialized,D_max,D_max_GP,D_visc_GP_max,bulk_element_max_von_Mises_Pa",
     "displacement.csv": "node,ux_m,uy_m",
     "bulk_stress.csv": "element,sigma_xx_Pa,sigma_yy_Pa,sigma_xy_Pa,von_Mises_Pa",
     "cohesive_damage.csv": "element,D,D_visc,fractured,separation_n_m,separation_t_m,traction_n_Pa,traction_t_Pa,delta_max_n_m,delta_max_t_m,delta_max_eff_m,accumulated_damage",
@@ -17,24 +17,30 @@ MECHANICAL = {
     "bulk_plastic_history.csv": "bulk_elem_id,gp_id,kappa",
 }
 SCHEMAS = {
-    "cycle_summary.csv": "cycle_idx,capacity_charge_Ah,capacity_discharge_Ah,coulombic_efficiency,D_max,D_mean,n_fractured,T_max_K,soh",
+    "cycle_summary.csv": "cycle_idx,capacity_charge_Ah,capacity_discharge_Ah,coulombic_efficiency_pct,D_max,D_mean,n_fractured,T_max_K,soh_fraction",
     "phase_summary.csv": "cycle_idx,phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,V_start_valid,V_end_valid,capacity_Ah,terminated_by,T_max_K,T_mean_end_K,D_max,D_mean,dD_max",
     "element_map.csv": "elem_id,interface,x_m,y_m",
-    "element_currents.csv": "cycle,phase,time_s,elem_id,q_e",
+    "element_currents.csv": "cycle,phase,time_s,elem_id,normalized_full_material_current",
     "element_strain.csv": "cycle,phase,step,time_s,elem_id,eps_xx,eps_yy,gam_xy",
     "node_temperature.csv": "cycle,phase,time_s,node_id,T_K",
     "mesh_elements.csv": "elem_id,n1,n2,n3,n4",
     "mesh_nodes.csv": "node_id,x_m,y_m",
     "tab_nodes.csv": "polarity,group_idx,node_id",
-    "cloud_current.csv": "elem_id,q_e",
+    "cloud_current.csv": "elem_id,normalized_full_material_current",
     "cloud_damage.csv": "coh_id,D",
     "cloud_temperature.csv": "node_id,T_K",
     "case_manifest.csv": "key,value",
     **{name: f"{PREFIX},{columns}" for name, columns in MECHANICAL.items()},
 }
+LEGACY_COLUMNS = {
+    "mechanical_steps.csv": {"bulk_max_von_Mises_Pa": "bulk_element_max_von_Mises_Pa"},
+    "cycle_summary.csv": {"coulombic_efficiency": "coulombic_efficiency_pct", "soh": "soh_fraction"},
+    "element_currents.csv": {"q_e": "normalized_full_material_current"},
+    "cloud_current.csv": {"q_e": "normalized_full_material_current"},
+}
 TEXT = {"phase", "terminated_by", "interface", "polarity", "czm_model", "method"}
 BOOL = {"fractured", "plasticity_enabled", "mechanics_initialized", "converged", "V_start_valid", "V_end_valid"}
-OPTIONAL_STRESS = {"D_max_GP", "D_visc_GP_max", "bulk_max_von_Mises_Pa"}
+OPTIONAL_STRESS = {"D_max_GP", "D_visc_GP_max", "bulk_element_max_von_Mises_Pa"}
 RESPONSE = {"separation_n_m", "separation_t_m", "traction_n_Pa", "traction_t_Pa"}
 NO_ONSET = {"t_init_s", "init_x_m", "init_y_m"}
 MANIFEST_TEXT = {"group", "phase_sel", "phase_init", "status"}
@@ -73,8 +79,10 @@ def iter_rows(path, *, steps=None):
         steps = accepted_steps(path.parent)
     with path.open(encoding="utf-8-sig", newline="") as f:
         reader = csv.reader(complete_lines(f) if name in MECHANICAL else f)
-        header = next(reader, [])
-        require(header == SCHEMAS[name].split(","), path, f"unexpected schema {header}")
+        original_header = next(reader, [])
+        aliases = LEGACY_COLUMNS.get(name, {})
+        header = [aliases.get(label, label) for label in original_header]
+        require(header == SCHEMAS[name].split(","), path, f"unexpected schema {original_header}")
         for line, row in enumerate(reader, 2):
             where = f"{path}:{line}"
             if steps is not None and len(row) > 2 and row[2].isdigit() and int(row[2]) >= len(steps):
@@ -186,7 +194,7 @@ def validate_run(directory):
                 physical_rows = not ids or step["plasticity_enabled"] == "true"
                 require(physical_rows and (ids or not required), path, f"J2 states disagree with step {i}")
             else:
-                indicators = {"cohesive_gp_history.csv": "D_max_GP", "bulk_stress.csv": "bulk_max_von_Mises_Pa"}
+                indicators = {"cohesive_gp_history.csv": "D_max_GP", "bulk_stress.csv": "bulk_element_max_von_Mises_Pa"}
                 required = bool(step[indicators[file]]) if file in indicators else True
                 require(bool(ids) == required, path, f"field coverage disagrees with step {i}")
         require(group is None, path, "extra step group")

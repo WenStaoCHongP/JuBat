@@ -38,26 +38,46 @@ function state_concentration_variance(case::Case, y_state)
     return var(cs_n), var(cs_p)
 end
 
-function PostProcessPhase!(result::PhaseResult, case::Case, solve_result::Dict,
-        initial_state::Union{NamedTuple,Nothing}, D_max_init::Float64, D_mean_init::Float64)
-    final_state = result.final_state
-    time_hist = solve_result["time [s]"]
-    voltage_hist = solve_result["cell voltage [V]"]
-    duration = final_state.t_global - result.t_start
-    result.t_end = result.t_start + duration
-    result.duration = duration
-    result.V_start = voltage_hist[1]
-    result.V_end = voltage_hist[end]
-
+# The lightweight path observes the same points and quantities as PostProcessing.
+function phase_step_statistics(case, y, assembly, t)
+    T_ref = case.param_dim.scale.T_ref
     if case.opt.thermalmodel == "distributed2D"
-        T_nodes_K = solve_result["thermal2D final temperature at nodes [K]"]
-        result.T_max = maximum(solve_result["thermal2D temperature [K]"])
-        result.T_mean_end = mean(T_nodes_K)
+        T_nodes = get_thermal_dofs(y, case)
+        T_max = maximum(ElementNodalMean(case.mesh["thermal2D"], T_nodes) .* T_ref)
+        T_mean = mean(T_nodes .* T_ref)
     else
-        T_hist_K = solve_result["temperature [K]"]
-        result.T_max = maximum(T_hist_K)
-        result.T_mean_end = T_hist_K[end]
+        T_max = T_mean = assembly["temperature"] * T_ref
     end
+    return (; time_s=t*case.param.scale.t0, I_app_A=assembly["cell current"]*case.param_dim.cell.I1C,
+        T_max, T_mean)
+end
+
+function phase_history_statistics(case, solve_result)
+    time_s = solve_result["time [s]"]
+    V_cell_V = solve_result["cell voltage [V]"]
+    I_app_A = solve_result["cell current [A]"]
+    capacity = sum((0.5*(abs(I_app_A[k-1])+abs(I_app_A[k]))*(time_s[k]-time_s[k-1])/3600.0
+        for k in 2:length(time_s)); init=0.0)
+    if case.opt.thermalmodel == "distributed2D"
+        T_max = maximum(solve_result["thermal2D temperature [K]"])
+        T_mean_end = mean(solve_result["thermal2D final temperature at nodes [K]"])
+    else
+        temperature = solve_result["temperature [K]"]
+        T_max, T_mean_end = maximum(temperature), temperature[end]
+    end
+    return (; V_start=V_cell_V[1], V_end=V_cell_V[end], capacity, T_max, T_mean_end,
+        termination_reason=solve_result["termination_reason"])
+end
+
+function apply_phase_statistics!(result::PhaseResult, statistics, D_max_init::Float64, D_mean_init::Float64)
+    final_state = result.final_state
+    result.duration = final_state.t_global - result.t_start
+    result.t_end = result.t_start + result.duration
+    result.V_start = statistics.V_start
+    result.V_end = statistics.V_end
+    result.capacity = statistics.capacity
+    result.T_max = statistics.T_max
+    result.T_mean_end = statistics.T_mean_end
 
     mech = final_state.mech
     if mech === nothing
@@ -69,15 +89,17 @@ function PostProcessPhase!(result::PhaseResult, case::Case, solve_result::Dict,
         result.D_mean = stats.mean_D
     end
     result.ΔD_max = result.D_max - D_max_init
+    result.terminated_by = phase_termination_symbol(statistics.termination_reason)
+    return nothing
+end
 
-    result.terminated_by = phase_termination_symbol(solve_result["termination_reason"])
-    current_A = solve_result["cell current [A]"]
-    result.capacity = sum((0.5*(abs(current_A[k-1])+abs(current_A[k]))*(time_hist[k]-time_hist[k-1])/3600.0 for k in 2:length(time_hist)); init=0.0)
-
+function PostProcessPhase!(result::PhaseResult, case::Case, solve_result::Dict,
+        initial_state::Union{NamedTuple,Nothing}, D_max_init::Float64, D_mean_init::Float64)
+    apply_phase_statistics!(result, phase_history_statistics(case, solve_result), D_max_init, D_mean_init)
     if result.phase_type == PHASE_REST
         initial_state === nothing && error("REST post-processing requires an initial state")
         y_start = initial_state.y
-        y_end = final_state.y
+        y_end = result.final_state.y
         cs_n_init_var, cs_p_init_var = state_concentration_variance(case, y_start)
         cs_n_final_var, cs_p_final_var = state_concentration_variance(case, y_end)
         cs_relaxation_n = cs_n_init_var > 1e-12 ? 100.0 * (1.0 - cs_n_final_var / cs_n_init_var) : 0.0
@@ -88,6 +110,13 @@ function PostProcessPhase!(result::PhaseResult, case::Case, solve_result::Dict,
     end
 
     return nothing
+end
+
+function phase_csv_summary(cycle, phase, result)
+    return (cycle=cycle, phase=phase, t_start_s=result.t_start, t_end_s=result.t_end,
+        duration_s=result.duration, V_start_V=result.V_start, V_end_V=result.V_end,
+        capacity_Ah=result.capacity, T_max_K=result.T_max, T_mean_end_K=result.T_mean_end,
+        D_max=result.D_max, D_mean=result.D_mean, delta_D_max=result.ΔD_max, terminated_by=result.terminated_by)
 end
 
 function PostProcessCycle!(cycle_result::CycleResult, mech::Union{MechState,Nothing})

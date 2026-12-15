@@ -9,7 +9,7 @@ mode in ("reference", "candidate", "checks") || error("expected reference, candi
 include(joinpath(source_root, "src", "JuBat.jl"))
 using .JuBat
 
-function output_case(; multi, mechanics)
+function output_case(; multi, mechanics, parameter_set="Jellyroll")
     opt = JuBat.Option(model="SPMe", Nn=3, Ns=2, Np=3, Nrn=4, Nrp=5,
         thermalmodel=multi ? "distributed2D" : "lumped",
         thermal_enabled=true, per_element_spme=multi, mechanicalmodel=mechanics)
@@ -17,7 +17,7 @@ function output_case(; multi, mechanics)
     opt.time = [0.0, 0.03]; opt.dt = [0.01, 0.01]; opt.dtType = "constant"
     opt.jacobi = "update"; opt.cool_method = "surface"
     opt.czm.enabled = false
-    c = JuBat.SetCase(JuBat.ChooseCell("Jellyroll"), opt)
+    c = JuBat.SetCase(JuBat.ChooseCell(parameter_set), opt)
     if multi
         md = JuBat.jellyroll_collector_seed_mesh(c.param; nθ=8, gsorder=2)
         c = JuBat.setup_thermal2D_mesh(c, md)
@@ -46,10 +46,29 @@ function scientific_result(result)
     Dict(k => v for (k,v) in result if !startswith(k, "timing ") || k == "timing CallModel calls")
 end
 
-const GLOBAL_KEYS = ("cell voltage", "cell current", "temperature", "thermal2D branch current ratio",
-    "thermal2D element branch current", "thermal2D electrochemical voltage",
+const ELECTRODE_STATE_KEYS = (
+    "thermal2D element theta_n_vol", "thermal2D element theta_p_vol",
+    "thermal2D element soc_n", "thermal2D element soc_p",
+    "thermal2D element theta_n_nodeavg", "thermal2D element theta_p_nodeavg")
+const RETIRED_ELECTRODE_STATE_KEYS = (
+    "thermal2D element soc_n_vol", "thermal2D element soc_p_vol",
+    "thermal2D element soc_n_nodeavg", "thermal2D element soc_p_nodeavg")
+const GLOBAL_KEYS = ("cell voltage", "cell current", "temperature", "thermal2D element normalized full-material current",
+    "thermal2D element branch current", "thermal2D electrochemical voltage", "thermal2D element zero-current voltage",
     "thermal2D temperature at nodes", "heat_source_fields", "total heat source",
-    "thermal2D element soc_n", "thermal2D element soc_p")
+    ELECTRODE_STATE_KEYS...)
+
+function expected_particle_average(mesh, cs)
+    gs = mesh.gs
+    numerator, volume = 0.0, 0.0
+    for g in eachindex(gs.ele)
+        weight = gs.weight[g] * gs.detJ[g] * gs.x[g]^2
+        value = dot(gs.Ni[g, :], cs[mesh.element[gs.ele[g], :]])
+        numerator += weight * value
+        volume += weight
+    end
+    return numerator / volume
+end
 
 function check_element_outputs(c, y, vars, hist, column)
     ne = size(c.mesh["thermal2D"].element, 1)
@@ -59,10 +78,16 @@ function check_element_outputs(c, y, vars, hist, column)
     for e in 1:ne
         local_y = JuBat.extract_element_state(y,e,c)
         _,_,_,local_vars = JuBat.SPMe(c, local_y, 0.0; e=e,
-            I_e=vars["thermal2D branch current ratio"][e], T_e=temperatures[e],
+            I_e=vars["thermal2D element normalized full-material current"][e], T_e=temperatures[e],
             workspace=JuBat.create_element_workspace(c))
         # Compare actual per-branch results, including full-mode stress correction.
-        for electrode in ("negative", "positive")
+        for (electrode, label, material) in (("negative", "n", c.param.NE), ("positive", "p", c.param.PE))
+            cs = local_y[c.index[electrode * " particle lithium concentration"]]
+            theta_vol = expected_particle_average(c.mesh[electrode * " particle"], cs)
+            soc = (theta_vol - material.theta_0) / (material.theta_100 - material.theta_0)
+            @test vars["thermal2D element theta_" * label * "_vol"][e] ≈ theta_vol rtol=32eps(Float64)
+            @test vars["thermal2D element soc_" * label][e] ≈ soc atol=32eps(Float64)
+            @test vars["thermal2D element theta_" * label * "_nodeavg"][e] == mean(cs)
             for suffix in ("particle surface lithium concentration", "electrode overpotential",
                            "electrode exchange current density", "electrode interfacial current density",
                            "electrode open circuit potential")
@@ -79,6 +104,16 @@ function check_element_outputs(c, y, vars, hist, column)
         end
     end
     output = JuBat.PostProcessing(c,hist,column)
+    for key in (ELECTRODE_STATE_KEYS..., "thermal2D element normalized full-material current")
+        @test hist[key][:,column] == vec(vars[key])
+        @test output[key][:,column] == vec(vars[key])
+    end
+    key = "thermal2D element zero-current voltage"
+    @test hist[key][:,column] == vec(vars[key])
+    @test output[key * " [V]"][:,column] == vec(vars[key]) .* c.param.scale.phi
+    for dictionary in (vars, hist, output)
+        @test all(key -> !haskey(dictionary, key), RETIRED_ELECTRODE_STATE_KEYS)
+    end
     for (key, mesh_key, scale) in (
         ("negative particle lithium concentration", "negative particle", c.param.scale.cn_max),
         ("positive particle lithium concentration", "positive particle", c.param.scale.cp_max),
@@ -128,6 +163,16 @@ reference = mode == "candidate" ? deserialize(reference_file) : Dict{String,Any}
                 JuBat.Variable_update!(hist,vars,step;debug_coupling=true)
                 output = check_element_outputs(c,y,vars,hist,step)
                 if step == 1
+                    _, _, _, selected, _ = JuBat.CallModel(c, y, 0.0; jacobi="update",
+                        mech=nothing, collect_output=false, output_fields=(:electrochemistry,))
+                    _, _, _, minimal, _ = JuBat.CallModel(c, y, 0.0; jacobi="update",
+                        mech=nothing, collect_output=false)
+                    for key in ELECTRODE_STATE_KEYS[1:4]
+                        @test vec(selected[key]) == vec(vars[key])
+                    end
+                    @test all(key -> !haskey(selected, key), ELECTRODE_STATE_KEYS[5:6])
+                    @test all(key -> !haskey(selected, key), RETIRED_ELECTRODE_STATE_KEYS)
+                    @test all(key -> !haskey(minimal, key), ELECTRODE_STATE_KEYS)
                     first_column = copy(output["negative particle lithium concentration [mol/m^3]"][:,:,1])
                 else
                     @test output["negative particle lithium concentration [mol/m^3]"][:,:,1] == first_column
@@ -173,6 +218,62 @@ reference = mode == "candidate" ? deserialize(reference_file) : Dict{String,Any}
                 end
             end
         end
+    end
+end
+
+if mode != "reference"
+    @testset "Electrode SOC endpoints and initialization" begin
+        c = output_case(; multi=true, mechanics="none", parameter_set="Jellyroll_pyecn")
+        ne = size(c.mesh["thermal2D"].element, 1)
+        nelem_dofs = c.index["SPMe chemical block length"]
+        init_temperature = c.param.cell.T0
+        cs0 = (c.param.NE.cs0, c.param.PE.cs0)
+        ne_key = "negative particle lithium concentration"
+        pe_key = "positive particle lithium concentration"
+        el_key = "electrolyte lithium concentration"
+        t_key = "thermal2D temperature"
+        y0 = JuBat.ModelInitialisation_MultiSPMe(c)
+        first_chem = vcat(fill(cs0[1], length(c.index[ne_key])),
+                         fill(cs0[2], length(c.index[pe_key])),
+                         fill(c.param.EL.ce0, length(c.index[el_key])))
+        @test y0[1:(ne * nelem_dofs)] == repeat(first_chem, ne)
+        @test all(==(init_temperature), y0[c.index[t_key]])
+        custom_chem = copy(first_chem)
+        custom_chem[1] *= 0.99
+        c.opt.y0 = custom_chem
+        @test JuBat.ModelInitialisation_MultiSPMe(c)[1:(ne * nelem_dofs)] == repeat(custom_chem, ne)
+        c.opt.y0 = Float64[]
+
+        targets = fill(0.65, ne)
+        targets[1:3] = [0.0, 0.65, 1.0]
+        y = JuBat.ModelInitialisation_MultiSPMe(c; initial_soc_distribution=targets)
+        for (e, target) in enumerate(targets[1:3])
+            theta_n_expected = c.param.NE.theta_0 + target * (c.param.NE.theta_100 - c.param.NE.theta_0)
+            theta_p_expected = c.param.PE.theta_0 - target * (c.param.PE.theta_0 - c.param.PE.theta_100)
+            local_y = JuBat.extract_element_state(y, e, c)
+            @test all(==(theta_n_expected), local_y[c.index[ne_key]])
+            @test all(==(theta_p_expected), local_y[c.index[pe_key]])
+            @test JuBat.compute_cs0_from_soc(c.param_dim, target) ==
+                (theta_n_expected * c.param_dim.NE.cs_max, theta_p_expected * c.param_dim.PE.cs_max)
+        end
+        @test all(==(init_temperature), y[c.index[t_key]])
+        @test (c.param.NE.cs0, c.param.PE.cs0) == cs0
+
+        targets[1:3] = [0.55, 0.65, 0.60]
+        interior = JuBat.ModelInitialisation_MultiSPMe(c; initial_soc_distribution=targets)
+        # The endpoint states above are checked only in y. This case uses interior states in BV.
+        _, _, _, selected, _ = JuBat.CallModel(c, interior, 0.0; jacobi="update", mech=nothing,
+            collect_output=false, output_fields=(:electrochemistry,))
+        @test selected["thermal2D element soc_n"] ≈ targets atol=32eps(Float64)
+        @test selected["thermal2D element soc_p"] ≈ targets atol=32eps(Float64)
+        @test selected["thermal2D element theta_n_vol"][2] > selected["thermal2D element theta_n_vol"][1]
+        @test selected["thermal2D element theta_p_vol"][2] < selected["thermal2D element theta_p_vol"][1]
+        @test_throws DimensionMismatch JuBat.ModelInitialisation_MultiSPMe(c; initial_soc_distribution=targets[2:end])
+        targets[1] = NaN
+        @test_throws ArgumentError JuBat.ModelInitialisation_MultiSPMe(c; initial_soc_distribution=targets)
+        @test_throws ArgumentError JuBat.electrode_soc_parameters(JuBat.Electrode(), :negative)
+        @test_throws ArgumentError JuBat.electrode_soc_parameters(JuBat.Electrode(theta_0=NaN, theta_100=0.4), :positive)
+        @test_throws ArgumentError JuBat.electrode_soc_parameters(JuBat.Electrode(theta_0=-floatmax(), theta_100=floatmax()), :negative)
     end
 end
 

@@ -185,7 +185,7 @@ function main()
 
     open(joinpath(outdir, "tab_case_matrix.csv"), "w") do io
         println(io, "case,group,n_pos,theta_pos_over_pi,W_mm,L_mm,pos_tab_nodes,neg_tab_nodes,",
-            "T_max_K,T_mean_end_K,D_max,D_mean,pcc_D_gt0,ncc_D_gt0,n_fractured,",
+            "T_max_K,T_mean_end_K,D_max,D_mean,pcc_count_D_gt_1e_minus_8,ncc_count_D_gt_1e_minus_8,n_fractured,",
             "capacity_discharge_Ah,status,wall_s,note")
         for s in summaries
             println(io, join((
@@ -216,8 +216,8 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
         phase_times=(discharge=1800.0, rest1=600.0, charge=1800.0, rest2=600.0), dt_cycle=[1.0, 10.0],
         pcc_interface=(pcc_strength_Pa, 2.4e16, 50.6), ncc_interface=(7.82e6, 1.2e16, 12.4),
         negative_angles=nothing, contact_resistance=false, foil_collection=false,
-        foil_negative_return=:tab, initial_soc=0.65, param_dim=JuBat.ChooseCell(cell_type))
-    casedir = joinpath(outdir, "case$(tc.id)")
+        foil_negative_return=:tab, initial_soc=0.65, param_dim=JuBat.ChooseCell(cell_type),
+        casedir=joinpath(outdir, "case$(tc.id)"), configure_czm! = identity)
     mkpath(casedir)
     println("\n" * "-"^78)
     @printf("[Case %d / %s] n_pos=%d, θ_pos/π=[%s], W=%.1fmm, L=%.4fmm（%s）\n",
@@ -306,20 +306,23 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
     )
 
     # 2. 案例 + 网格（几何与极耳无关 → 首工况构建后复用）
+    configure_czm!(opt.czm)
     case = JuBat.SetCase(param_dim, opt)
     if mesh_data === nothing
         mesh_data = JuBat.jellyroll_collector_seed_mesh(case.param; nθ=n_theta, czm_enabled=true, gsorder=2)
     end
     case = JuBat.setup_thermal2D_mesh(case, mesh_data)
     mesh_th = case.mesh["thermal2D"]
-    case.mesh["czm"] = JuBat.create_czm_mesh(mesh_data.czm_submesh, mesh_th;
-        separator_interface=case.opt.czm.separator_interface)
-    case.mesh["mechanical boundary nodes"] = (
-        bonded=JuBat.mechanical_boundary_nodes(mesh_data.czm_submesh.mesh_bonded,
-            mesh_data.czm_submesh.mesh_bonded.element, mesh_data.czm_submesh, case.param),
-        czm=JuBat.mechanical_boundary_nodes(case.mesh["czm"],
-            case.mesh["czm"].bulk_element, mesh_data.czm_submesh, case.param),
-    )
+    submesh = mesh_data.czm_submesh
+    mesh_mech = JuBat.create_czm_mesh(submesh, mesh_th, case.opt.czm)
+    case.mesh["czm"] = mesh_mech
+    bonded = JuBat.mechanical_boundary_nodes(submesh.mesh_bonded, submesh.mesh_bonded.element, submesh, case.param)
+    if case.opt.czm.enabled
+        czm = JuBat.mechanical_boundary_nodes(mesh_mech, mesh_mech.bulk_element, submesh, case.param)
+        case.mesh["mechanical boundary nodes"] = (; bonded, czm)
+    else
+        case.mesh["mechanical boundary nodes"] = (; bonded)
+    end
     mechanical_seed=JuBat.MechState(case.mesh["czm"])
     return (; case, mesh_data, mechanical_seed, cycle_opt, casedir, initial_soc)
 end
@@ -378,28 +381,7 @@ function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
         @printf("  OK: 墙钟 %.1f s ｜ T_max=%.2f K ｜ D_max=%.3e（PCC %d / NCC %d 损伤）｜ 放电 %.3f Ah\n",
             wall_s, result.T_max[k], result.D_max[k], pcc_dmg, ncc_dmg, result.capacity_discharge[k])
 
-        open(joinpath(casedir, "cycle_summary.csv"), "w") do io
-            println(io, "cycle_idx,capacity_charge_Ah,capacity_discharge_Ah,coulombic_efficiency,D_max,D_mean,n_fractured,T_max_K,soh")
-            for c in eachindex(result.cycle_idx)
-                println(io, join((
-                    result.cycle_idx[c], result.capacity_charge[c], result.capacity_discharge[c],
-                    result.coulombic_efficiency[c], result.D_max[c], result.D_mean[c],
-                    result.n_fractured[c], result.T_max[c], result.soh[c]), ","))
-            end
-        end
-        open(joinpath(casedir, "phase_summary.csv"), "w") do io
-            println(io, "cycle_idx,phase,t_start_s,t_end_s,duration_s,V_start_V,V_end_V,V_start_valid,V_end_valid,capacity_Ah,terminated_by,T_max_K,T_mean_end_K,D_max,D_mean,dD_max")
-            for cr in result.cycle_results
-                for (label, ph) in (("discharge", cr.discharge), ("rest1", cr.rest1),
-                                    ("charge", cr.charge), ("rest2", cr.rest2))
-                    ph === nothing && continue
-                    println(io, join((
-                        cr.cycle_idx, label, ph.t_start, ph.t_end, ph.duration,
-                        ph.V_start, ph.V_end, isfinite(ph.V_start), isfinite(ph.V_end), ph.capacity, string(ph.terminated_by),
-                        ph.T_max, ph.T_mean_end, ph.D_max, ph.D_mean, ph.ΔD_max), ","))
-                end
-            end
-        end
+        JuBat.write_cycle_summary_csv(casedir, result)
         # Select the damage field from the complete accepted-step table.
         steps = completed_mechanical_steps(casedir)
         if length(steps) > 1
@@ -458,12 +440,12 @@ function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
             ph = cycling_csv_phases(result)[(selected.cycle, selected.phase)]
             sr = ph.solve_result
             raw_T = sr["thermal2D temperature at nodes [K]"]
-            raw_I = sr["thermal2D branch current ratio"]
-            size(raw_T, 2) == size(raw_I, 2) || throw(DimensionMismatch("cloud field times differ"))
+            I_e_history = sr["thermal2D element normalized full-material current"]
+            size(raw_T, 2) == size(I_e_history, 2) || throw(DimensionMismatch("cloud field times differ"))
             tvec = cycling_csv_times(ph, size(raw_T, 2))
             k_sel = only(findall(==(t_sel), tvec))
             node_T = raw_T[:, k_sel]
-            elem_I = raw_I[:, k_sel]
+            I_e = I_e_history[:, k_sel]
             open(joinpath(casedir, "cloud_damage.csv"), "w") do io
                 println(io, "coh_id,D")
                 for j in eachindex(D_sel)
@@ -477,9 +459,9 @@ function run_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
                 end
             end
             open(joinpath(casedir, "cloud_current.csv"), "w") do io
-                println(io, "elem_id,q_e")
-                for e in eachindex(elem_I)
-                    println(io, "$e,$(elem_I[e])")
+                println(io, "elem_id,normalized_full_material_current")
+                for e in eachindex(I_e)
+                    println(io, "$e,$(I_e[e])")
                 end
             end
             open(joinpath(casedir, "case_manifest.csv"), "w") do io

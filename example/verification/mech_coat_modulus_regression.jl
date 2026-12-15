@@ -124,8 +124,8 @@ nelems = size(thermal_mesh.element, 1)
 # 注意：函数内部读取归一化 T_nodes 与归一化 param.cell.T0 比较，
 # 因此零扰动情景需用归一化温度（case.param.cell.T0），而非物理温度。
 variables["T_nodes"] = fill(case.param.cell.T0, nnodes)
-variables["thermal2D element soc_n"] = fill(case.param.NE.cs0, nelems)
-variables["thermal2D element soc_p"] = fill(case.param.PE.cs0, nelems)
+variables["thermal2D element theta_n_vol"] = fill(case.param.NE.cs0, nelems)
+variables["thermal2D element theta_p_vol"] = fill(case.param.PE.cs0, nelems)
 
 new_vars = JuBat.thermal_diffusion_stress_2D(case, variables)
 

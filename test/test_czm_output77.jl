@@ -224,7 +224,7 @@ end
         @test [row[col] for row in long] ≈ values
     end
     bulk=output77_rows(out,"bulk_stress")
-    @test [r.von_Mises_Pa for r in bulk] ≈ stress.vonMises.*scale.σ_czm
+    @test [r.von_Mises_Pa for r in bulk] ≈ stress.sigma_vm.*scale.σ_czm
     gp=output77_rows(out,"cohesive_gp_history")
     accepted=f.ms.gp_damage_states
     @test [(r.element,r.gp) for r in gp] == [(e,g) for e in axes(accepted,1) for g in axes(accepted,2)]
@@ -251,8 +251,8 @@ end
     other_rule=deepcopy(f)
     other_rule.ms.gp_damage_states=[JuBat.DamageState() for _ in eachindex(f.ms.damage_states), _ in 1:3]
     @test_throws DimensionMismatch output77_prepare(other_rule)
-    @test_throws DimensionMismatch output77_prepare(f;stress=(;stress...,xx=Float64[]))
-    @test_throws ArgumentError output77_prepare(f;stress=(;stress...,xx=fill(NaN,length(stress.xx))))
+    @test_throws DimensionMismatch output77_prepare(f;stress=(;stress...,sigma_xx=Float64[]))
+    @test_throws ArgumentError output77_prepare(f;stress=(;stress...,sigma_xx=fill(NaN,length(stress.sigma_xx))))
 end
 
 @testset "77 Solve CSV records every accepted interval in physical seconds" begin

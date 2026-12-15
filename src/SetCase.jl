@@ -1,3 +1,12 @@
+function validate_electrical_contact_options(opt::Option)
+    opt.czm.contact_resistance_enabled || return nothing
+    opt.czm.enabled || throw(ArgumentError(
+        "electrical contact resistance requires czm.enabled=true and cohesive damage history"))
+    opt.model == "SPMe" && opt.per_element_spme && opt.thermalmodel == "distributed2D" ||
+        throw(ArgumentError("electrical contact requires SPMe + per_element_spme + distributed2D"))
+    return nothing
+end
+
 function SetCase(param_dim::Params, opt::Option, y0::Array=[])
     """
     A function to set up the case study
@@ -21,9 +30,8 @@ function SetCase(param_dim::Params, opt::Option, y0::Array=[])
             throw(ArgumentError("foil collection requires multi-SPMe and an enabled distributed2D thermal model"))
         opt.foil_collection_nz >= 1 || throw(ArgumentError("foil collection requires at least one axial interval"))
     end
+    validate_electrical_contact_options(opt)
     if opt.czm.contact_resistance_enabled
-        opt.model == "SPMe" && opt.per_element_spme && opt.thermalmodel == "distributed2D" ||
-            throw(ArgumentError("electrical contact requires SPMe + per_element_spme + distributed2D"))
         param_dim.PCC.rho_contact !== nothing && param_dim.NCC.rho_contact !== nothing ||
             throw(ArgumentError("electrical contact requires PCC/NCC.rho_contact"))
     end

@@ -5,31 +5,31 @@ function ModelInitialisation(case::Case)
     if isempty(case.opt.y0)
         if case.opt.model == "SPM"
             Nrn = case.mesh["negative particle"].nlen
-            csn0 = fill(case.param.NE.cs0, Nrn, 1)
+            cs_n_init = fill(case.param.NE.cs0, Nrn, 1)
             Nrp = case.mesh["positive particle"].nlen
-            csp0 = fill(case.param.PE.cs0, Nrp, 1)
-            y0 = [csn0;  csp0]
+            cs_p_init = fill(case.param.PE.cs0, Nrp, 1)
+            y0 = [cs_n_init;  cs_p_init]
         elseif case.opt.model == "SPMe"
             Nrn = case.mesh["negative particle"].nlen
-            csn0 = fill(case.param.NE.cs0, Nrn, 1)
+            cs_n_init = fill(case.param.NE.cs0, Nrn, 1)
             Nrp = case.mesh["positive particle"].nlen
-            csp0 = fill(case.param.PE.cs0, Nrp, 1)
+            cs_p_init = fill(case.param.PE.cs0, Nrp, 1)
             Ne = case.mesh["electrolyte"].nlen
             ce0 = fill(case.param.EL.ce0, Ne, 1)
-            y0 = [csn0;  csp0; ce0]
+            y0 = [cs_n_init;  cs_p_init; ce0]
         elseif case.opt.model == "P2D"
             Nrn = case.mesh["negative particle"].nlen
             Nrp = case.mesh["positive particle"].nlen
             Ne = case.mesh["electrolyte"].nlen
             Nn = case.mesh["negative electrode"].nlen
             Np = case.mesh["positive electrode"].nlen
-            csn0 = fill(case.param.NE.cs0, Nrn, 1)
-            csp0 = fill(case.param.PE.cs0, Nrp, 1)
+            cs_n_init = fill(case.param.NE.cs0, Nrn, 1)
+            cs_p_init = fill(case.param.PE.cs0, Nrp, 1)
             ce0 = fill(case.param.EL.ce0, Ne, 1)
             phie0 = fill(-1.0 * case.param.NE.U(case.param.NE.cs0), Ne, 1)
             phis_p = fill(1.0 * case.param.PE.U(case.param.PE.cs0), Nn, 1) .+ phie0[1] # guessed values are not used
             phis_n = zeros(Float64, Np, 1)
-            y0 = [csn0;  csp0; ce0]
+            y0 = [cs_n_init;  cs_p_init; ce0]
         else
             error( "Error: $(case.opt.model) model has not been implemented!\n ")
         end
@@ -74,7 +74,15 @@ function ModelInitialisation_MultiSPMe(case::Case; initial_soc_distribution::Uni
     end
 
     n_chem = length(y0_single_chem)
-    
+    if initial_soc_distribution !== nothing
+        length(initial_soc_distribution) == ne ||
+            throw(DimensionMismatch("initial SOC distribution requires one value per thermal element"))
+        all(soc -> isfinite(soc) && 0.0 <= soc <= 1.0, initial_soc_distribution) ||
+            throw(ArgumentError("initial SOC distribution requires finite fractions in [0, 1]"))
+        soc_parameters_n = electrode_soc_parameters(case.param.NE, :negative)
+        soc_parameters_p = electrode_soc_parameters(case.param.PE, :positive)
+    end
+
     # 4) 为每个单元创建独立的电化学初始状态
     y0 = Vector{Float64}(undef, ne * n_chem + nT)
     
@@ -85,18 +93,12 @@ function ModelInitialisation_MultiSPMe(case::Case; initial_soc_distribution::Uni
             # 均匀初始化：简单复制
             y0[(offset + 1):(offset + n_chem)] .= y0_single_chem
         else
-            # 非均匀初始化：根据SOC调整粒子浓度
             soc_e = initial_soc_distribution[e]
-            
-            # 负极浓度（SOC↑ → cn_surf↑）
-            # 假设线性关系：cs = cs_min + SOC × (cs_max - cs_min)
-            cn_surf_e = case.param.NE.cs0 * soc_e
-            y0[(offset + 1):(offset + Nrn)] .= cn_surf_e
-            
-            # 正极浓度（SOC↑ → cp_surf↓，因为锂从正极移出）
-            # 简化模型：cp_surf = cs_max × (1 - SOC)
-            cp_surf_e = case.param.PE.cs0 * (1.0 - soc_e)
-            y0[(offset + Nrn + 1):(offset + Nrn + Nrp)] .= cp_surf_e
+            # The particle DOFs store dimensionless stoichiometry, uniform in radius at initialization.
+            theta_n_init = electrode_stoichiometry(soc_e, soc_parameters_n...)
+            theta_p_init = electrode_stoichiometry(soc_e, soc_parameters_p...)
+            y0[(offset + 1):(offset + Nrn)] .= theta_n_init
+            y0[(offset + Nrn + 1):(offset + Nrn + Nrp)] .= theta_p_init
             
             # 电解液浓度（假设均匀）
             y0[(offset + Nrn + Nrp + 1):(offset + Nrn + Nrp + Nel)] .= case.param.EL.ce0

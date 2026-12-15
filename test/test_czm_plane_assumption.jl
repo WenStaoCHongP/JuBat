@@ -79,7 +79,7 @@ end
                 geo_nl=true, eigenstrain=(; dT, Δsn, Δsp), czm_workspace=workspace)
             @test f_geo ≈ -Fc rtol=1e-11
 
-            von_mises = mode === :plane_stress ? abs.(pressure) : zeros(length(pressure))
+            sigma_vm_expected = mode === :plane_stress ? abs.(pressure) : zeros(length(pressure))
             σb = JuBat.solve_bonded_stress(submesh, param, eps0,
                 (bc_dofs=bonded_dofs, bc_vals=bonded_vals);
                 plane_assumption=mode)
@@ -105,15 +105,15 @@ end
                     czm=merge(context, (options=nonlinear,)))
                 @test j2_result.converged
                 σj2 = JuBat.compute_macro_stress(mesh, param, j2_state; plasticity=true)
-                @test σj2.maxKappa == 0.0
+                @test σj2.kappa_max_gp == 0.0
                 stresses = (stresses..., σj2)
             end
 
             for stress in stresses
-                @test stress.xx ≈ -pressure rtol=1e-11
-                @test stress.yy ≈ -pressure rtol=1e-11
-                @test norm(stress.xy, Inf) <= 1e-11
-                @test stress.vonMises ≈ von_mises rtol=1e-11 atol=1e-11
+                @test stress.sigma_xx ≈ -pressure rtol=1e-11
+                @test stress.sigma_yy ≈ -pressure rtol=1e-11
+                @test norm(stress.sigma_xy, Inf) <= 1e-11
+                @test stress.sigma_vm ≈ sigma_vm_expected rtol=1e-11 atol=1e-11
             end
         end
     end
@@ -123,14 +123,14 @@ end
     C = JuBat.plane_stress_C(70_000.0, 0.32)
     e = (0.001, 0.0, 0.0)
     eps_p = (0.0, 0.0, 0.0)
-    for (σ_y, H) in ((Inf, 2_100.0), (0.0, 2_100.0), (180.0, Inf), (180.0, -1.0))
-        @test_throws ArgumentError JuBat.return_mapping_plane_stress(e, C, σ_y, H, eps_p, 0.01)
+    for (sigma_y, H) in ((Inf, 2_100.0), (0.0, 2_100.0), (180.0, Inf), (180.0, -1.0))
+        @test_throws ArgumentError JuBat.return_mapping_plane_stress(e, C, sigma_y, H, eps_p, 0.01)
     end
 end
 
 @testset "Plane strain J2 material point" begin
     E, ν = 70_000.0, 0.32
-    σ_y, H = 180.0, 2_100.0
+    sigma_y, H = 180.0, 2_100.0
     eps0 = 0.003
     D = JuBat.bulk_elastic_matrix(E, ν, :plane_strain)
     μ = E / (2 * (1 + ν))
@@ -140,7 +140,7 @@ end
         F = cholesky(Symmetric([1 + 2 * e[1] e[3]; e[3] 1 + 2 * e[2]])).U
         response = JuBat.material_point_response(e,
             (F[1, 1], F[1, 2], F[2, 1], F[2, 2]), D, eps0, committed;
-            plastic_params=(σ_y, H), plane_assumption=:plane_strain)
+            plastic_params=(sigma_y, H), plane_assumption=:plane_strain)
         return (response..., det(F))
     end
 
@@ -157,8 +157,8 @@ end
     @test abs(trial.eps_p[1] + trial.eps_p[2]) > 1e-5
     Szz = 2μ * (-eps0 + trial.eps_p[1] + trial.eps_p[2]) + λ * (e[1] + e[2] - 3eps0)
     @test trial.sigma_zz ≈ Szz / J rtol=1e-12
-    mises = sqrt(((S[1] - S[2])^2 + (S[2] - Szz)^2 + (Szz - S[1])^2) / 2 + 3S[3]^2)
-    @test mises ≈ σ_y + H * trial.kappa rtol=1e-12
+    sigma_vm_pk2_gp = sqrt(((S[1] - S[2])^2 + (S[2] - Szz)^2 + (Szz - S[1])^2) / 2 + 3S[3]^2)
+    @test sigma_vm_pk2_gp ≈ sigma_y + H * trial.kappa rtol=1e-12
 
     h = 1e-7
     numerical = similar(reference_tangent)

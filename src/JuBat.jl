@@ -9,7 +9,8 @@ include("CouplingState.jl")  # 固定边界几何及 CZM 工作区类型定义
 include("SeparatorContact.jl")
 include("SetCase.jl")
 include("CzmBC.jl")  # CZM 边界条件（含支承/端点约束解析、方向投影与刚体转动规范）
-include("czm.jl")  # CZM 本构与系统装配
+include("CohesiveAssembly.jl")
+include("czm.jl")  # 实体与耦合系统装配
 include("CzmUnitMesh.jl")  # 单元级条带网格（验证用）
 include("CzmSolve.jl")
 include("CzmPostProcess.jl")  # CZM 后处理/统计/损伤管理
@@ -24,7 +25,7 @@ include("P2D.jl")
 include("Parallelsolution.jl")
 include("Tools.jl")
 include("CallModel.jl")  # 模型调度：CallModel + CallModel_MultiSPMe
-include("MechanicalCSV.jl")
+include("Results.jl")
 include("Solve.jl")
 include("PostProcessing.jl")
 include("Materialmatrix.jl")

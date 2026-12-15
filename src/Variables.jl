@@ -42,6 +42,14 @@ function SPMe_element_output_keys(case::Case)
     return SPME_ELEMENT_CHEMICAL_OUTPUT_KEYS
 end
 
+function allocate_thermal_source_components!(variables, n_elements, n_columns)
+    for component in ("rxn_ne", "rev_ne", "ohm_s_ne", "ohm_e_ne", "ohm_e_sp", "rxn_pe", "rev_pe",
+            "ohm_s_pe", "ohm_e_pe", "pcc", "ncc", "contact", "mix_ne", "mix_pe")
+        variables["thermal2D q_" * component] = zeros(Float64, n_elements, n_columns)
+    end
+    return variables
+end
+
 function StandardVariables(case::Case, num::Int64)
     n_spme = 1
     if case.opt.model == "SPMe" && case.opt.thermalmodel == "distributed2D"
@@ -147,24 +155,12 @@ function StandardVariables(case::Case, num::Int64)
         if case.opt.foil_collection_enabled
             variables["thermal2D q_foil_collection"] = zeros(Float64, ne, num)
         end
-        variables["thermal2D q_rxn_ne"] = zeros(Float64, ne, num)
-        variables["thermal2D q_rev_ne"] = zeros(Float64, ne, num)
-        variables["thermal2D q_ohm_s_ne"] = zeros(Float64, ne, num)
-        variables["thermal2D q_ohm_e_ne"] = zeros(Float64, ne, num)
-        variables["thermal2D q_sp"] = zeros(Float64, ne, num)
-        variables["thermal2D q_rxn_pe"] = zeros(Float64, ne, num)
-        variables["thermal2D q_rev_pe"] = zeros(Float64, ne, num)
-        variables["thermal2D q_ohm_s_pe"] = zeros(Float64, ne, num)
-        variables["thermal2D q_ohm_e_pe"] = zeros(Float64, ne, num)
-        variables["thermal2D q_pcc"] = zeros(Float64, ne, num)
-        variables["thermal2D q_ncc"] = zeros(Float64, ne, num)
+        allocate_thermal_source_components!(variables, ne, num)
         variables["thermal2D q_collector"] = zeros(Float64, ne, num)
-        variables["thermal2D q_contact"] = zeros(Float64, ne, num)
-        variables["thermal2D q_el"] = zeros(Float64, ne, num)
-        variables["thermal2D q_mix_ne"] = zeros(Float64, ne, num)
-        variables["thermal2D q_mix_pe"] = zeros(Float64, ne, num)
-        variables["thermal2D branch current ratio"] = zeros(Float64, ne, num)
+        variables["thermal2D q_conc_el"] = zeros(Float64, ne, num)
         if case.opt.per_element_spme
+            variables["thermal2D element normalized full-material current"] = zeros(Float64, ne, num)
+            variables["thermal2D element zero-current voltage"] = zeros(Float64, ne, num)
             variables["thermal2D branch material fraction"] = zeros(Float64, ne, num)
             variables["thermal2D element branch current"] = zeros(Float64, ne, num)
             for key in ("electrochemical voltage", "collector voltage drop",
@@ -177,6 +173,9 @@ function StandardVariables(case::Case, num::Int64)
             for key in ("electrical contact enabled", "terminal voltage valid", "diagnostic zero-current voltage")
                 variables["thermal2D " * key] = zeros(Float64, 1, num)
             end
+            for name in ("theta_n_vol", "theta_p_vol", "soc_n", "soc_p", "theta_n_nodeavg", "theta_p_nodeavg")
+                variables["thermal2D element " * name] = zeros(Float64, ne, num)
+            end
             if case.opt.czm.contact_resistance_enabled
                 for key in ("positive contact damage used", "negative contact damage used", "contact conductance")
                     variables["thermal2D " * key] = zeros(Float64, ne, num)
@@ -187,13 +186,6 @@ function StandardVariables(case::Case, num::Int64)
         variables["thermal2D eta_p_e"] = zeros(Float64, ne, num)
         variables["thermal2D dUdT_n_e"] = zeros(Float64, ne, num)
         variables["thermal2D dUdT_p_e"] = zeros(Float64, ne, num)
-        variables["thermal2D element soc_n"] = zeros(Float64, ne, num)
-        variables["thermal2D element soc_n_vol"] = zeros(Float64, ne, num)
-        variables["thermal2D element soc_p_vol"] = zeros(Float64, ne, num)
-        variables["thermal2D element soc_n_nodeavg"] = zeros(Float64, ne, num)
-        variables["thermal2D element soc_p_nodeavg"] = zeros(Float64, ne, num)
-        variables["thermal2D element soc_p"] = zeros(Float64, ne, num)
-        variables["thermal2D element OCV"] = zeros(Float64, ne, num)
         variables["thermal2D active_mask"] = zeros(Float64, ne, num)
         variables["thermal2D n_active_elements"] = zeros(Float64, 1, num)
         variables["thermal2D Vsolve status"] = zeros(Float64, 1, num)
@@ -224,22 +216,24 @@ function StandardVariables(case::Case, num::Int64)
             variables["czm separation normal"] = zeros(Float64, n_coh, num)
             variables["czm separation tangent"] = zeros(Float64, n_coh, num)
             variables["czm separation effective"] = zeros(Float64, n_coh, num)
-            ne_czm = size(case.mesh["czm"].bulk_element, 1)
             if case.opt.czm.j2_plasticity
-                variables["diffusion stress xx"] = fill(NaN, ne_czm, num)
-                variables["diffusion stress yy"] = fill(NaN, ne_czm, num)
-                variables["diffusion stress xy"] = fill(NaN, ne_czm, num)
-                variables["diffusion stress vonMises"] = fill(NaN, ne_czm, num)
                 variables["diffusion stress max vonMises"] = fill(NaN, 1, num)
                 variables["equivalent plastic strain max"] = fill(NaN, 1, num)
-            elseif !(case.opt.czm.geo_nonlinear || case.opt.czm.winding_prestress)
-                variables["diffusion stress xx"] = fill(NaN, ne_czm, num)
-                variables["diffusion stress yy"] = fill(NaN, ne_czm, num)
-                variables["diffusion stress xy"] = fill(NaN, ne_czm, num)
-                variables["diffusion stress vonMises"] = fill(NaN, ne_czm, num)
-            else
+            elseif case.opt.czm.geo_nonlinear || case.opt.czm.winding_prestress
                 @warn "层分辨应力恢复与无 J2 状态的几何非线性/预应力路径不相容，本运行不导出 diffusion stress 历史" maxlog=1
             end
+        end
+    end
+    bonded = uses_bonded_mechanics(case)
+    if bonded
+        n_nodes = size(case.mesh["czm"].node, 1)
+        variables["displacement x"] = fill(NaN, n_nodes, num)
+        variables["displacement y"] = fill(NaN, n_nodes, num)
+    end
+    if has_macro_stress_output(case)
+        n_bulk = size(case.mesh["czm"].bulk_element, 1)
+        for component in ("xx", "yy", "xy", "vonMises")
+            variables["diffusion stress " * component] = fill(NaN, n_bulk, num)
         end
     end
     return variables
@@ -297,7 +291,7 @@ function create_element_workspace(case::Case)
     ws["negative electrode open circuit potential"] = zeros(Float64, Nn, 1)
     ws["positive electrode open circuit potential"] = zeros(Float64, Np, 1)
 
-    # ── Mechanicaloutput 结果键（条件）──
+    # ── Mechanical 结果键（条件）──
     if case.opt.mechanicalmodel == "full"
         ws["negative particle center radial stress"] = zeros(Float64, Nn, 1)
         ws["positive particle center radial stress"] = zeros(Float64, Np, 1)

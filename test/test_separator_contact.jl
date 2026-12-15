@@ -138,6 +138,64 @@ end
     @test_throws ArgumentError JuBat.create_czm_mesh(broken, thermal; separator_interface=:frictional)
 end
 
+@testset "Mechanical mesh options and selected assembly" begin
+    opt = JuBat.Option()
+    case, submesh = contact_jellyroll_case(opt)
+    thermal = case.mesh["thermal2D"]
+    param = case.param
+    bonded = JuBat.create_czm_mesh(submesh, thermal, opt.czm)
+    @test bonded.node === submesh.mesh_bonded.node
+    @test bonded.bulk_element === submesh.mesh_bonded.element
+    @test isempty(bonded.cohesive_elements) && isempty(bonded.contact_pairs)
+    @test_throws ArgumentError JuBat.create_czm_mesh(submesh, thermal,
+        JuBat.CzmOptions(enabled=false, separator_interface=:frictional))
+
+    workspace = JuBat.CZMWorkspace(bonded, param)
+    assembly = (; workspace, options=opt.czm, eigenstrain=nothing, prestress=nothing,
+        committed_plastic_states=nothing, trial_plastic_states=nothing)
+    u = collect(range(0.0, 1e-6; length=2size(bonded.node, 1)))
+    K, f, seps, tractions = JuBat.assemble_coupled_system(bonded, u, param; czm=assembly)
+    @test K == workspace.K_bulk && K !== workspace.K_bulk
+    @test f == K * u
+    @test isempty(seps) && isempty(tractions)
+    @test workspace.cohesive_geom === workspace.ws === nothing
+
+    for mode in (:merged, :frictional)
+        options = JuBat.CzmOptions(enabled=true, separator_interface=mode,
+            friction_mu=mode === :frictional ? 0.1 : nothing)
+        mesh = JuBat.create_czm_mesh(submesh, thermal, options)
+        legacy = JuBat.create_czm_mesh(submesh, thermal; separator_interface=mode)
+        @test contact_fixture_bytes(mesh) == contact_fixture_bytes(legacy)
+        @test length(mesh.cohesive_elements) == 4size(thermal.element, 1)
+        workspace = JuBat.CZMWorkspace(mesh, param)
+        state = JuBat.MechState(mesh)
+        u = state.u_prev
+        czm = (; assembly..., workspace, options, gp_damage_states=JuBat.gp_history_for_step(state, mesh),
+            gp_trial_states=nothing, gp_capture=nothing, gp_history_loading=nothing, visc_beta=1.0)
+        if mode === :merged
+            K, f, seps, tractions = JuBat.assemble_coupled_system(mesh, u, param; czm)
+            @test K != workspace.K_bulk
+            @test iszero(norm(f))
+            @test length(seps) == length(tractions) == length(mesh.cohesive_elements)
+            # Low-level callers can also assemble an explicit cohesive mesh with default options.
+            K_legacy, f_legacy, _, _ = JuBat.assemble_coupled_system(mesh, u, param;
+                czm=(; czm..., options=opt.czm))
+            @test K_legacy == K && f_legacy == f
+        else
+            @test_throws ArgumentError JuBat.assemble_coupled_system(mesh, u, param; czm)
+            contact = JuBat.prepare_separator_contact(mesh, param, options.plane_assumption,
+                state.separator_contact, options.friction_mu)
+            fill!(contact.multiplier, 0.1)
+            K, f, _, _ = JuBat.assemble_coupled_system(mesh, u, param; czm, separator_contact=contact)
+            @test all(s -> s.pressure == 0.1 && s.status === :stick, contact.state)
+            @test norm(f) > 0.0
+            @test norm(sum(reshape(f, 2, :); dims=2)) <= 1e-12 * norm(f)
+            pair = first(mesh.contact_pairs)
+            @test !iszero(K[2 * pair.inner, 2 * pair.outer])
+        end
+    end
+end
+
 @testset "Loaded separator contact through Solve(case) and continuation" begin
     mktempdir() do output_dir
         opt = JuBat.Option(model="SPMe", Nn=3, Ns=2, Np=3, Nrn=4, Nrp=4,

@@ -88,9 +88,9 @@ function check_separator_contact_history(mesh::CohesiveMesh, ms::MechState, opti
     length(previous) == length(mesh.contact_pairs) || throw(DimensionMismatch("separator contact history length"))
     mu = options.friction_mu
     for (pair, state) in zip(mesh.contact_pairs, previous)
-        gap, slip = separator_contact_displacement(pair, ms.u_prev)
+        gap, tangential_displacement = separator_contact_displacement(pair, ms.u_prev)
         p, τ = state.pressure, state.tangential_traction
-        if !(state.gap == gap && state.tangential_displacement == slip &&
+        if !(state.gap == gap && state.tangential_displacement == tangential_displacement &&
              isfinite(p) && p >= 0.0 && isfinite(τ) && abs(τ) <= mu*p &&
              (p == 0.0 ? state.status === :open : state.status in (:stick, :slip)))
             throw(ArgumentError("invalid accepted separator contact history"))
@@ -148,7 +148,7 @@ function rounded_positive_part(z, ε)
     return value, (1 + z/h) / 2
 end
 
-function separator_predictor_response(gap, slip, previous, multiplier, kn, kt, mu, ε)
+function separator_predictor_response(gap, tangential_displacement, previous, multiplier, kn, kt, mu, ε)
     p, dp = rounded_positive_part(multiplier - kn*gap, ε)
     fraction, d_fraction_d_gap = if previous.status === :open && previous.gap > 0.0
         penetration, slope = rounded_positive_part(-gap, ε/kn)
@@ -157,7 +157,7 @@ function separator_predictor_response(gap, slip, previous, multiplier, kn, kt, m
     else
         (1.0, 0.0)
     end
-    Δs = slip - previous.tangential_displacement
+    Δs = tangential_displacement - previous.tangential_displacement
     τ_trial = previous.tangential_traction + kt*fraction*Δs
     upper, d_upper = rounded_positive_part(τ_trial + mu*p, ε)
     lower, d_lower = rounded_positive_part(τ_trial - mu*p, ε)
@@ -276,14 +276,14 @@ function assemble_separator_contact!(force, mesh::CohesiveMesh, u, contact::Sepa
     values = Vector{Float64}(undef, nentries)
     k = 0
     for (i, pair) in pairs(mesh.contact_pairs)
-        gap, slip = separator_contact_displacement(pair, u)
+        gap, tangential_displacement = separator_contact_displacement(pair, u)
         kn, kt = contact.stiffness[i]
-        state, tangent = separator_contact_response(gap, slip, contact.previous[i],
+        state, tangent = separator_contact_response(gap, tangential_displacement, contact.previous[i],
             contact.multiplier[i], kn, kt, contact.mu)
         contact.state[i] = state
         p, τ = state.pressure, state.tangential_traction
         if contact.smoothing_force > 0.0
-            p, τ, tangent = separator_predictor_response(gap, slip, contact.previous[i],
+            p, τ, tangent = separator_predictor_response(gap, tangential_displacement, contact.previous[i],
                 contact.multiplier[i], kn, kt, contact.mu, contact.smoothing_force / pair.weight)
         elseif active !== nothing
             τ, tangent = separator_active_response!(active, i, state, tangent, contact.previous[i],

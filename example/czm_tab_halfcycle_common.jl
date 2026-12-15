@@ -20,7 +20,7 @@ end
 
 function build_tab_halfcycle_case(id, layout, param, seed, outdir;
         n_theta, phase_times, initial_soc, dt_range, mixing_heat, contact_resistance=true,
-        parameter_set="Jellyroll_pyecn")
+        parameter_set="Jellyroll_pyecn", casedir=joinpath(outdir, "case$id"), configure_czm! = identity)
     if hasproperty(layout, :arc_fractions)
         width = TAB_COUNT_WIDTH / length(layout.arc_fractions)
         positive_angles = tab_count_welds(layout.arc_fractions, seed.theta, param, width).anchors
@@ -38,7 +38,7 @@ function build_tab_halfcycle_case(id, layout, param, seed, outdir;
         param_dim=deepcopy(param),
         negative_angles=Float64[], contact_resistance, foil_collection=true,
         foil_negative_return=:equipotential,
-        phase_times, dt_cycle=dt_range, initial_soc)
+        phase_times, dt_cycle=dt_range, initial_soc, casedir, configure_czm!)
 end
 
 function write_result_csv(case::JuBat.Case, theta::AbstractVector, casedir::AbstractString)
@@ -89,7 +89,7 @@ function write_tab_case_source_records(outdir, param, parameter_set, entry_scrip
         example_paths = ("example/$(basename(entry_script))", "example/$(basename(@__FILE__))",
             "example/czm_tab_discharge_csv.jl", "example/czm_tab_study_n20.jl",
             "example/czm_cycling_n20.jl", "example/cycling_csv_time.jl", "example/tab_count_layouts.jl")
-        for path in (example_paths..., "src/JuBat.jl", "src/Solve.jl", "src/MechanicalCSV.jl", "src/CzmPostProcess.jl",
+        for path in (example_paths..., "src/JuBat.jl", "src/Solve.jl", "src/Results.jl", "src/CzmPostProcess.jl",
                 "src/parameters/$(parameter_set).jl",
                 "src/Option.jl", "src/SetCase.jl", "src/CallModel.jl",
                 "src/Jellyrollmodel.jl", "src/Parallelsolution.jl", "src/ThermalDistributed.jl",

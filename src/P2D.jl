@@ -1,7 +1,7 @@
 function P2D(case::Case, yt::Array{Float64}, t::Float64; jacobi::String)
     variables = P2D_variables(case, yt, t)
     if case.opt.mechanicalmodel == "full"
-        variables = Mechanicaloutput(case,variables)
+        variables = Mechanical(case,variables)
         theta_Mn = variables["negative particle stress coupling diffusion coefficient"][1]
         theta_Mp = variables["positive particle stress coupling diffusion coefficient"][1]
     else
@@ -201,7 +201,7 @@ function P2D_potentials(case::Case, yt::Array{Float64}, t::Float64, K_pot::Spars
         # Ve += phie_rel[1]
         variables = P2D_variables(case, yt_new, t)
         if case.opt.mechanicalmodel == "full"
-            variables = Mechanicaloutput(case,variables)
+            variables = Mechanical(case,variables)
         end
         j_n_gs_new = variables["negative electrode interfacial current at Gauss point"]
         j_p_gs_new = variables["positive electrode interfacial current at Gauss point"]

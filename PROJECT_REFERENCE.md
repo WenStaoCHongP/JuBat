@@ -1,6 +1,6 @@
 # JuBat 按需技术参考
 
-项目规则见 [AGENTS.md](AGENTS.md)。下列接口对照 `codex/src-physics-modularization` 的 `29afab2` 整理。切换工作树后按目标版本核对实现，数值结论另查[基线](Simplify/baseline.md)和对应运行记录。
+项目规则见 [AGENTS.md](AGENTS.md)。函数、变量与物理参数命名见[命名规格](NAMING_SPEC.md)。下列接口对照 `codex/src-physics-modularization` 的 `29afab2` 整理。切换工作树后按目标版本核对实现，数值结论另查[基线](Simplify/baseline.md)和对应运行记录。
 
 ## 源码与文档入口
 
@@ -13,7 +13,7 @@
 | 电化学与分流 | [SPMe](src/SPMe.jl) · [逐单元装配](src/CallModel.jl) · [支路求解](src/Parallelsolution.jl) | 04_电化学模型_SPMe.md、08_逐单元算法.md、09_分流求解器.md |
 | 热学 | [纯热求解与集总热](src/Thermal.jl) · [二维热源与边界](src/ThermalDistributed.jl) · [极坐标](src/ThermalPolar2D.jl) | 05_热模型_二维分布式.md、07_界面热阻模型.md |
 | 力学与 CZM | [状态与载荷](src/CouplingState.jl) · [应力](src/Mechanical.jl) · [本构装配](src/czm.jl) · [单步求解](src/CzmSolve.jl) | 06_内聚力模型_CZM.md、14_粘性正则化.md |
-| 耦合求解与输出 | [推进与相位编排](src/Solve.jl) · [结果类型](src/CycleSolver.jl) · [循环汇总](src/CyclePostProcess.jl) · [字段与计时](src/PostProcessing.jl) · [力学 CSV](src/MechanicalCSV.jl) | 10_参数传递与模块架构.md |
+| 耦合求解与输出 | [推进与相位编排](src/Solve.jl) · [结果类型](src/CycleSolver.jl) · [循环汇总](src/CyclePostProcess.jl) · [字段与计时](src/PostProcessing.jl) · [CSV 结果](src/Results.jl) | 10_参数传递与模块架构.md |
 | 验证方案 | [验证示例](example/verification/) · [本地任务索引](docs/planning-with-files/index.md) | 11_电化学验证方案.md、12_热模型验证方案.md、13_耦合验证方案.md |
 
 手册和历史状态可能早于源码；先核对调用路径，不能以手册替代实现证据。理论推导从 [Theory/README.md](Theory/README.md) 按章读取。
@@ -89,9 +89,19 @@ Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`th
 
 小应变 J2 支持 `basic`、`gp_basic`、`load_substep` 和 `arc_length`。`load_substep` 保持目标本征应变，子步求解用于到达端点。`arc_length` 使用球面约束跟踪本征应变，从已平衡的参考态出发，保持外力固定。旧柱面弧长的快照与限时选项 `snapshot_path`、`wall_time_limit_seconds` 不适用于小应变 J2。正物理时间黏性仍用 `gp_basic`。
 
-#### 隔膜与电极的力学界面
+#### 在线力学网格与界面
 
-`opt.czm.separator_interface=:merged` 是默认设置。圈内隔膜–涂层共用节点，跨匝 Φ 配对节点合并。选择 `:frictional` 时须启用 CZM，设置 `geo_nonlinear=false`，选用 `basic`、`gp_basic` 或 `load_substep`，并显式给出有限非负的 `opt.czm.friction_mu`。两种平面假设和小应变箔 J2 均可组合使用。用 `create_czm_mesh(submesh, thermal_mesh; separator_interface=case.opt.czm.separator_interface)` 建网，选项须与网格一致。独立粘结应力路径使用合并节点。
+`jellyroll_collector_seed_mesh(...; czm_enabled=true)` 生成分层力学子网格。用 `create_czm_mesh(seed.czm_submesh, case.mesh["thermal2D"], case.opt.czm)` 建网并挂载到 `case.mesh["czm"]`，即可在耦合算例中启用下列在线力学模式。选项须与实际网格匹配。颗粒应力由 `opt.mechanicalmodel` 独立控制。关闭 CZM 且没有挂载力学网格时，`Solve(case)` 沿用原纯电热流程。
+
+| `opt.czm.enabled` | `opt.czm.separator_interface` | 力学网格与组装 |
+|---|---|---|
+| `false` | `:merged` | 共节点的逐层线弹性力学。直接使用 `submesh.mesh_bonded` 的节点和连通关系，边界取 `case.mesh["mechanical boundary nodes"].bonded` |
+| `true` | `:merged` | 实体加箔–涂层内聚力，圈内隔膜–涂层共节点，跨匝 Φ 配对合并 |
+| `true` | `:frictional` | 实体加箔–涂层内聚力与隔膜接触 |
+
+在线共节点力学沿用多 SPMe 与二维分布式热配置（`thermal_enabled=true`、`per_element_spme=true`、`thermalmodel="distributed2D"`），使用小应变线弹性。几何非线性、卷绕预应力、J2 塑性和界面电阻反馈只适用于相应的 CZM 配置。原有 `thermal_diffusion_stress_2D` 可用于独立的粘结应力后处理。
+
+仅启用摩擦接触会报错。选择 `:frictional` 时设置 `geo_nonlinear=false`，选用 `basic`、`gp_basic`、`gp_ptc` 或 `load_substep`，并显式给出有限非负的 `opt.czm.friction_mu`。两种平面假设和小应变箔 J2 均可组合使用。启用 CZM 的已有两参及关键字建网调用仍有效。三个模式的配置入口见[耦合示例](example/couple_example.jl)。
 
 摩擦模式保留三条圈内隔膜界面及 Φ 重叠段的双侧自由度。接触按参考构形中的节点对计算，允许张开、闭合和小滑移。法向使用增广约束，切向使用 Coulomb 黏滑返回。`kn`、`kt` 按相邻层厚与弹性刚度自动设定，算法收敛容差按最薄参与层厚的 `1e-6` 计。接受态 `MechState.separator_contact` 按 `mesh.contact_pairs` 顺序保存 `gap`、`pressure`、`tangential_traction`、`tangential_displacement` 和 `status`（`:open`、`:stick` 或 `:slip`）。间隙与位移乘 `scale.L` 转为 m，压力与牵引乘 `scale.σ_czm` 转为 Pa。续算时须保留该历史。箔–涂层四个内聚面和热单元映射沿用原有定义，摩擦接触只进入力学残差。[接触本构与参数适用范围](Theory/04_CZM.md#30d-隔膜接触与摩擦)
 
@@ -107,9 +117,9 @@ Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`th
 
 两种模式的隔膜–电极物理界面计数相同。跨匝 SP–PE 界面记到外一匝的 PE，因此第一圈每角段有 3 个面段，第二圈起的 Φ 重叠部分每角段有 4 个。若总共有 `N` 个角段且第一整圈有 `nθ` 个角段，面段总数为 `3N + (N - nθ)`。摩擦模式下，每条圈内界面有 `N + 1` 对节点，跨匝重叠链有 `N - nθ + 1` 对节点。合并模式通过共享节点传力。
 
-`setup_thermal2D_mesh` 默认在两种力学模式下都合并热网格的跨匝 Φ 节点，两侧热单元共享边上的温度自由度。卷绕层的等效径向导热率由各材料层的厚度占比和串联热阻计算。摩擦开度、压力和滑移不会进入当前导热矩阵，热模型仍按原有连续传热计算。`use_merged=false` 是独立的热网格选项。[热网格](src/Jellyrollmodel.jl) · [材料导热率](src/Materialmatrix.jl) · [热学装配](src/ThermalDistributed.jl)
+`setup_thermal2D_mesh` 默认合并热网格的跨匝 Φ 节点，两侧热单元共享边上的温度自由度。卷绕层的等效径向导热率由各材料层的厚度占比和串联热阻计算。摩擦开度、压力和滑移不会进入当前导热矩阵，热模型仍按原有连续传热计算。`use_merged=false` 是独立的热网格选项。[热网格](src/Jellyrollmodel.jl) · [材料导热率](src/Materialmatrix.jl) · [热学装配](src/ThermalDistributed.jl)
 
-启用 CZM 后，每个正时长接受步都推进一次力学。求解使用当前试步的实际时长 `h_used * case.param.scale.t0`（秒），包括启动微步和截短的相位末步。算例在调用 `Solve(case)` 前显式设置 `case.opt.output_dir`。一次调用在该目录从 `step=0` 写一次全程初态，保留已有的界面损伤。此后每接受一步加一，跨相位和圈次连续编号。再次调用会覆盖该目录的六张力学表，需要保留两次结果时指定不同目录。
+启用在线力学后，每个正时长接受步都推进一次力学。求解使用当前试步的实际时长 `dt_used * case.param.scale.t0`（秒），包括启动微步和截短的相位末步。算例在调用 `Solve(case)` 前显式设置 `case.opt.output_dir`。默认输出在该目录从 `step=0` 写一次全程初态，启用内聚力时保留已有的界面损伤。此后每接受一步加一，跨相位和圈次连续编号。再次调用会覆盖该模式使用的力学表，需要保留两次结果时指定不同目录。
 
 | 文件 | 每个完整步可读取的结果 |
 |---|---|
@@ -117,8 +127,69 @@ Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`th
 | `displacement.csv`、`bulk_stress.csv` | 按节点保存位移（m），按体单元保存应力分量与 von Mises 应力（Pa） |
 | `cohesive_damage.csv`、`cohesive_gp_history.csv` | 按界面单元及积分点保存损伤、黏性损伤、断裂标志、开度（m）、牵引力（Pa）和本构历史 |
 | `bulk_plastic_history.csv` | J2 模式下体单元各积分点的硬化变量 `kappa` |
+| `separator_contact.csv` | 摩擦模式下每个接触对的接受态。公共时间列后为 `pair_id,gap_m,pressure_Pa,tangential_traction_Pa,tangential_displacement_m,status` |
 
-读取时先从 `mechanical_steps.csv` 选取完整步，再用 `cycle,phase,step` 关联场表。初态中尚未求解的物理量按实际可用性留空或不写场行。电压截止细分丢弃的试步和未收敛步均不占步号。`variables["accepted"]` 提供最后接受态，单次求解通过 `return_final_state=true` 返回独立终态。失败试步的重放使用 `save_czm_step_snapshot` 保存的诊断文件。[逐步输出实现](src/MechanicalCSV.jl) · [失败步回放](src/CzmSolve.jl)
+机械表的 `bulk_element_max_von_Mises_Pa` 对体单元报告的 von Mises 值取最大，与全体积分点的峰值分开。`D_max` 取界面单元损伤最大值，`D_max_GP` 和 `D_visc_GP_max` 分别取积分点不可逆损伤和黏性损伤最大值。隔膜接触的 `gap_m` 以张开为正，`pressure_Pa` 为非负压应力幅值。切向牵引和位移按接触对固定切向的投影保留符号。
+
+共节点力学写 `mechanical_steps.csv`、`displacement.csv` 和 `bulk_stress.csv`。内聚力与共节点隔膜组合写原有六表，摩擦模式另外写 `separator_contact.csv`。
+
+读取时先从 `mechanical_steps.csv` 选取完整步，再用 `cycle,phase,step` 关联场表。初态中尚未求解的物理量按实际可用性留空或不写场行。电压截止细分丢弃的试步和未收敛步均不占步号。`variables["accepted"]` 提供最后接受态，单次求解通过 `return_final_state=true` 返回独立终态。失败试步的重放使用 `save_czm_step_snapshot` 保存的诊断文件。[完整力学 CSV 实现](src/Results.jl) · [失败步回放](src/CzmSolve.jl)
+
+#### 集流箔周向应力 CSV
+
+[CSV 结果模块](src/Results.jl) 负责完整力学表与集流箔周向应力单表的写入。
+
+运行 [中置极耳示例](example/collector_hoop.jl) 时指定力学模式、输出目录，可选指定终止时间（秒）。A 为共节点力学，B 启用内聚力，C 启用内聚力和隔膜摩擦（μ=0.1）。三组沿用 `Jellyroll_pyecn`、每匝 80 个角段、5 A 放电、平面应变和 8 s 常规步长，保留启动微步以及 2.50 V 截止定位。默认最多运行 3600 s。
+
+```powershell
+julia --project=. -t1 --startup-file=no example/collector_hoop.jl C path/to/output 24.000035999999998
+```
+
+`Solve(case; output=:collector_hoop, phase_type=JuBat.PHASE_DISCHARGE, voltage_cutoff_tolerance_s=0.1)` 将正时长接受步写入 `case.opt.output_dir` 下的 `collector_hoop.csv`。每步每个热角段一行，包含两侧集流箔的单元编号、箔长位置百分比和带符号的周向应力（MPa，拉正压负）。两侧位置分别按各自未变形中心线从内端到单元中点的累计长度计算。计算完成后发布 CSV，失败时保留该目录此前成功发布的文件。
+
+### 按字段、整圈和时刻输出 CSV
+
+在调用 `Solve(case)` 前设置 `case.opt.output_dir`。三个选择项默认均为 `nothing`，此时使用完整结果字典、默认循环汇总和在线力学 CSV。三项中任意一项设定后，CSV 按选项写出。
+
+| 选项 | 设置方式 |
+|---|---|
+| `output_fields` | Symbol 元组，例如 `(:voltage, :temperature, :collector_hoop)`。仅指定字段时输出每个实际执行的整圈。省略字段时输出当前模型可提供的全部字段。 |
+| `output_cycles` | 需要完整输出的圈号向量，例如 `[2, 4]`。从第 1 圈起编号。 |
+| `output_snapshots` | 向量，每项给出 `cycle`、`phase`、`times`，例如 `(cycle=3, phase=:discharge, times=[9.0, 15.0])`。`times=:end` 选择终点。仅设时刻而省略圈号向量时只输出快照。 |
+
+相位名为 `:charge`、`:discharge`、`:rest1` 和 `:rest2`。用 `:cycle` 从本圈实际开始时间计秒，或用 `:cycle` 搭配 `:end` 选择本圈最后执行相位的终点。相位时刻从该相位实际起点计秒，`times=[0.0]` 选择该相位的初态。同一全局时刻位于两个相位的交界时，按整圈时钟选取前一相位的末步，按新相位 0 秒选取新相位的初态。两侧的电热和力学状态相同，外加电流和相应装配量可随相位切换。未指定相位类型的单段求解用 `:single`、`cycle=1`。选择整圈和快照可以叠加，已在整圈写出的接受步只记录一次场表。
+
+数值时刻在已接受的原始时间戳中取最近值，等距时取较早的步。求解的步长和场量保持原值。提前截止、跳过相位或提前停止循环造成无法到达的请求登记在 `snapshot_selection.csv`。该表还记录请求、实际时间和对应文件路径。整圈场表写在 `cycle_0002/` 等圈目录，独立快照写在该圈以实际相位和实际相位秒数命名的子目录。场表公共列包含圈号、相位、接受步号、全局秒、相位秒和本圈秒。循环算例在根目录写相位与整圈汇总，场表按需要提供网格编号映射。若重用输出目录，本次确实写出的表会被覆盖，路径不同的旧文件会保留。用新目录可保留两次运行各自的输出。
+
+| 字段 | 量与单位 |
+|---|---|
+| `:voltage` | 装配端电压 `assembled_voltage_V`（V）、有效标记 `assembled_voltage_valid` 及电流（A） |
+| `:temperature` | 二维热节点温度或集总温度（K） |
+| `:current_density` | 两电极界面电流密度（A/m²） |
+| `:heat_sources` | 二维热单元的装配热源分量（W/m³）。带符号电解液浓差热为 `q_conc_el_W_m3`，隔膜电解液欧姆热为 `q_ohm_e_sp_W_m3` |
+| `:electrochemistry` | 支路电流（A）、表面与粒子体积平均化学计量比及 SOC |
+| `:tab_heat_current` | 各极耳电流（A）、焦耳热和冷却功率（W），用于极耳冷却工况 |
+| `:collector_hoop` | PCC 和 NCC 带拉压符号的周向应力（MPa）及未变形箔长位置 |
+| `:mechanical_steps`、`:displacement`、`:bulk_stress` | 已接受力学步诊断、节点位移（m）、体单元应力（Pa） |
+| `:cohesive_damage`、`:cohesive_gp_history`、`:bulk_plastic_history`、`:separator_contact` | 已接受的内聚力、塑性和隔膜接触状态，单位沿用上节力学表 |
+
+端电压、分流、界面电流密度、热源以及极耳电流取该接受步实际使用的右装配量，启动 BE 微步取初始装配量。温度、位移、应力、损伤和接触记录取接受态。极耳冷却功率以该接受态的温度计算。截止细分丢弃的试步和失败步均不写表。对尚无力学解的初态，力学场按其可用性留空。
+
+极耳充放电历史中的 `accepted_terminal_voltage_V` 是在接受态重新装配的端电压，`assembled_voltage_V` 是本步实际装配端压。极耳电化学表中的 `negative_equipotential_return_current_A` 是等势回流模式下符号相反的局部回流电流。循环汇总的 `coulombic_efficiency_pct` 以百分数表示，`soh_fraction` 为与首圈放电容量之比。分布式热的 `T_max_K` 取所记录时刻与热单元上的最大单元节点均温，`T_mean_end_K` 取相位末时节点算术平均。集总热直接取标量温度的峰值和末值。
+
+逐单元 SPMe 的完整结果字典提供六个无量纲分数场，键均以 `thermal2D element ` 开头。`theta_n_vol`、`theta_p_vol` 是两极各自的颗粒球体积平均化学计量比，`theta_n_nodeavg`、`theta_p_nodeavg` 是诊断用径向节点算术均值。`soc_n`、`soc_p` 使用各极的 `(theta_vol - theta_0) / (theta_100 - theta_0)`，保留分母符号，正极标定通常为负斜率。旧 `soc_*_vol`、`soc_*_nodeavg` 键已由 `theta` 键取代。旧版本的 `soc_n`、`soc_p` 键曾保存体平均化学计量比，读取旧结果时按生成版本识别。力学膨胀仍消费体平均化学计量比与初值之差。显式传入 `initial_soc_distribution` 时，各单元初始化按各极的两个标定端点反算化学计量比，默认仍使用配置的 `cs0`。[命名规格与迁移](NAMING_SPEC.md#5-逐单元化学计量比和电极-soc)
+
+选择 `:electrochemistry` 时，支路电流、表面化学计量比、体平均化学计量比和已标定 SOC 均取自该接受步的实际电化学装配。旧极耳回调的表面化学计量比仍取接受态。`theta_n_volume_mean`、`theta_p_volume_mean`、`SOC_n`、`SOC_p` 原有 CSV 列名和数值定义保持一致。
+
+逐单元 SPMe 的 `thermal2D element normalized full-material current` 为无量纲求解量 `I_e`，等于实际支路电流除以该单元的完整材料面积分数及 `scale.I_typ`。实际支路电流见 `thermal2D element branch current [A]`。装配键 `thermal2D element zero-current voltage` 保存各单元支路电压律的零电流电化学项 `C1`，完整结果键带 `[V]` 后缀并乘 `scale.phi`。全局 `thermal2D diagnostic zero-current voltage [V]` 是各单元零流电压的算术平均诊断量。
+
+启用 CSV 筛选的完整循环在 `save_detailed=false` 时在线累计容量梯形积分和热单元均温峰值，保留后续求解需要的接受态。`save_detailed=true` 保留各相位的原始结果和终态。`phase_completed` 回调仍可读取完整相位结果，半循环仍返回放电和静置两段详细结果。单段 `Solve(case; output=:collector_hoop)` 保留原来的原子发布接口。
+
+[三圈导出示例](example/selected_cycle_csv.jl) 可直接设置这三个选择项。
+
+```powershell
+julia --project=. -t1 --startup-file=no example/selected_cycle_csv.jl path/to/output selected
+```
 
 ### 极耳累计角与锚点范围
 

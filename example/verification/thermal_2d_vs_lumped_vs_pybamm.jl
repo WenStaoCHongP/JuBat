@@ -157,7 +157,7 @@ function run_distributed2d_result()
     q_rev_pe = result["thermal2D Q_rev_PE [W/m3]"]
     q_ohm_s_ne = result["thermal2D Q_ohm_s_NE [W/m3]"]
     q_ohm_e_ne = result["thermal2D Q_ohm_e_NE [W/m3]"]
-    q_sp = result["thermal2D Q_SP [W/m3]"]
+    q_ohm_e_sp = result["thermal2D Q_ohm_e_SP [W/m3]"]
     q_ohm_s_pe = result["thermal2D Q_ohm_s_PE [W/m3]"]
     q_ohm_e_pe = result["thermal2D Q_ohm_e_PE [W/m3]"]
     q_pcc = result["thermal2D Q_PCC [W/m3]"]
@@ -171,7 +171,7 @@ function run_distributed2d_result()
         P_internal[k] = sum(q_phys_hist[:, k] .* A_elem) * H * scale_L^2
         P_rxn[k] = sum((q_rxn_ne[:, k] .+ q_rxn_pe[:, k]) .* A_elem) * H * scale_L^2
         P_reversible[k] = sum((q_rev_ne[:, k] .+ q_rev_pe[:, k]) .* A_elem) * H * scale_L^2
-        P_ohmic[k] = sum((q_ohm_s_ne[:, k] .+ q_ohm_e_ne[:, k] .+ q_sp[:, k] .+ q_ohm_s_pe[:, k] .+ q_ohm_e_pe[:, k] .+ q_pcc[:, k] .+ q_ncc[:, k]) .* A_elem) * H * scale_L^2
+        P_ohmic[k] = sum((q_ohm_s_ne[:, k] .+ q_ohm_e_ne[:, k] .+ q_ohm_e_sp[:, k] .+ q_ohm_s_pe[:, k] .+ q_ohm_e_pe[:, k] .+ q_pcc[:, k] .+ q_ncc[:, k]) .* A_elem) * H * scale_L^2
 
         # 外圆周对流散热：∫ h(T-Tamb)dA_outer
         # mesh.node 是无量纲坐标，边长需乘 scale_L 转换为物理长度

@@ -72,9 +72,9 @@ end
 """
     MechanicalLoad(czm_mesh; dT, Δsoc_n, Δsoc_p, F_ext, dt_seconds, sample_time_seconds)
 
-One sampled mechanical load. dT = ΔT/T_ref; Δsoc_n and Δsoc_p are differences
-of each electrode's c/c_max from its reference value. F_ext keeps the solver's
-existing dimensionless nodal-force units. sample_time_seconds is the source
+One sampled mechanical load. dT = ΔT/T_ref. Δsoc_n and Δsoc_p carry the increments
+in particle volume-mean stoichiometry (c/c_max) from each electrode's initial
+cs0. F_ext uses the solver's dimensionless nodal-force units. sample_time_seconds is the source
 electrochemical/thermal state's global physical time; dt_seconds separately
 accumulates elapsed mechanical time. Arrays are borrowed read-only; static
 loads explicitly use dt_seconds=0.
@@ -96,8 +96,8 @@ struct MechanicalLoad
         length(F_ext) == 2 * size(czm_mesh.node, 1) ||
             throw(DimensionMismatch("mechanical external force must match the mesh DOFs"))
         all(isfinite, dT) || throw(ArgumentError("CZM temperature increment contains non-finite values"))
-        all(isfinite, Δsoc_n) || throw(ArgumentError("CZM negative-electrode SOC increment contains non-finite values"))
-        all(isfinite, Δsoc_p) || throw(ArgumentError("CZM positive-electrode SOC increment contains non-finite values"))
+        all(isfinite, Δsoc_n) || throw(ArgumentError("CZM negative-electrode stoichiometry increment contains non-finite values"))
+        all(isfinite, Δsoc_p) || throw(ArgumentError("CZM positive-electrode stoichiometry increment contains non-finite values"))
         all(isfinite, F_ext) || throw(ArgumentError("mechanical external force contains non-finite values"))
         dt = Float64(dt_seconds)
         sample_time = Float64(sample_time_seconds)
@@ -213,21 +213,21 @@ function ensure_node_ref!(case, mech::MechState)
 end
 
 """
-    core_ovalization(czm_mesh, u, ref_node) -> (w_core, Δ_core)
+    core_ovalization(czm_mesh, u, node_ref) -> (w_core, Δ_core)
 
 spec §3.5（D8 冻结定义）位移基 Δ_core：Γ_in,free = 内螺旋第一匝窗口节点，
 u_n = u·r̂（r̂ 取初始螺旋节点向径，始终相对初始螺旋）；窗口内离散 Fourier 去除
 n=0（均值）与 n=1（刚体平移）后取 max|ũ_n|；Δ_core = w_core / cell.Rin。
 """
-function core_ovalization(czm_mesh, u, ref_node::AbstractMatrix{<:Real})
+function core_ovalization(czm_mesh, u, node_ref::AbstractMatrix{<:Real})
     bonded = czm_mesh.czm_submesh.mesh_bonded
     # 单匝窗口 = 每匝角节点数（第 1 匝分段数，由 winding_turn 反推；element[1,2] 是整条
     # 螺旋角节点总数跨全部匝，不得使用）；节点 1..nθn 天然按角序（θ>π 处 atan 断跳，禁排序）
     wt = czm_mesh.czm_submesh.winding_turn
     nθn = count(==(1), wt[1:count(==(wt[1]), wt)])
-    r_ref = hypot(ref_node[1, 1], ref_node[1, 2])
+    r_ref = hypot(node_ref[1, 1], node_ref[1, 2])
     u_n = zeros(nθn)
-    for (i, k) in enumerate(1:nθn)        x, y = ref_node[k, 1], ref_node[k, 2]
+    for (i, k) in enumerate(1:nθn)        x, y = node_ref[k, 1], node_ref[k, 2]
         c, s = x / hypot(x, y), y / hypot(x, y)
         u_n[i] = c * u[2*k-1] + s * u[2*k]
     end
@@ -252,17 +252,17 @@ end
 """
     compute_czm_strain_inputs(case, variables, T_nodes) -> NamedTuple
 
-计算 CZM 体单元粒度的 dT、Δsoc_p、Δsoc_n。
+计算 CZM 体单元的温升和正负极体平均化学计量比增量。
 
 # 数据流
 - dT_czm：粗热单元 dT (= avg(T_nodes[thermal_elem[e]]) - T0)
           → thermal_elem_map 直接取值（element-to-element）
-- Δsoc_p/n：variables["thermal2D element soc_p/n"] (粗热单元无量纲 c/c_max)
-             → thermal_elem_map 直接取值 - cs0，按 material_type 分发
+- Δtheta_p_czm、Δtheta_n_czm：由 thermal2D element theta_p_vol、thermal2D element theta_n_vol
+  按 thermal_elem_map 对应粗热单元取体平均化学计量比，减去本极 cs0，再按材料分发。
 
 # 单位契约
 - T_nodes、param.cell.T0 为 T/T_ref；dT_czm 为 ΔT/T_ref，例如 12.3 K 输入 12.3/T_ref。
-- soc_p/n, cs0, Δsoc: 无量纲 c/c_max；Omega 已乘 cs_max，ΩΔsoc/3 的尺度契约不变。
+- 化学计量比、cs0 和化学计量比增量均以 c_max 归一；Omega 已乘 cs_max。
 """
 function compute_czm_strain_inputs(case, variables, T_nodes)
     czm_mesh = case.mesh["czm"]
@@ -275,7 +275,7 @@ function compute_czm_strain_inputs(case, variables, T_nodes)
     n_thermal_node = thermal_mesh.nlen
     n_thermal_elem = size(thermal_elem, 1)
 
-    # ---- 验证活动热场与 SOC 场的输入尺寸和有效性 ----
+    # ---- 验证活动热场与化学计量比场的输入尺寸和有效性 ----
     # 固定 Q4 拓扑与父热单元映射由网格构建确定。
     length(T_nodes) == n_thermal_node || throw(DimensionMismatch(
         "compute_czm_strain_inputs: 热节点接口尺寸不一致：活动热网格节点数=$(n_thermal_node)，" *
@@ -285,27 +285,27 @@ function compute_czm_strain_inputs(case, variables, T_nodes)
 
     thermal_elem_map = submesh.thermal_elem_map
 
-    function current_soc_field(key::String, label::String)
+    function current_stoichiometry_field(key::String, label::String)
         field = variables[key]
         current = if field isa AbstractVector
             field
         elseif field isa AbstractMatrix
             size(field, 2) > 0 || throw(DimensionMismatch(
-                "compute_czm_strain_inputs: $label SOC 历史矩阵没有当前列，size=$(size(field))"))
+                "compute_czm_strain_inputs: $(label)体平均化学计量比历史矩阵没有当前列，size=$(size(field))"))
             @view field[:, end]
         else
             throw(ArgumentError(
-                "compute_czm_strain_inputs: $label SOC 必须是向量或历史矩阵，实际类型=$(typeof(field))"))
+                "compute_czm_strain_inputs: $(label)体平均化学计量比必须是向量或历史矩阵，实际类型=$(typeof(field))"))
         end
         length(current) == n_thermal_elem || throw(DimensionMismatch(
-            "compute_czm_strain_inputs: $label SOC 当前场长度=$(length(current))，活动热单元数=$n_thermal_elem"))
+            "compute_czm_strain_inputs: $(label)体平均化学计量比当前场长度=$(length(current))，活动热单元数=$n_thermal_elem"))
         all(isfinite, current) || throw(ArgumentError(
-            "compute_czm_strain_inputs: $label SOC 当前场包含非有限值"))
+            "compute_czm_strain_inputs: $(label)体平均化学计量比当前场包含非有限值"))
         return current
     end
 
-    soc_p_thermal = current_soc_field("thermal2D element soc_p", "正极")
-    soc_n_thermal = current_soc_field("thermal2D element soc_n", "负极")
+    theta_p_vol = current_stoichiometry_field("thermal2D element theta_p_vol", "正极")
+    theta_n_vol = current_stoichiometry_field("thermal2D element theta_n_vol", "负极")
 
     # ---- dT_czm 通过 thermal_elem_map（element direct lookup） ----
     dT_thermal = zeros(n_thermal_elem)
@@ -315,69 +315,58 @@ function compute_czm_strain_inputs(case, variables, T_nodes)
     end
 
     dT_czm = zeros(ne_czm)
-    Δsoc_p_czm = zeros(ne_czm)
-    Δsoc_n_czm = zeros(ne_czm)
+    Δtheta_p_czm = zeros(ne_czm)
+    Δtheta_n_czm = zeros(ne_czm)
 
     for e in 1:ne_czm
         e_th = thermal_elem_map[e]
         dT_czm[e] = dT_thermal[e_th]
         mt = submesh.material_type[e]
         if mt == :PE
-            Δsoc_p_czm[e] = soc_p_thermal[e_th] - param.PE.cs0
+            Δtheta_p_czm[e] = theta_p_vol[e_th] - param.PE.cs0
         elseif mt == :NE
-            Δsoc_n_czm[e] = soc_n_thermal[e_th] - param.NE.cs0
+            Δtheta_n_czm[e] = theta_n_vol[e_th] - param.NE.cs0
         end
         # PCC/NCC/SP：保持 0
     end
 
-    return (dT_czm = dT_czm, Δsoc_p_czm = Δsoc_p_czm, Δsoc_n_czm = Δsoc_n_czm)
+    return (; dT_czm, Δtheta_p_czm, Δtheta_n_czm)
+end
+
+"""Map the candidate right-end temperature and particle volume averages onto the bulk mesh."""
+function sample_mechanical_load(case, y; dt_seconds, sample_time_seconds)
+    czm_mesh = case.mesh["czm"]
+    T_nodes = get_thermal_dofs(y, case)
+    ne = size(case.mesh["thermal2D"].element, 1)
+    theta_n_vol = zeros(Float64, ne)
+    theta_p_vol = zeros(Float64, ne)
+    for e in 1:ne
+        y_e = extract_element_state(y, e, case)
+        theta_n_vol[e] = particle_volume_average(
+            y_e[case.index["negative particle lithium concentration"]], case.mesh["negative particle"])
+        theta_p_vol[e] = particle_volume_average(
+            y_e[case.index["positive particle lithium concentration"]], case.mesh["positive particle"])
+    end
+    variables = Dict("thermal2D element theta_n_vol" => theta_n_vol, "thermal2D element theta_p_vol" => theta_p_vol)
+    strain_in = compute_czm_strain_inputs(case, variables, T_nodes)
+
+    return MechanicalLoad(czm_mesh; dT=strain_in.dT_czm, Δsoc_n=strain_in.Δtheta_n_czm,
+        Δsoc_p=strain_in.Δtheta_p_czm, F_ext=zeros(2 * size(czm_mesh.node, 1)),
+        dt_seconds, sample_time_seconds)
 end
 
 """
     update_czm_damage!(case, mech, y; dt_seconds, sample_time_seconds, czm_workspace)
 
-更新 CZM 网格的损伤状态。
-
-使用牛顿-拉弗森迭代求解力学平衡方程，通过载荷子步法处理软化收敛问题。
-从 case.mesh["czm"]、case.param、mech 与 case.opt.czm 获取拓扑、参数、演化状态和求解选项。
-
-# 参数
-- `case`: Case 对象（需已设置 czm_mesh 和 mech）
-- `y`: 本步候选右端的电化学与热状态
-- `dt_seconds`: 本次候选步的实际时长（秒）
-- `sample_time_seconds`: 载荷采样的全局物理秒数
-
-# 返回
-- `result`: 完整的 `CZMResult`，包含位移、损伤、分离、牵引力和求解诊断
-
-输入或求解结果包含非有限值、或非线性求解未收敛时抛出异常。
+以本步候选右端的电热状态和实际机械时间推进 CZM。返回含位移、损伤、分离和
+牵引力的 `CZMResult`。输入或结果非有限、或求解未收敛时抛出异常。
 """
-function update_czm_damage!(case, mech::MechState, y; czm_workspace::CZMWorkspace, dt_seconds::Real, sample_time_seconds::Real)
+function update_czm_damage!(case, mech::MechState, y; czm_workspace::CZMWorkspace,
+        dt_seconds::Real, sample_time_seconds::Real, report_coupling::Bool=true)
     czm_mesh = case.mesh["czm"]
     param = case.param
     czm_opt = case.opt.czm
-
-    T_nodes = get_thermal_dofs(y, case)
-    ne = size(case.mesh["thermal2D"].element, 1)
-    soc_n = zeros(Float64, ne)
-    soc_p = zeros(Float64, ne)
-    for e in 1:ne
-        y_e = extract_element_state(y, e, case)
-        soc_n[e] = particle_volume_average(
-            y_e[case.index["negative particle lithium concentration"]], case.mesh["negative particle"])
-        soc_p[e] = particle_volume_average(
-            y_e[case.index["positive particle lithium concentration"]], case.mesh["positive particle"])
-    end
-    variables = Dict("thermal2D element soc_n" => soc_n, "thermal2D element soc_p" => soc_p)
-    strain_in = compute_czm_strain_inputs(case, variables, T_nodes)
-
-    # 外力向量（一般为零）
-    ndof = 2 * size(czm_mesh.node, 1)
-    F_ext = zeros(Float64, ndof)
-
-    load = MechanicalLoad(czm_mesh; dT=strain_in.dT_czm, Δsoc_n=strain_in.Δsoc_n_czm,
-        Δsoc_p=strain_in.Δsoc_p_czm, F_ext=F_ext, dt_seconds=dt_seconds,
-        sample_time_seconds=sample_time_seconds)
+    load = sample_mechanical_load(case, y; dt_seconds, sample_time_seconds)
 
     # 初始化位移与配置由 mech/czm_opt 携带；粘性系数按实际经过的物理秒数计算。
     geo_nl = czm_opt.geo_nonlinear
@@ -415,7 +404,7 @@ function update_czm_damage!(case, mech::MechState, y; czm_workspace::CZMWorkspac
     all(isfinite, result.traction_t) || error("CZM solve returned non-finite tangential traction")
     result.converged || error("CZM solve did not converge after $(result.iterations) iterations (residual=$(result.residual_norm))")
 
-    if case.opt.debug_coupling
+    if report_coupling && case.opt.debug_coupling
         stats = get_damage_statistics(mech.damage_states)
         max_delta_n = isempty(result.separation_n) ? 0.0 : maximum(result.separation_n)
         max_delta_eff = 0.0

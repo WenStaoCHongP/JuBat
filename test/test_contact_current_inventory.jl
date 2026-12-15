@@ -162,6 +162,8 @@ function run_contact_tests()
         @testset "G2 heterogeneous loaded and resting real CallModel" begin
             yh=heterogeneous!(c,copy(y))
             ms=prescribed_damage(c,(e,k,_,_)->k==:PE_PCC ? 0.7*e/ne : 0.2+0.3*e/ne)
+            areas = c.mesh["thermal2D element area"]
+            area_fraction = areas ./ sum(areas)
             for current in (0.5,0.0,-0.5)
                 M,K,F,v,_=assembly(c,yh,ms,current)
                 Ib=v["thermal2D element branch current"]*p.scale.I_typ
@@ -169,7 +171,20 @@ function run_contact_tests()
                 @test abs(sum(Ib)-current)<=p.scale.I_typ*1e-10
                 @test maximum(abs.(v["thermal2D branch terminal voltage"].-v["cell voltage"]))<=1e-8
                 @test all(>=(0),v["thermal2D collector power"]) && all(>=(0),v["thermal2D contact power"])
-                current==0.0 && @test minimum(Ib)<0<maximum(Ib)
+                I_e = v["thermal2D element normalized full-material current"]
+                @test I_e ≈ Ib ./ (area_fraction .* p.scale.I_typ) rtol=32eps(Float64)
+                if current == 0.0
+                    @test minimum(Ib) < 0 < maximum(Ib)
+                    @test minimum(I_e) < 0 < maximum(I_e)
+                    T_e = JuBat.ElementNodalMean(c.mesh["thermal2D"], JuBat.get_thermal_dofs(yh,c))
+                    V_zero_current = v["thermal2D element zero-current voltage"]
+                    @test v["thermal2D diagnostic zero-current voltage"] == mean(V_zero_current)
+                    for e in (1, cld(ne, 2), ne)
+                        _, _, _, at_zero = JuBat.SPMe(c, JuBat.extract_element_state(yh,e,c), 0.0;
+                            e=e, I_e=0.0, T_e=T_e[e], workspace=JuBat.create_element_workspace(c))
+                        @test V_zero_current[e] ≈ at_zero["cell voltage"] atol=2e-12 rtol=0
+                    end
+                end
             end
         end
 
@@ -238,14 +253,14 @@ function run_contact_tests()
                 @test assembled_power(c,v["thermal2D q_contact"]) ≈ sum(Pc) rtol=256eps(Float64)
                 @test v["thermal2D q_collector"]==v["thermal2D q_pcc"]+v["thermal2D q_ncc"]
                 # Electrode solid current falls linearly; its integral mean square is j(0)^2/3.
-                q=v["thermal2D branch current ratio"]; f=c.mesh["thermal2D layer weights"]
+                I_e=v["thermal2D element normalized full-material current"]; f=c.mesh["thermal2D layer weights"]
                 area_ratio=p.scale.L^2/pd.cell.area
                 T_nodes=y[c.index["thermal2D temperature"]]
                 T_K=[mean(T_nodes[nodes])*p.scale.T_ref for nodes in eachrow(c.mesh["thermal2D"].element)]
                 sig_n=[Base.invokelatest(pd.NE.sig,T) for T in T_K].*p.NE.eps_s^p.NE.brugg_s ./ p.scale.sig
                 sig_p=[Base.invokelatest(pd.PE.sig,T) for T in T_K].*p.PE.eps_s^p.PE.brugg_s ./ p.scale.sig
-                @test v["thermal2D q_ohm_s_ne"] ≈ f[:,1].*q.^2 ./ (3 .* sig_n)*area_ratio rtol=64eps(Float64)
-                @test v["thermal2D q_ohm_s_pe"] ≈ f[:,3].*q.^2 ./ (3 .* sig_p)*area_ratio rtol=64eps(Float64)
+                @test v["thermal2D q_ohm_s_ne"] ≈ f[:,1].*I_e.^2 ./ (3 .* sig_n)*area_ratio rtol=64eps(Float64)
+                @test v["thermal2D q_ohm_s_pe"] ≈ f[:,3].*I_e.^2 ./ (3 .* sig_p)*area_ratio rtol=64eps(Float64)
             end
             off=contact_case(;enabled=false)
             yo=JuBat.ModelInitialisation_MultiSPMe(off)

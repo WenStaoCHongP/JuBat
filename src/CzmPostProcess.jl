@@ -49,8 +49,9 @@ function capture_czm_gp_response(mesh, displacement, gp, param, workspace, model
     capture = (separation_n=zeros(size(gp)), separation_t=zeros(size(gp)),
         traction_n=zeros(size(gp)), traction_t=zeros(size(gp)))
     check_czm_workspace(mesh, workspace)
-    # The same COH loop evaluates the accepted history without advancing it.
-    _, _, separations, tractions = assemble_czm_system(mesh, displacement, param;
+    # Use the assembly kinematics and law with the accepted history frozen.
+    separations, tractions = evaluate_czm_response(mesh, displacement, param;
+        assemble_equilibrium=false,
         czm=(; workspace, gp_damage_states=gp, gp_trial_states=nothing,
             gp_capture=capture, gp_history_loading=nothing, visc_beta=0.0,
             options=(; model)))

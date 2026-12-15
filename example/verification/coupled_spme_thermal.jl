@@ -88,13 +88,12 @@ function conservation_checks(result, mesh, areas, param_dim)
     err = maximum(abs.(I_sum .- I_total) ./ max.(abs.(I_total), 1e-12))
     checks["charge_conservation_rel"] = err
 
-    # Legacy normalized SOC-sum diagnostic, not a lithium inventory acceptance gate.
-    # F10 uses each electrode's physical inventory change and actual assembly charge.
-    soc_n = result["thermal2D element soc_n"]
-    soc_p = result["thermal2D element soc_p"]
-    inv = vec(sum(soc_n .* w; dims=1)) + vec(sum(soc_p .* w; dims=1))
-    drift = maximum(abs.(inv .- inv[1]))
-    checks["soc_sum_diagnostic_drift"] = drift
+    # F10 checks physical lithium inventory changes with the actual assembly charge.
+    theta_n_vol = result["thermal2D element theta_n_vol"]
+    theta_p_vol = result["thermal2D element theta_p_vol"]
+    theta_sum = vec(sum(theta_n_vol .* w; dims=1)) + vec(sum(theta_p_vol .* w; dims=1))
+    drift = maximum(abs.(theta_sum .- theta_sum[1]))
+    checks["theta_sum_diagnostic_drift"] = drift
 
     # Energy balance (approx): heat generation - convective loss vs internal energy
     q_hist = result["heat_source_fields"]
@@ -231,7 +230,7 @@ function main()
         checks = conservation_checks(result, mesh, areas, param_dim)
         println("\n[Checks] ", @sprintf("%.1fC", c.crate))
         @printf("  Charge conservation rel error: %.3e\n", checks["charge_conservation_rel"])
-        @printf("  Normalized SOC-sum drift (diagnostic only): %.3e\n", checks["soc_sum_diagnostic_drift"])
+        @printf("  Area-weighted stoichiometry-sum drift (diagnostic only): %.3e\n", checks["theta_sum_diagnostic_drift"])
         @printf("  Energy balance rel error: %.3e\n", checks["energy_balance_rel"])
     end
 

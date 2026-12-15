@@ -213,8 +213,8 @@ function consumer66()
 
     m = c.mesh["thermal2D"]; ne = size(m.element,1)
     v = Dict{String,Union{Array{Float64},Float64}}("T_nodes"=>fill(c.param.cell.T0+0.001,m.nlen),
-        "thermal2D element soc_n"=>fill(c.param.NE.cs0-0.02,ne),
-        "thermal2D element soc_p"=>fill(c.param.PE.cs0+0.02,ne))
+        "thermal2D element theta_n_vol"=>fill(c.param.NE.cs0-0.02,ne),
+        "thermal2D element theta_p_vol"=>fill(c.param.PE.cs0+0.02,ne))
     K,F = JuBat.assemble_bonded_elastic(c.mesh["czm"].czm_submesh,c.param,
         JuBat.macro_eigenstrain(c,v,v["T_nodes"]))
     bulk = JuBat.assemble_bulk_stiffness(c.mesh["czm"],c.param)

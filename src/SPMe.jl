@@ -8,7 +8,7 @@ function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Noth
     mesh_np = case.mesh["negative particle"]
     mesh_pp = case.mesh["positive particle"]
     if case.opt.mechanicalmodel == "full"
-        variables = Mechanicaloutput(case,variables)
+        variables = Mechanical(case,variables)
         theta_Mn = variables["negative particle stress coupling diffusion coefficient"][1]
         theta_Mp = variables["positive particle stress coupling diffusion coefficient"][1]
     else
@@ -152,8 +152,8 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
     else
         T = only(yt[case.index["temperature"]])
     end
-    cn_surf = variables["negative particle surface lithium concentration"]
-    cp_surf = variables["positive particle surface lithium concentration"]
+    csn_surf = variables["negative particle surface lithium concentration"]
+    csp_surf = variables["positive particle surface lithium concentration"]
     isfinite(T) && T > 0.0 || throw(DomainError(T, "invalid SPMe absolute temperature"))
     ne, pe = param.NE, param.PE
     mesh_ne = case.mesh["negative electrode"]
@@ -167,30 +167,30 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
     ce_n_gs = ce_gs[1]
     all(x -> isfinite(x) && x > 0.0, ce_n_gs) ||
         throw(DomainError(ce_n_gs, "exchange current requires positive electrolyte concentration"))
-    all(x -> 0.0 < x < 1.0, cn_surf) ||
-        throw(DomainError(cn_surf, "inverse Butler–Volmer requires interior surface stoichiometry"))
+    all(x -> 0.0 < x < 1.0, csn_surf) ||
+        throw(DomainError(csn_surf, "inverse Butler–Volmer requires interior surface stoichiometry"))
     j0_n_gs = if ne.i0 === nothing
-        ne.k * Arrhenius(ne.Eac_k, T, param.cell.T0) .* sqrt.(cn_surf .* (1 .- cn_surf) .* ce_n_gs)
+        ne.k * Arrhenius(ne.Eac_k, T, param.cell.T0) .* sqrt.(csn_surf .* (1 .- csn_surf) .* ce_n_gs)
     else
-        ne.i0(ce_n_gs, cn_surf, T)
+        ne.i0(ce_n_gs, csn_surf, T)
     end
-    j0_n = IntV(j0_n_gs, meshes[1]) / ne.thickness
+    j0_n_av = IntV(j0_n_gs, meshes[1]) / ne.thickness
 
     ce_p_gs = ce_gs[3]
     all(x -> isfinite(x) && x > 0.0, ce_p_gs) ||
         throw(DomainError(ce_p_gs, "exchange current requires positive electrolyte concentration"))
-    all(x -> 0.0 < x < 1.0, cp_surf) ||
-        throw(DomainError(cp_surf, "inverse Butler–Volmer requires interior surface stoichiometry"))
+    all(x -> 0.0 < x < 1.0, csp_surf) ||
+        throw(DomainError(csp_surf, "inverse Butler–Volmer requires interior surface stoichiometry"))
     j0_p_gs = if pe.i0 === nothing
-        pe.k * Arrhenius(pe.Eac_k, T, param.cell.T0) .* sqrt.(cp_surf .* (1 .- cp_surf) .* ce_p_gs)
+        pe.k * Arrhenius(pe.Eac_k, T, param.cell.T0) .* sqrt.(csp_surf .* (1 .- csp_surf) .* ce_p_gs)
     else
-        pe.i0(ce_p_gs, cp_surf, T)
+        pe.i0(ce_p_gs, csp_surf, T)
     end
-    j0_p = IntV(j0_p_gs, meshes[3]) / pe.thickness
-    all(x -> isfinite(x) && x > 0.0, (j0_n, j0_p)) ||
-        throw(DomainError((j0_n, j0_p), "invalid electrode-average exchange current density"))
-    u_n = ne.U(cn_surf) + (T - param.cell.T0) * ne.dUdT(cn_surf)
-    u_p = pe.U(cp_surf) + (T - param.cell.T0) * pe.dUdT(cp_surf)
+    j0_p_av = IntV(j0_p_gs, meshes[3]) / pe.thickness
+    all(x -> isfinite(x) && x > 0.0, (j0_n_av, j0_p_av)) ||
+        throw(DomainError((j0_n_av, j0_p_av), "invalid electrode-average exchange current density"))
+    u_n = ne.U(csn_surf) + (T - param.cell.T0) * ne.dUdT(csn_surf)
+    u_p = pe.U(csp_surf) + (T - param.cell.T0) * pe.dUdT(csp_surf)
     layers = (ne, param.SP, pe)
     kappa_ne_av, kappa_sp_av, kappa_pe_av = map(layers, meshes, ce_gs) do layer, mesh, c
         kappa_gs = param.EL.kappa(c, T) * layer.eps^layer.brugg
@@ -203,14 +203,14 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
     tplus = param.EL.tplus(param.EL.ce0, T)
     dphi_S = I_app / 3 * (ne.thickness / (ne.sig(T) * ne.eps_s^ne.brugg_s) +
         pe.thickness / (pe.sig(T) * pe.eps_s^pe.brugg_s))
-    eta_n = 2.0 * T * asinh.(j_n / 2.0 / j0_n)
-    eta_p = 2.0 * T * asinh.(j_p / 2.0 / j0_p)
+    eta_n = 2.0 * T * asinh.(j_n / 2.0 / j0_n_av)
+    eta_p = 2.0 * T * asinh.(j_p / 2.0 / j0_p_av)
 
     dphi_e = 2.0 * T * (1 - tplus) * (ce_p_av - ce_n_av) / param.EL.ce0 - I_app * R_EL - dphi_S
     V_cell = u_p - u_n + eta_p - eta_n + dphi_e
     variables["cell voltage"] = V_cell[1]
-    variables["negative electrode exchange current density"] = j0_n
-    variables["positive electrode exchange current density"] = j0_p
+    variables["negative electrode exchange current density"] = j0_n_av
+    variables["positive electrode exchange current density"] = j0_p_av
     variables["negative electrode interfacial current density"] = j_n
     variables["positive electrode interfacial current density"] = j_p
     variables["negative electrode overpotential"] = eta_n

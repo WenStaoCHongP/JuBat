@@ -545,6 +545,17 @@ function NormaliseParam(param_dim::Params)
     return param
 end
 
+function electrode_soc_parameters(electrode::Electrode, name::Symbol)
+    (; theta_0, theta_100) = electrode
+    delta_theta = theta_100 - theta_0
+    isfinite(theta_0) && isfinite(theta_100) && isfinite(delta_theta) && !iszero(delta_theta) ||
+        throw(ArgumentError("$name electrode SOC requires finite theta_0, theta_100 and a finite nonzero difference"))
+    return theta_0, delta_theta
+end
+
+electrode_soc(theta_vol, theta_0, delta_theta) = (theta_vol - theta_0) / delta_theta
+electrode_stoichiometry(soc, theta_0, delta_theta) = theta_0 + soc * delta_theta
+
 """
 compute_cs0_from_soc(param_dim, soc::Float64) -> (cs0_NE, cs0_PE)
 
@@ -574,21 +585,9 @@ param_dim.PE.cs0 = cs0_PE
 ```
 """
 function compute_cs0_from_soc(param_dim, soc::Float64)
-    # 验证SOC范围
-    if soc < 0.0 || soc > 1.0
-        error("SOC must be in [0, 1], got $soc")
-    end
-
-    # 负极：SOC↑ → θ_n↑ → cs_n↑
-    # θ_n = θ_0_n + SOC × (θ_100_n - θ_0_n)
-    theta_n = param_dim.NE.theta_0 + soc * (param_dim.NE.theta_100 - param_dim.NE.theta_0)
-    cs0_NE = theta_n * param_dim.NE.cs_max
-
-    # 正极：SOC↑ → θ_p↓ → cs_p↓（锂从正极脱出）
-    # θ_p = θ_0_p - SOC × (θ_0_p - θ_100_p)
-    theta_p = param_dim.PE.theta_0 - soc * (param_dim.PE.theta_0 - param_dim.PE.theta_100)
-    cs0_PE = theta_p * param_dim.PE.cs_max
-
-    return cs0_NE, cs0_PE
+    isfinite(soc) && 0.0 <= soc <= 1.0 || error("SOC must be in [0, 1], got $soc")
+    theta_n = electrode_stoichiometry(soc, electrode_soc_parameters(param_dim.NE, :negative)...)
+    theta_p = electrode_stoichiometry(soc, electrode_soc_parameters(param_dim.PE, :positive)...)
+    return theta_n * param_dim.NE.cs_max, theta_p * param_dim.PE.cs_max
 end
 

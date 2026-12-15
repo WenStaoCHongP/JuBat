@@ -34,7 +34,7 @@ end
     CzmSubmesh
 
 径向 8 层的 CZM 机械子网格。周向节点继承粗热网格，
-温度与 SOC 通过 thermal_elem_map 按父热单元耦合。
+温度与颗粒体平均化学计量比通过 thermal_elem_map 按父热单元耦合。
 
 # 字段
 - `mesh`: 细化 Q4 网格
