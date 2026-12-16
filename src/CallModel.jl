@@ -67,7 +67,8 @@ function particle_volume_average(cs::AbstractVector{Float64}, mesh::Mesh)
     return c_bar
 end
 
-function solve_multispme_branches!(case, variables, yt, t, mech)
+function solve_multispme_branches!(case, variables, yt, t, mech;
+        charge_current_A=nothing, hold_voltage_V=nothing)
     mesh_th = case.mesh["thermal2D"]
     ne = size(mesh_th.element, 1)
     n_chem = case.index["SPMe chemical block length"]
@@ -86,26 +87,38 @@ function solve_multispme_branches!(case, variables, yt, t, mech)
     
     T_e = ElementNodalMean(mesh_th, T_nodes)
     # 3) 分流求解（获取 I_e）
-    # 使用与 SPMe 变量一致的电流无量纲尺度（param.scale.I_typ）
-    I_app_A = case.opt.Current(t * case.param.scale.t0)
-    I_total = I_app_A / case.param.scale.I_typ
-    
-    # 结果电流沿用 I1C 尺度；分流方程使用上面的 I_typ 尺度。
-    variables["cell current"] = I_app_A / case.param_dim.cell.I1C
+    scale = case.param.scale
+    if hold_voltage_V === nothing
+        I_app_A = charge_current_A === nothing ? case.opt.Current(t * scale.t0) : charge_current_A
+        I_total = Float64(I_app_A / scale.I_typ)
+        hold_voltage = nothing
+    else
+        I_total = nothing
+        hold_voltage = Float64(hold_voltage_V / scale.phi)
+    end
+
     variables["thermal2D temperature at nodes"] = T_nodes
     variables["thermal2D element area"] = areas
 
     t_branch_ns = time_ns()
     electrical = electrical_resistance_data(case, mech)
     variables, I_e, V_cell = solve_branch_currents(case, variables, t, I_total, areas, T_e, nothing;
-        yt_chem=yt_chem, electrical=electrical)
+        yt_chem, electrical, hold_voltage)
     t_branch_s = (time_ns() - t_branch_ns) * 1e-9
+    if hold_voltage !== nothing
+        I_total = sum(variables["thermal2D element branch current"])
+        I_app_A = I_total * scale.I_typ
+        isfinite(I_app_A) || error("non-finite fixed-voltage cell current")
+    end
+    # 结果使用 I1C 尺度；极耳热边界使用分流方程的 I_typ 尺度。
+    variables["cell current"] = I_app_A / case.param_dim.cell.I1C
     variables["cell voltage"] = V_cell
-    return (; T_nodes, yt_chem, T_e, areas, I_e, V_cell, electrical, t_branch_s)
+    return (; T_nodes, yt_chem, T_e, areas, I_e, I_total, V_cell, electrical, t_branch_s)
 end
 
 function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64;
-        jacobi::String, mech::Union{Nothing,MechState}, collect_output::Bool=true, output_fields=())
+        jacobi::String, mech::Union{Nothing,MechState}, collect_output::Bool=true, output_fields=(),
+        charge_current_A=nothing, hold_voltage_V=nothing)
     mesh_th = case.mesh["thermal2D"]
     ne = size(mesh_th.element, 1)
     variables = if collect_output
@@ -113,8 +126,8 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64;
     else
         allocate_thermal_source_components!(Dict{String,Union{Array{Float64},Float64}}(), ne, 1)
     end
-    (; T_nodes, yt_chem, T_e, areas, I_e, V_cell, electrical, t_branch_s) =
-        solve_multispme_branches!(case, variables, yt, t, mech)
+    (; T_nodes, yt_chem, T_e, areas, I_e, I_total, V_cell, electrical, t_branch_s) =
+        solve_multispme_branches!(case, variables, yt, t, mech; charge_current_A, hold_voltage_V)
 
     # active_elements：电子连接且实际参与分流的支路索引。
     active_idx = findall(==(1.0), variables["thermal2D active_mask"])
@@ -181,7 +194,7 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64;
     # 7) 装配热学矩阵
     MT, KT, FT = ThermalDistributed2D(case, variables)
     # 统一时间尺度：电化学和热模型使用相同时间尺度 t0，时间比为 1
-    KT, FT = ThermalDistributed2D_BC(KT, FT, case, t)
+    KT, FT = ThermalDistributed2D_BC(KT, FT, case, t; I_total)
     t_thermal_s = (time_ns() - t_thermal_ns) * 1e-9
 
     # 8) 全局拼装
@@ -199,7 +212,8 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64;
                 "thermal2D terminal voltage valid", "thermal2D Vsolve status")
         )
         if case.opt.czm.contact_resistance_enabled
-            for name in ("thermal2D positive contact damage used", "thermal2D negative contact damage used")
+            for name in ("thermal2D active_mask", "thermal2D positive contact damage used",
+                    "thermal2D negative contact damage used")
                 selected_variables[name] = variables[name]
             end
         end
@@ -268,8 +282,7 @@ function check_multispme_local_voltages(variables, V_electrochemical, V_cell; co
     residual = 0.0
     for e in eachindex(V_electrochemical)
         active_mask[e] == 1.0 || continue
-        # SPMe gives the local electrochemical voltage. Foil and contact drops
-        # apply at the branch terminal.
+        # Transverse collector and contact drops apply at the branch terminal.
         V_branch_terminal_local = V_electrochemical[e] - collector_drop[e] - contact_drop[e]
         residual = max(residual, abs(V_branch_terminal_local - V_cell))
         collect_output && (V_branch_terminal[e] = V_branch_terminal_local)
@@ -344,21 +357,28 @@ function record_multispme_element_output!(case, variables, variables_elems)
 end
 
 function CallModel(case::Case, yt::Array{Float64}, t::Float64;
-        jacobi::String, mech::Union{Nothing,MechState}=nothing, collect_output::Bool=true, output_fields=())
-    # 多SPMe模式：由 per_element_spme 控制，直接委托给 CallModel_MultiSPMe
+        jacobi::String, mech::Union{Nothing,MechState}=nothing, collect_output::Bool=true, output_fields=(),
+        charge_current_A::Union{Nothing,Real}=nothing, hold_voltage_V::Union{Nothing,Real}=nothing)
+    charge_current_A !== nothing && hold_voltage_V !== nothing &&
+        throw(ArgumentError("cannot prescribe both current and voltage"))
+    charge_current_A === nothing || isfinite(charge_current_A) && charge_current_A < 0 ||
+        throw(ArgumentError("prescribed charging current must be finite and negative"))
+    hold_voltage_V === nothing || isfinite(hold_voltage_V) && hold_voltage_V > 0 ||
+        throw(ArgumentError("held terminal voltage must be finite and positive"))
     if case.opt.per_element_spme
-        return CallModel_MultiSPMe(case, yt, t; jacobi, mech, collect_output, output_fields)
+        return CallModel_MultiSPMe(case, yt, t; jacobi, mech, collect_output, output_fields,
+            charge_current_A, hold_voltage_V)
     end
 
     # 单模型模式：与 main 分支逻辑一致
     if case.opt.model == "SPM"
-        M, K, F, variables = SPM(case, yt, t, jacobi=jacobi)
+        M, K, F, variables = SPM(case, yt, t; jacobi, charge_current_A, hold_voltage_V)
         y_phi = Float64[]
     elseif case.opt.model == "SPMe"
-        M, K, F, variables = SPMe(case, yt, t, jacobi=jacobi)
+        M, K, F, variables = SPMe(case, yt, t; jacobi, charge_current_A, hold_voltage_V)
         y_phi = Float64[]
     elseif case.opt.model == "P2D"
-        M, K, F, variables, y_phi = P2D(case, yt, t, jacobi=jacobi)
+        M, K, F, variables, y_phi = P2D(case, yt, t; jacobi, charge_current_A, hold_voltage_V)
     elseif case.opt.model == "sP2D"
         M, K, F, variables, y_phi = sP2D(case, yt, t, jacobi=jacobi)
     else

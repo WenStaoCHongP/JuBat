@@ -133,6 +133,37 @@ function branch_terminal_voltage(coeff, I_e, r_collector, g_contact)
 	return V_branch_terminal
 end
 
+"""Invert one connected branch at the common held voltage."""
+function hold_branch_voltage(coeff, V_cell, r_collector, g_contact; tol_V=1e-8, max_iters=25)
+	q = 0.0
+	residual, _, _ = branch_equation(coeff, q, V_cell, r_collector, g_contact)
+	# The kinetic terms oppose the current. The Ohmic-only solution bounds
+	# the root and the conductance form avoids 1/g for a nearly open contact.
+	r_ohmic = coeff.C5 + r_collector
+	isfinite(r_ohmic) && r_ohmic > 0.0 || error("invalid Ohmic slope bound in fixed-voltage branch solve")
+	slope_bound = g_contact === nothing ? -r_ohmic : 1.0 + g_contact * r_ohmic
+	q_bound = -residual / slope_bound
+	isfinite(q_bound) || error("unrepresentable fixed-voltage branch current bracket")
+	lo, hi = minmax(0.0, q_bound)
+	for iter in 1:max_iters
+		gap = branch_terminal_voltage(coeff, q, r_collector, g_contact) - V_cell
+		isfinite(gap) || error("non-finite fixed-voltage branch terminal residual")
+		abs(gap) <= tol_V && return q, iter
+		if gap > 0.0
+			lo = q
+		else
+			hi = q
+		end
+		residual, slope, _ = branch_equation(coeff, q, V_cell, r_collector, g_contact)
+		isfinite(residual) && isfinite(slope) && (g_contact === nothing ? slope < 0.0 : slope > 0.0) ||
+			error("invalid fixed-voltage branch residual or derivative")
+		trial = q - residual / slope
+		q = lo <= trial <= hi ? trial : lo + (hi - lo) / 2
+	end
+	abs(branch_terminal_voltage(coeff, q, r_collector, g_contact) - V_cell) <= tol_V && return q, max_iters
+	error("fixed-voltage branch solver failed to converge after $max_iters iterations")
+end
+
 """Newton/Schur 求解；电压验收独立于可能很小的接触电导残量。"""
 function newton_iteration(I_e, V_cell, ne, area_fraction, I_total, coeffs;
 		r_collector, g_contact, active_mask=trues(ne), tol_V=1e-8, tol_I=1e-10, max_iters=25)
@@ -219,7 +250,7 @@ end
 # ========================================================================
 
 """
-	solve_branch_currents(case, variables, t, I_total, areas, T_e, I_e_prev; yt_chem, electrical)
+	solve_branch_currents(case, variables, t, I_total, areas, T_e, I_e_prev; yt_chem, electrical, hold_voltage)
 
 非线性分流求解器。活动集仅由电子连接状态确定，所有连接支路共同等压，允许反向均衡电流。
 
@@ -227,7 +258,8 @@ end
 - 未知量：各单元电流 I_e 和公共端电压 V_cell
 - I_e 为完整材料电流；无量纲支路电流为 area_fraction[e] * I_e[e]。
 - 接触开启时约束：V_electrochemical[e] - r_collector[e]*I_e[e] - I_e[e]/g_contact[e] = V_cell；关闭时为 V_electrochemical[e] = V_cell。
-- 两种模式均满足 sum(area_fraction .* I_e) = I_total；关闭压降不取消独立计算的金属热。
+- 规定总流时满足 sum(area_fraction .* I_e) = I_total；规定公共端压时令 I_total=nothing，从各支路反求总流。
+- 关闭压降不取消独立计算的金属热。
 - 静置沿用同一 Newton，仅将总电流设为零，允许内部均衡电流。
 - yt_chem 为必需输入；逐支路直接提取浓度，不回退到平均状态。
 
@@ -237,7 +269,8 @@ end
 - `case`: 案例对象
 - `variables`: 变量字典
 - `t`: 时间
-- `I_total`: 总电流（无量纲）
+- `I_total`: 总电流（无量纲），恒压时传入 nothing
+- `hold_voltage`: 公共端电压（无量纲），定流时传入 nothing
 - `areas`: 各单元面积
 - `T_e`: 各单元温度
 - `I_e_prev`: 上一步的电流分配（可选）
@@ -248,7 +281,14 @@ end
 - `I_e`: 各单元电流
 - `V_cell`: 有效公共端电压；全断路零流时 NaN。
 """
-function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Float64},Float64}}, t::Float64, I_total::Float64, areas::Vector{Float64}, T_e::Vector{Float64}, I_e_prev::Union{Nothing,Vector{Float64}}=nothing; yt_chem, electrical)
+function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Float64},Float64}}, t::Float64, I_total::Union{Nothing,Float64}, areas::Vector{Float64}, T_e::Vector{Float64}, I_e_prev::Union{Nothing,Vector{Float64}}=nothing; yt_chem, electrical, hold_voltage::Union{Nothing,Float64}=nothing)
+	(I_total === nothing) != (hold_voltage === nothing) ||
+		throw(ArgumentError("branch solve requires either a total current or a held voltage"))
+	if hold_voltage === nothing
+		isfinite(I_total) || error("unrepresentable branch density target $I_total")
+	else
+		isfinite(hold_voltage) || error("non-finite held branch voltage")
+	end
 	ne = length(areas)
 	area_sum = sum(areas)
 	all(x -> isfinite(x) && x > 0.0, areas) && isfinite(area_sum) && area_sum > 0.0 ||
@@ -312,14 +352,13 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 		end
 	end
 
-	isfinite(I_total) || error("unrepresentable branch density target $I_total")
-
 	# 仅真实电子断路移出分流方程；C1 不决定支路能否承载电流。
 	active_mask = connected_mask
 	active_idx = findall(active_mask)
 	all_disconnected = !any(connected_mask)
-	all_disconnected && I_total != 0.0 && error("all electronic branches are disconnected under nonzero applied current")
 	if all_disconnected
+		hold_voltage === nothing || error("all electronic branches are disconnected under voltage control")
+		I_total == 0.0 || error("all electronic branches are disconnected under nonzero applied current")
 		(all(isfinite, T_e) && minimum(T_e) > 0.0) || error(
 			"solve_branch_currents: 全失活静置诊断拒绝非法温度（NaN/非正绝对温度），T_e 最小值=$(if isempty(T_e)
 				NaN
@@ -328,25 +367,31 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 			end)")
 	end
 
-	# 初始化电流（非活跃单元置零）
-	I_e = initialize_currents(ne, area_fraction, I_total, I_e_prev; active_mask=active_mask)
-
 	V_zero_current = [coeffs[e].C1 for e in 1:ne]
 	diagnostic_voltage = mean(V_zero_current)
 	isfinite(diagnostic_voltage) || error("nonfinite zero-current diagnostic voltage")
-	V_cell = if all_disconnected
-		NaN
-	else
-		# 初猜不先做 I_e/g；极小电导支路可先由电导 Newton 降低电流。
-		mean([branch_voltage(coeffs[e], I_e[e]) - r_collector[e] * I_e[e] for e in active_idx])
-	end
 
 	converged, last_iter = false, 0
-	if !isempty(active_idx)
-		V_cell, converged, last_iter = newton_iteration(I_e, V_cell, ne, area_fraction, I_total, coeffs;
-			r_collector=r_collector, g_contact=g_contact, active_mask=active_mask)
-		converged = converged && abs(sum(area_fraction .* I_e) - I_total) <= 1e-10
-		converged || error("branch-current Newton solver failed to converge after $last_iter iterations")
+	if hold_voltage === nothing
+		I_e = initialize_currents(ne, area_fraction, I_total, I_e_prev; active_mask=active_mask)
+		V_cell = NaN
+		if !all_disconnected
+			# 初猜不先做 I_e/g；极小电导支路可先由电导 Newton 降低电流。
+			V_cell = mean([branch_voltage(coeffs[e], I_e[e]) - r_collector[e] * I_e[e] for e in active_idx])
+			V_cell, converged, last_iter = newton_iteration(I_e, V_cell, ne, area_fraction, I_total, coeffs;
+				r_collector=r_collector, g_contact=g_contact, active_mask=active_mask)
+			converged = converged && abs(sum(area_fraction .* I_e) - I_total) <= 1e-10
+			converged || error("branch-current Newton solver failed to converge after $last_iter iterations")
+		end
+	else
+		V_cell = hold_voltage
+		I_e = zeros(Float64, ne)
+		for e in active_idx
+			g_e = g_contact === nothing ? nothing : g_contact[e]
+			I_e[e], iters = hold_branch_voltage(coeffs[e], V_cell, r_collector[e], g_e)
+			last_iter = max(last_iter, iters)
+		end
+		converged = true
 	end
 
 	terminal_valid = !isempty(active_idx)

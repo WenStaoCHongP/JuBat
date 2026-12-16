@@ -3,6 +3,12 @@
 
 Solve one coupled segment when `case.opt.cycle === nothing`. In this mode,
 `return_final_state=true` includes a copy of the last accepted state.
+Set `opt.charge_protocol` for CC, CV or CC–CV. Standalone CC can also use
+`opt.Current` and `opt.cutoff_voltage_V`, and standalone CV can use
+`opt.Voltage` and `opt.cutoff_current_A`. Charge results include the duration
+and Ah of each stage, the global switch time and the cutoff brackets.
+Cycles whose explicit charge reaches the time limit or adds zero charge
+return `incomplete_cycle` with the completed phase results.
 
 With `voltage_cutoff_tolerance_s`, adaptive distributed-SPMe discharge locates
 the lower cutoff using endpoint voltage and reports a `voltage_cutoff_bracket`
@@ -72,14 +78,15 @@ function solve_collector_hoop(case;
         kwargs...)
     isempty(kwargs) || throw(ArgumentError("collector hoop output does not accept keywords $(keys(kwargs))"))
     step_inputs = coupled_step_inputs(case, phase_type; voltage_cutoff_tolerance_s)
+    phase_origin_s = case.opt.time[1]
+    charge = phase_type === nothing || phase_type === PHASE_CHARGE ? SetChargeProtocol(case, phase_origin_s) : nothing
     return with_results(case; output=:collector_hoop) do results
         y0 = ModelInitialisation(case)
         mech = MechState(case.mesh["czm"])
-        phase_origin_s = case.opt.time[1]
         phase = Symbol(mechanical_phase_name(phase_type))
         begin_results_phase!(results, 1, phase, phase_origin_s, phase_origin_s)
         solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
-            nothing; results, cycle=1, phase_name=string(phase), phase_type, full_output=false)
+            nothing; results, cycle=1, phase_name=string(phase), phase_type, full_output=false, charge)
     end
 end
 
@@ -88,9 +95,10 @@ function solve_coupled(case::Case, ::Nothing;
         variables::Dict{String,Any}=Dict{String,Any}(),
         voltage_cutoff_tolerance_s::Union{Real,Nothing}=nothing, accepted_step_callback=nothing,
         retain_history::Bool=true)
+    phase_origin_s = case.opt.time[1]
+    charge = phase_type === nothing || phase_type === PHASE_CHARGE ? SetChargeProtocol(case, phase_origin_s) : nothing
     return with_results(case) do results
         step_inputs = coupled_step_inputs(case, phase_type; voltage_cutoff_tolerance_s, accepted_step_callback)
-        phase_origin_s = case.opt.time[1]
         y0 = copy(ModelInitialisation(case))
         mech = if haskey(case.mesh, "czm")
             MechState(case.mesh["czm"])
@@ -102,7 +110,7 @@ function solve_coupled(case::Case, ::Nothing;
         begin_results_phase!(results, 1, phase, phase_origin_s, phase_origin_s)
         solve_result = solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
             variables; results, cycle=1, phase_name, phase_type, accepted_step_callback, retain_history,
-            last_phase=true)
+            last_phase=true, charge)
         if results.mode === :selected
             end_results_phase!(results, nothing)
             end_results_cycle!(results, nothing)
@@ -117,6 +125,7 @@ end
 function solve_coupled(case::Case, cycle_opt::CycleOption;
         mechanical_seed=nothing, variables::Dict{String,Any}=Dict{String,Any}(),
         phase_started=nothing, phase_completed=nothing)
+    charge_protocol = cycle_opt.half_cycle ? nothing : SetChargeProtocol(case, 0.0; cycling=true)
     return with_results(case) do results
         (; n_cycles, half_cycle, charge_first, save_detailed, verbose) = cycle_opt
         if half_cycle
@@ -150,7 +159,15 @@ function solve_coupled(case::Case, cycle_opt::CycleOption;
             else
                 println("  循环顺序: ", first_active[4], " → 静置 → ", second_active[4], " → 静置")
                 @printf("  放电: %.0fs, 截止 %.2fV\n", cycle_opt.t_discharge, case.param.cell.v_l)
-                @printf("  充电: %.0fs, 截止 %.2fV\n", cycle_opt.t_charge, case.param.cell.v_h)
+                if charge_protocol === nothing
+                    @printf("  充电: %.0fs, 截止 %.2fV\n", cycle_opt.t_charge, case.param.cell.v_h)
+                elseif charge_protocol.cutoff_current_A === nothing
+                    @printf("  CC: %.0fs, 截止 %.2fV\n", cycle_opt.t_charge, charge_protocol.voltage_V)
+                else
+                    mode = charge_protocol.cc_current_A === nothing ? "CV" : "CC/CV"
+                    @printf("  %s: %.0fs, %.2fV, 截止 %.6gA\n",
+                        mode, cycle_opt.t_charge, charge_protocol.voltage_V, charge_protocol.cutoff_current_A)
+                end
                 @printf("  静置: %.0fs + %.0fs\n", cycle_opt.t_rest1, cycle_opt.t_rest2)
             end
         end
@@ -204,8 +221,10 @@ function solve_coupled(case::Case, cycle_opt::CycleOption;
                 configured_dt = case.opt.dt
                 configured_time = case.opt.time
                 phase_result = PhaseResult()
+                phase_charge = phase_type === PHASE_CHARGE ? charge_protocol : nothing
+                measure_discharge = phase_type === PHASE_DISCHARGE && charge_protocol !== nothing
                 try
-                    if phase_type === PHASE_CHARGE
+                    if phase_type === PHASE_CHARGE && phase_charge === nothing
                         case.opt.Current = t -> -configured_current(t)
                     elseif phase_type === PHASE_REST
                         case.opt.Current = t -> 0.0
@@ -231,15 +250,23 @@ function solve_coupled(case::Case, cycle_opt::CycleOption;
                     begin_results_phase!(results, cycle, name, current_state.t_global, cycle_origin_s)
                     solve_result = solve_coupled_steps(case, y0, mech, current_state.t_global, step_inputs,
                         variables; results, cycle, phase_name=string(name), phase_type, full_output,
-                        last_phase=name === last_phase_name)
+                        last_phase=name === last_phase_name, charge=phase_charge, measure_discharge)
 
                     reason = full_output ? solve_result["termination_reason"] : solve_result.termination_reason
-                    reason in ("time_limit", "phase_target_low", "phase_target_high") ||
+                    valid_reasons = if phase_charge === nothing
+                        ("time_limit", "phase_target_low", "phase_target_high")
+                    elseif phase_charge.cutoff_current_A === nothing
+                        ("time_limit", "phase_target_high")
+                    else
+                        ("time_limit", "current_cutoff")
+                    end
+                    reason in valid_reasons ||
                         error("$(phase_type) stopped with $(reason); refusing to continue cycling")
 
                     phase_result.final_state = full_output ? deepcopy(variables["accepted"]) : variables["accepted"]
                     if full_output
-                        PostProcessPhase!(phase_result, case, solve_result, current_state, D_max_init, D_mean_init)
+                        PostProcessPhase!(phase_result, case, solve_result, current_state, D_max_init, D_mean_init;
+                            charge_protocol_active=phase_charge !== nothing, measure_discharge)
                         solve_result["final_state"] = phase_result.final_state
                         phase_result.solve_result = solve_result
                     else
@@ -254,7 +281,11 @@ function solve_coupled(case::Case, cycle_opt::CycleOption;
 
                 setproperty!(cycle_result, name, phase_result)
                 current_state = phase_result.final_state
-                full_output || (phase_result.final_state = nothing)
+                charge_incomplete = phase_charge !== nothing &&
+                    (phase_result.terminated_by === :time || iszero(phase_result.capacity))
+                if !full_output && !charge_incomplete
+                    phase_result.final_state = nothing
+                end
                 phase_completed === nothing || phase_completed(cycle, name, phase_result)
 
                 if verbose
@@ -267,10 +298,22 @@ function solve_coupled(case::Case, cycle_opt::CycleOption;
                                 phase_result.terminated_by)
                     end
                 end
+                if charge_incomplete
+                    reason = phase_result.terminated_by === :time ? :charge_time_limit : :zero_charge_capacity
+                    cycling_result.incomplete_cycle = incomplete_charge_cycle(cycle_result, current_state, reason)
+                    end_results_cycle!(results, nothing)
+                    break
+                end
             end
 
+            cycling_result.incomplete_cycle === nothing || break
             if half_cycle
                 cycling_result.half_cycle = (discharge=cycle_result.discharge, rest1=cycle_result.rest1)
+                end_results_cycle!(results, nothing)
+                break
+            end
+            if charge_protocol !== nothing && iszero(cycle_result.discharge.capacity)
+                cycling_result.incomplete_cycle = incomplete_charge_cycle(cycle_result, current_state, :zero_discharge_capacity)
                 end_results_cycle!(results, nothing)
                 break
             end
@@ -342,7 +385,8 @@ end
 
 function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
         variables; results, cycle, phase_name, phase_type,
-        accepted_step_callback=nothing, retain_history=true, full_output=true, last_phase=false)
+        accepted_step_callback=nothing, retain_history=true, full_output=true, last_phase=false,
+        charge=nothing, measure_discharge=false)
     mechanical_csv = results.mechanical_csv
     callback_mechanics = accepted_step_callback !== nothing && mech !== nothing
     callback_columns = if callback_mechanics && mechanical_csv === nothing
@@ -358,6 +402,13 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
     t0, t_end = RunTime[1], RunTime[end]
     locate_cutoff = cutoff_dt !== nothing
     same_state_output = locate_cutoff || accepted_step_callback !== nothing
+    ordinary_p2d = charge === nothing && case.opt.model == "P2D"
+    if charge !== nothing
+        isfinite(dt_max) && 0 < dt_min <= dt_max ||
+            throw(ArgumentError("charging time steps must be finite, positive and ordered"))
+        length(RunTime) >= 2 && all(isfinite, RunTime) && all(>(0), diff(vec(RunTime))) ||
+            throw(ArgumentError("charging times must be finite and strictly increasing"))
+    end
 
     # 判断是否启用多SPMe模式：与 CallModel 保持一致，由 per_element_spme 控制
     multi_spme_enabled = case.opt.per_element_spme
@@ -415,8 +466,58 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
         return nothing
     end
 
-    M_old, K_old, F_old, step_variables, y_phi = CallModel(case, y0, t; jacobi="update",
-        mech, collect_output=full_output, output_fields=results_assembly_fields(results))
+    stage = if charge !== nothing
+        charge.cc_current_A === nothing ? :cv : :cc
+    end
+    M_old, K_old, F_old, step_variables, y_phi = assemble_phase(case, y0, t, mech, charge, stage;
+        collect_output=full_output, output_fields=results_assembly_fields(results))
+    if full_output
+        timing_call_count += 1
+        accumulate_callmodel_timing!(timing_totals, step_variables)
+    end
+    V_cell_init = step_variables["cell voltage"]
+    V_cell_init_valid = require_terminal_voltage(case, step_variables)
+    termination_reason = "time_limit"
+    if V_cell_init_valid && locate_cutoff && V_cell_init <= v_l
+        termination_reason = "voltage_cutoff_low"
+    elseif charge === nothing && phase_type !== nothing && V_cell_init_valid
+        # An inadmissible phase origin has not traversed its operating window.
+        termination_reason = phase_voltage_reason(V_cell_init, V_cell_init, v_l, v_h, nothing)
+    end
+    charge_state = nothing
+    if charge !== nothing
+        V_cell_init_valid || error("charge control requires a defined terminal voltage")
+        switch_time_s = nothing
+        if stage === :cc
+            voltage_V = V_cell_init * case.param.scale.phi
+            v_l <= V_cell_init <= v_h ||
+                throw(DomainError(voltage_V, "initial charging voltage is outside the cell window"))
+            if voltage_V >= charge.voltage_V
+                if charge.cutoff_current_A === nothing
+                    termination_reason = "phase_target_high"
+                else
+                    switch_time_s = phase_origin_s
+                    stage = :cv
+                    M_old, K_old, F_old, step_variables, y_phi = assemble_phase(case, y0, t, mech, charge, stage;
+                        collect_output=full_output, output_fields=results_assembly_fields(results))
+                    if full_output
+                        timing_call_count += 1
+                        accumulate_callmodel_timing!(timing_totals, step_variables)
+                    end
+                    V_cell_init_valid = require_terminal_voltage(case, step_variables)
+                    V_cell_init_valid || error("charge control requires a defined terminal voltage")
+                    V_cell_init = step_variables["cell voltage"]
+                end
+            end
+        end
+        current_A = GetCellCurrent(case, step_variables)
+        if stage === :cv && CVStartAtCutoff(current_A, charge.cutoff_current_A)
+            termination_reason = "current_cutoff"
+        end
+        charge_state = ChargeState(; stage, start_time_s=phase_origin_s, switch_time_s,
+            left_operator_A=current_A, accepted_current_A=current_A)
+    end
+    set_algebraic_potentials!(y0, y_phi)
     left_contact_damage = if case.opt.czm.contact_resistance_enabled
         copy_assembly_contact_damage(step_variables)
     else
@@ -431,13 +532,7 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
         left_sources = nothing
         phase_budget = nothing
     end
-    if full_output
-        timing_call_count += 1
-        accumulate_callmodel_timing!(timing_totals, step_variables)
-    end
     # 打印初始信息
-    V_cell_init = step_variables["cell voltage"]
-    V_cell_init_valid = require_terminal_voltage(case, step_variables)
     if full_output
         if V_cell_init_valid
             println("\n[Solve] 初始化完成: V*=$V_cell_init, t_end=$(t_end * case.param.scale.t0)")
@@ -446,10 +541,10 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
         end
     end
 
-    termination_reason = locate_cutoff && V_cell_init_valid && V_cell_init <= v_l ? "voltage_cutoff_low" : "time_limit"
     terminal_initial = t0 == t_end || termination_reason != "time_limit"
+    cycle_terminal_initial = terminal_initial && (last_phase || charge_state !== nothing)
     sample_initial = results_step_needed(results, 0, 0.0; next_dt_s=max_step_s,
-        initial=true, terminal=terminal_initial, cycle_terminal=last_phase && terminal_initial)
+        initial=true, terminal=terminal_initial, cycle_terminal=cycle_terminal_initial)
     macro_stress_active = has_macro_stress_output(case)
     # Recover stress at the phase origin only when an earlier mechanical solution exists.
     initial_macro_stress = if macro_stress_active && mech.mechanics_initialized &&
@@ -460,6 +555,8 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
     else
         nothing
     end
+    discharge_Ah = 0.0
+    discharge_left_A = measure_discharge ? GetCellCurrent(case, step_variables) : nothing
     phase_statistics = summarize_phase ? phase_step_statistics(case, y0, step_variables, t0) : nothing
     if summarize_phase
         V_start = V_cell_init * case.param.scale.phi
@@ -473,10 +570,8 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
     dt_init = min(1e-8,RunTime[vt]-t0,t_end-t0)
     locate_cutoff && (dt_init = min(dt_init, cutoff_dt / 2))
     dt_init = min(t0+dt_init,RunTime[vt],t_end)-t0
-    initial_trial = if dt_init > 0.0
-        y_c = (M_old - K_old * dt_init) \ (M_old * y0[vc] + F_old * dt_init)
-        all(isfinite,y_c) || error("non-finite initial numerical state")
-        vcat(y_c,y_phi)
+    initial_trial = if !terminal_initial && dt_init > 0.0
+        initial_be_state(y0[vc], y_phi, M_old, K_old, F_old, dt_init)
     else
         nothing
     end
@@ -499,7 +594,7 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
     if sample_initial
         prepared = prepare_results_step(results, case, 0, phase_origin_s, 0.0, accepted,
             step_variables, initial_macro_stress; mechanical_dt_s=0.0, workspace=czm_workspace,
-            initial=true, terminal=terminal_initial, cycle_terminal=last_phase && terminal_initial,
+            initial=true, terminal=terminal_initial, cycle_terminal=cycle_terminal_initial,
             next_dt_s=max_step_s)
         publish_results_step!(results, prepared)
     end
@@ -537,15 +632,19 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
         dt_used=t_candidate-t_start
         t_eval=first_step ? t_start : t_candidate
         theta_used=first_step ? 1.0 : theta
+        stage = charge_state === nothing ? nothing : charge_state.stage
         if case.opt.czm.contact_resistance_enabled && theta_used != 1.0
             contact_now = map_czm_damage_to_thermal(case.mesh["czm"], accepted.mech.damage_states,
                 size(case.mesh["thermal2D"].element, 1), case.param)
             if contact_now.Dp != left_contact_damage.Dp || contact_now.Dn != left_contact_damage.Dn
                 # 只刷新派生左装配，不发布为新的历史列，也不改旧接受物理状态。
-                _, K_left, F_left, vars_left, _ = CallModel(case, accepted.y, t_start;
-                    jacobi="update", mech=accepted.mech, collect_output=full_output)
+                _, K_left, F_left, vars_left, _ = assemble_phase(case, accepted.y, t_start, accepted.mech, charge, stage;
+                    collect_output=full_output)
                 require_terminal_voltage(case, vars_left)
                 K_old, F_old, left_contact_damage = K_left, F_left, copy_assembly_contact_damage(vars_left)
+                if charge_state !== nothing
+                    charge_state.left_operator_A = GetCellCurrent(case, vars_left)
+                end
                 if full_output
                     left_sources = copy_assembly_sources(vars_left)
                     timing_call_count += 1
@@ -557,8 +656,8 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
             K_new, F_new = K_old, F_old
             initial_trial
         else
-            M_new, K_new, F_new, step_variables, y_phi = CallModel(case, y_old, t_eval;
-                jacobi="update", mech=accepted.mech, collect_output=full_output, output_fields=results_assembly_fields(results))
+            M_new, K_new, F_new, step_variables, y_phi = assemble_phase(case, y_old, t_eval, accepted.mech, charge, stage;
+                collect_output=full_output, output_fields=results_assembly_fields(results))
             if full_output
                 timing_call_count += 1
                 accumulate_callmodel_timing!(timing_totals, step_variables)
@@ -586,17 +685,10 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
             dt = dt_used/2
         else
             V_cell_assembled=step_variables["cell voltage"]
-            candidate_reason="time_limit"
-            if V_cell_assembled_valid && !locate_cutoff
-                if V_cell_assembled<v_l
-                    candidate_reason="voltage_cutoff_low"
-                elseif V_cell_assembled>v_h
-                    candidate_reason="voltage_cutoff_high"
-                elseif phase_type===PHASE_DISCHARGE && V_cell_assembled<=v_l
-                    candidate_reason="phase_target_low"
-                elseif phase_type===PHASE_CHARGE && V_cell_assembled>=v_h
-                    candidate_reason="phase_target_high"
-                end
+            candidate_reason = if charge_state === nothing && !ordinary_p2d && V_cell_assembled_valid && !locate_cutoff
+                phase_voltage_reason(V_cell_assembled, V_cell_accepted, v_l, v_h, phase_type)
+            else
+                "time_limit"
             end
             phase_time_s = (t_candidate-t0) * case.param.scale.t0
             time_s = phase_origin_s + phase_time_s
@@ -625,37 +717,100 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
 
             output_variables = step_variables
             V_cell_right = V_cell_assembled
-            if same_state_output
+            V_cell_right_valid = V_cell_assembled_valid
+            if charge_state !== nothing || ordinary_p2d || (same_state_output && full_output)
+                _, _, _, output_variables, endpoint_phi = assemble_phase(case, y_new, t_candidate, candidate_mech, charge, stage;
+                    collect_output=full_output)
                 if full_output
-                    _, _, _, output_variables, _ = CallModel(case, y_new, t_candidate;
-                        jacobi="update", mech=candidate_mech)
                     timing_call_count += 1
                     accumulate_callmodel_timing!(timing_totals, output_variables)
-                    V_cell_right_valid = require_terminal_voltage(case, output_variables)
-                    V_cell_right = output_variables["cell voltage"]
-                else
-                    V_cell_right, V_cell_right_valid = sample_multispme_terminal_voltage(
-                        case, y_new, t_candidate, candidate_mech)
                 end
-                if locate_cutoff && V_cell_right_valid
-                    if V_cell_right <= v_l
-                        if dt_used > cutoff_dt
-                            refining_cutoff = true
-                            dt = dt_used / 2
-                            continue
-                        end
-                        cutoff_bracket = (before_s=accepted.t_global, before_V=V_cell_accepted * case.param.scale.phi,
-                            after_s=time_s,
-                            after_V=V_cell_right * case.param.scale.phi)
-                        candidate_reason = "voltage_cutoff_low"
-                    elseif V_cell_right > v_h
-                        candidate_reason = "voltage_cutoff_high"
+                V_cell_right_valid = require_terminal_voltage(case, output_variables)
+                V_cell_right = output_variables["cell voltage"]
+            elseif same_state_output
+                V_cell_right, V_cell_right_valid = sample_multispme_terminal_voltage(
+                    case, y_new, t_candidate, candidate_mech)
+            end
+
+            charge_event = :none
+            if charge_state !== nothing
+                V_cell_right_valid || error("charge control requires a defined terminal voltage")
+                endpoint_current_A = GetCellCurrent(case, output_variables)
+                right_operator_A = GetCellCurrent(case, step_variables)
+                voltage_scale = case.param.scale.phi
+                previous = (time_s=accepted.t_global, voltage_V=V_cell_accepted * voltage_scale)
+                endpoint = (time_s=time_s, voltage_V=V_cell_right * voltage_scale, current_A=endpoint_current_A)
+                connectivity_changed = case.opt.czm.contact_resistance_enabled &&
+                    step_variables["thermal2D active_mask"] != output_variables["thermal2D active_mask"]
+                time_s > accepted.t_global || error("charging time step cannot advance global time")
+                charge_event, event_bracket = ChargeEvent(charge, charge_state, previous, endpoint, mechanical_dt_s,
+                    connectivity_changed)
+                if charge_event === :retry
+                    half_step = t_start + dt_used / 2 - t_start
+                    0 < half_step < dt_used || error("cannot resolve charging event at time $time_s s")
+                    if first_step
+                        dt_init = half_step
+                        initial_trial = initial_be_state(y0[vc], y_phi, M_old, K_old, F_old, dt_init)
+                    else
+                        dt = half_step
                     end
+                    continue
+                end
+
+                # A continuous event at the window edge can overshoot by the localization tolerance.
+                if stage === :cc
+                    upper_tol = charge.voltage_V == case.param_dim.cell.v_h && !connectivity_changed ?
+                        CHARGE_VOLTAGE_TOL_V / voltage_scale : 0.0
+                    v_l <= V_cell_right <= v_h + upper_tol ||
+                        throw(DomainError(endpoint.voltage_V, "charging endpoint is outside the cell window"))
+                elseif endpoint_current_A > 0
+                    throw(DomainError(endpoint_current_A, "holding the charging voltage would require discharge"))
+                end
+
+                set_algebraic_potentials!(y_new, endpoint_phi)
+                if charge_event === :switch
+                    # The accepted interval used CC; the next left operator starts at CV.
+                    _, K_new, F_new, output_variables, cv_phi = assemble_phase(case, y_new, t_candidate, candidate_mech, charge, :cv;
+                        collect_output=full_output)
+                    if full_output
+                        timing_call_count += 1
+                        accumulate_callmodel_timing!(timing_totals, output_variables)
+                    end
+                    require_terminal_voltage(case, output_variables) || error("charge control requires a defined terminal voltage")
+                    V_cell_right = output_variables["cell voltage"]
+                    endpoint_current_A = GetCellCurrent(case, output_variables)
+                    set_algebraic_potentials!(y_new, cv_phi)
+                    if CVStartAtCutoff(endpoint_current_A, charge.cutoff_current_A)
+                        candidate_reason = "current_cutoff"
+                    end
+                elseif charge_event === :voltage_cutoff
+                    candidate_reason = "phase_target_high"
+                elseif charge_event === :cutoff
+                    candidate_reason = "current_cutoff"
+                end
+                step_charge_Ah = ChargeIncrementAh(charge_state, right_operator_A, theta_used, mechanical_dt_s)
+            elseif ordinary_p2d
+                set_algebraic_potentials!(y_new, endpoint_phi)
+                candidate_reason = phase_voltage_reason(V_cell_right, V_cell_accepted, v_l, v_h, phase_type)
+            elseif locate_cutoff && V_cell_right_valid
+                if V_cell_right <= v_l
+                    if dt_used > cutoff_dt
+                        refining_cutoff = true
+                        dt = dt_used / 2
+                        continue
+                    end
+                    cutoff_bracket = (before_s=accepted.t_global, before_V=V_cell_accepted * case.param.scale.phi,
+                        after_s=time_s, after_V=V_cell_right * case.param.scale.phi)
+                    candidate_reason = "voltage_cutoff_low"
+                elseif V_cell_right > v_h
+                    candidate_reason = "voltage_cutoff_high"
                 end
             end
 
             terminal = t_candidate == t_end || candidate_reason != "time_limit"
-            cycle_terminal = last_phase && terminal
+            charge_incomplete = charge_state !== nothing && (candidate_reason == "time_limit" ||
+                iszero(charge_state.cc_Ah + charge_state.cv_Ah + step_charge_Ah))
+            cycle_terminal = terminal && (last_phase || charge_incomplete)
             sample_step = results_step_needed(results, n_steps+1, phase_time_s; next_dt_s=max_step_s,
                 terminal, cycle_terminal)
             if macro_stress_active && ((full_output && czm_active) ||
@@ -684,7 +839,8 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
             end
 
             full_output && (output_variables["time"]=t_candidate)
-            record_point = !retain_history || case.opt.outputType == "auto" || t_candidate == RunTime[vt] || terminal
+            record_point = !retain_history || case.opt.outputType == "auto" || t_candidate == RunTime[vt] ||
+                terminal || charge_event === :switch
             record_history = full_output && record_point
             if record_history
                 candidate_stress===nothing || write_macro_stress!(output_variables,1,candidate_stress)
@@ -716,9 +872,10 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
             end
             prepared_K_old = full_output ? copy(K_new) : K_new
             prepared_F_old = full_output ? copy(F_new) : F_new
+            next_left_variables = charge_event === :switch ? output_variables : step_variables
             prepared_contact_damage = if case.opt.czm.contact_resistance_enabled
-                # 右装配消费的旧接受损伤；不能替换成此后力学求得的candidate_mech损伤。
-                copy_assembly_contact_damage(step_variables)
+                # 使用下一步左算子的装配损伤；普通步沿用本步右算子，切换使用新 CV 算子。
+                copy_assembly_contact_damage(next_left_variables)
             else
                 nothing
             end
@@ -735,7 +892,8 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
                 output_variables["thermal2D transferred charge"] = budget.Q_branch
                 output_variables["thermal2D collector dissipated energy"] = budget.E_collector
                 output_variables["thermal2D contact dissipated energy"] = budget.E_contact
-                (right_sources, budget)
+                next_left_sources = charge_event === :switch ? copy_assembly_sources(next_left_variables) : right_sources
+                (next_left_sources, budget)
             else
                 (nothing, nothing)
             end
@@ -745,11 +903,22 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
                 v = v_next
             end
             if summarize_phase && record_point
-                next_statistics = phase_step_statistics(case, y_new, step_variables, t_candidate)
-                capacity += 0.5 * (abs(phase_statistics.I_app_A) + abs(next_statistics.I_app_A)) *
-                    (next_statistics.time_s - phase_statistics.time_s) / 3600.0
+                statistics_assembly = charge_state === nothing && !ordinary_p2d ? step_variables : output_variables
+                next_statistics = phase_step_statistics(case, y_new, statistics_assembly, t_candidate)
+                if charge_state === nothing && !measure_discharge
+                    capacity += current_throughput_Ah(phase_statistics.I_app_A, next_statistics.I_app_A,
+                        next_statistics.time_s - phase_statistics.time_s)
+                end
                 T_max = max(T_max, next_statistics.T_max)
                 phase_statistics = next_statistics
+            end
+            if charge_state !== nothing
+                UpdateCharge!(charge_state, charge_event, event_bracket, step_charge_Ah, right_operator_A, endpoint_current_A)
+                charge_event === :switch && (dt = dt_min)
+            elseif measure_discharge
+                discharge_right_A = GetCellCurrent(case, step_variables)
+                discharge_Ah += current_throughput_Ah(discharge_left_A, discharge_right_A, mechanical_dt_s)
+                discharge_left_A = discharge_right_A
             end
             variables === nothing || (variables["accepted"] = candidate)
             mechanical_csv === nothing || publish_mechanical_csv_step!(mechanical_csv, prepared_csv.tables)
@@ -775,17 +944,28 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
 
     end
 
+    charge_protocol = charge_state === nothing ? nothing : ChargeSummary(charge_state, accepted.t_global)
     if summarize_phase
+        if charge_protocol !== nothing
+            capacity = charge_protocol.total_Ah
+        elseif measure_discharge
+            capacity = discharge_Ah
+        end
         return (; termination_reason, V_start, V_end=V_cell_accepted*case.param.scale.phi,
-            capacity, T_max, T_mean_end=phase_statistics.T_mean)
+            capacity, T_max, T_mean_end=phase_statistics.T_mean, charge_protocol)
     end
     if !full_output
         result = (; termination_reason, time_s=accepted.t_global, n_steps)
+        if charge_protocol !== nothing
+            return (; result..., charge_protocol)
+        end
         return locate_cutoff ? (; result..., voltage_cutoff_bracket=cutoff_bracket) : result
     end
     solve_result = PostProcessing(case, history, v, timing_totals, timing_call_count)
     solve_result["termination_reason"] = termination_reason
     locate_cutoff && (solve_result["voltage_cutoff_bracket"] = cutoff_bracket)
+    charge_protocol === nothing || (solve_result["charge protocol"] = charge_protocol)
+    measure_discharge && (solve_result["discharge throughput [Ah]"] = discharge_Ah)
 
     # 附加热相关历史数据
     if case.opt.per_element_spme && case.opt.thermalmodel == "distributed2D"
@@ -846,6 +1026,59 @@ function add_step_callback_diagnostics!(output, assembled, case, prepared_csv)
         end
     end
     return nothing
+end
+
+function assemble_phase(case, y, t, mech, charge, stage; collect_output, output_fields=())
+    if charge !== nothing && charge.input_at !== nothing
+        time_s = t * case.param.scale.t0
+        target = charge.input_at(time_s)
+        if !(target isa Real && Float64(target) == charge.input_value)
+            field, unit = stage === :cc ? ("Current", "A") : ("Voltage", "V")
+            throw(ArgumentError("opt.$field must stay at $(charge.input_value) $unit, got $target at $time_s s"))
+        end
+    end
+    if stage === :cc
+        return CallModel(case, y, t; jacobi="update", mech, collect_output, output_fields,
+            charge_current_A=-charge.cc_current_A)
+    elseif stage === :cv
+        return CallModel(case, y, t; jacobi="update", mech, collect_output, output_fields,
+            hold_voltage_V=charge.voltage_V)
+    end
+    return CallModel(case, y, t; jacobi="update", mech, collect_output, output_fields)
+end
+
+function set_algebraic_potentials!(y, y_phi)
+    isempty(y_phi) && return nothing
+    copyto!(y, length(y) - length(y_phi) + 1, y_phi, 1, length(y_phi))
+    return nothing
+end
+
+function phase_voltage_reason(voltage, previous_voltage, v_l, v_h, phase_type)
+    if v_l <= previous_voltage <= v_h
+        if phase_type === PHASE_DISCHARGE && voltage <= v_l
+            return "phase_target_low"
+        elseif phase_type === PHASE_CHARGE && voltage >= v_h
+            return "phase_target_high"
+        end
+    end
+    if voltage < v_l
+        return "voltage_cutoff_low"
+    elseif voltage > v_h
+        return "voltage_cutoff_high"
+    end
+    return "time_limit"
+end
+
+function incomplete_charge_cycle(cycle, final_state, reason)
+    discharge = cycle.discharge.terminated_by === :none ? nothing : cycle.discharge
+    return (; cycle_idx=cycle.cycle_idx, reason, charge=cycle.charge, discharge,
+        rest1=cycle.rest1, rest2=cycle.rest2, final_state)
+end
+
+function initial_be_state(y, y_phi, M, K, F, dt)
+    y_c = (M - K * dt) \ (M * y + F * dt)
+    all(isfinite, y_c) || error("non-finite initial numerical state")
+    return vcat(y_c, y_phi)
 end
 
 function require_terminal_voltage(case::Case, variables)

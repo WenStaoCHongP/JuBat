@@ -26,9 +26,11 @@ function ModelInitialisation(case::Case)
             cs_n_init = fill(case.param.NE.cs0, Nrn, 1)
             cs_p_init = fill(case.param.PE.cs0, Nrp, 1)
             ce0 = fill(case.param.EL.ce0, Ne, 1)
-            phie0 = fill(-1.0 * case.param.NE.U(case.param.NE.cs0), Ne, 1)
-            phis_p = fill(1.0 * case.param.PE.U(case.param.PE.cs0), Nn, 1) .+ phie0[1] # guessed values are not used
-            phis_n = zeros(Float64, Np, 1)
+            u_n = case.param.NE.U(case.param.NE.cs0)
+            u_p = case.param.PE.U(case.param.PE.cs0)
+            phie0 = fill(-u_n, Ne, 1)
+            phis_p = fill(u_p - u_n, Np, 1)
+            phis_n = zeros(Float64, Nn, 1)
             y0 = [cs_n_init;  cs_p_init; ce0]
         else
             error( "Error: $(case.opt.model) model has not been implemented!\n ")

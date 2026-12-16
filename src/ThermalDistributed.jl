@@ -256,7 +256,7 @@ function tab_cooling_group_shares(mesh, groups)
     return weights
 end
 
-function apply_cool_method(K, F, mesh, case, t::Float64)
+function apply_cool_method(K, F, mesh, case, t::Float64; I_total=nothing)
     cool_method = case.opt.cool_method
     if cool_method == "none"
         return K, F
@@ -310,7 +310,10 @@ function apply_cool_method(K, F, mesh, case, t::Float64)
 
         # 未启用箔汇流时，沿用每极总电流按极耳数均分的热边界。
         tstar = param.tab.thickness
-        I_total = case.opt.Current(t * case.param.scale.t0) / case.param.scale.I_typ
+        # 独立热求解仍按自己的外加电流；耦合算子传入本次求得的总流。
+        if I_total === nothing
+            I_total = case.opt.Current(t * param.scale.t0) / param.scale.I_typ
+        end
         R_pos = param.tab.length / (param.tab.sig_pos * param.tab.width * tstar)
         R_neg = param.tab.length / (param.tab.sig_neg * param.tab.width * tstar)
         for (groups, R_tab) in ((pos_groups, R_pos), (neg_groups, R_neg))
@@ -333,7 +336,7 @@ function apply_cool_method(K, F, mesh, case, t::Float64)
     return K, F
 end
 
-function ThermalDistributed2D_BC(KT, FT, case::Case, t::Float64)
+function ThermalDistributed2D_BC(KT, FT, case::Case, t::Float64; I_total=nothing)
     mesh = case.mesh["thermal2D"]
     # 只做一次 copy（消除三重 copy → 单次 copy）
     K = copy(KT)
@@ -368,7 +371,7 @@ function ThermalDistributed2D_BC(KT, FT, case::Case, t::Float64)
 
     # 使用 setup_thermal2D_mesh 预计算的边界缓存。
     K, F = apply_convection_bc(K, F, mesh, nothing, case; edge_cache=case.mesh["thermal2D boundary edges"])
-    K, F = apply_cool_method(K, F, mesh, case, t)
+    K, F = apply_cool_method(K, F, mesh, case, t; I_total)
     return K, F
 end
 

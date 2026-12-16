@@ -1,5 +1,12 @@
-function P2D(case::Case, yt::Array{Float64}, t::Float64; jacobi::String)
-    variables = P2D_variables(case, yt, t)
+function P2D(case::Case, yt::Array{Float64}, t::Float64; jacobi::String,
+        charge_current_A::Union{Nothing,Real}=nothing, hold_voltage_V::Union{Nothing,Real}=nothing)
+    param = case.param
+    if hold_voltage_V === nothing
+        current_A = charge_current_A === nothing ? case.opt.Current(t * param.scale.t0) : charge_current_A
+    else
+        current_A = 0.0
+    end
+    variables = P2D_variables(case, yt, t, current_A)
     if case.opt.mechanicalmodel == "full"
         variables = Mechanical(case,variables)
         theta_Mn = variables["negative particle stress coupling diffusion coefficient"][1]
@@ -14,7 +21,6 @@ function P2D(case::Case, yt::Array{Float64}, t::Float64; jacobi::String)
     end
     csn_gs = variables["negative particle concentration at gauss point"]
     csp_gs = variables["positive particle concentration at gauss point"]
-    param = case.param
     mesh_np = case.mesh["negative particle"]
     mesh_pp = case.mesh["positive particle"]
     mesh_el = case.mesh["electrolyte"]
@@ -29,15 +35,26 @@ function P2D(case::Case, yt::Array{Float64}, t::Float64; jacobi::String)
         M_ne_d = M_ne_d .* param.scale.ts_n / param.scale.t0
         M_pe_d = M_pe_d .* param.scale.ts_p / param.scale.t0
     end
-    _, K_ne_p = ElectrodePotential(param.NE, mesh_ne, mesh_ne.nlen)
-    _, K_pe_p = ElectrodePotential(param.PE, mesh_pe, mesh_pe.nlen)
+    T = variables["temperature"]
+    _, K_ne_p = ElectrodePotential(param.NE, mesh_ne, mesh_ne.nlen, T)
+    _, K_pe_p = ElectrodePotential(param.PE, mesh_pe, mesh_pe.nlen, T)
     M_el_d, K_el_d = ElectrolyteDiffusion(param, mesh_el, mesh_el.nlen, variables)   
-    M_el_p, K_el_p = ElectrolytePotential(param, mesh_el, mesh_el.nlen, variables) 
+    _, K_el_p = ElectrolytePotential(param, mesh_el, mesh_el.nlen, variables)
     M_el_d = M_el_d .* param.scale.te / param.scale.t0
 
-    # # need to update source term
     K_pot = blockdiag(K_ne_p, K_pe_p, K_el_p)
-    phi_new, variables = P2D_potentials(case, yt, t, K_pot, variables)
+    relative = copy(K_pot)
+    n_solid = mesh_ne.nlen + mesh_pe.nlen
+    for row in (1, n_solid, n_solid + 1)
+        relative[row, :] .= 0.0
+        relative[row, row] = -1.0
+    end
+    relative_factor = lu(relative)
+    if hold_voltage_V === nothing
+        phi_new, variables = P2D_potentials(case, yt, t, K_pot, relative_factor, variables, current_A)
+    else
+        phi_new, variables = P2D_at_voltage(case, yt, t, K_pot, relative_factor, variables, hold_voltage_V)
+    end
     # The potential iteration leaves the particle concentration unchanged.
     variables["negative particle concentration at gauss point"] = csn_gs
     variables["positive particle concentration at gauss point"] = csp_gs
@@ -53,10 +70,10 @@ function P2D_mass_BC(case::Case, variables::Dict{String, Union{Array{Float64},Fl
     # electrode particle diffusion source term
     j_n = variables["negative electrode interfacial current density"]
     j_p = variables["positive electrode interfacial current density"]
-    flux_np = zeros(Float64, case.mesh["negative particle"].nlen, 1)
+    flux_np = zeros(Float64, case.mesh["negative particle"].nlen)
     v_np_surf = case.index["negative particle surface lithium concentration"]
     flux_np[v_np_surf] = - j_n * param.NE.rs^2
-    flux_pp = zeros(Float64, case.mesh["positive particle"].nlen, 1)
+    flux_pp = zeros(Float64, case.mesh["positive particle"].nlen)
     v_pp_surf = case.index["positive particle surface lithium concentration"] .- case.mesh["negative particle"].nlen
     flux_pp[v_pp_surf] = - j_p * param.PE.rs^2
 
@@ -83,10 +100,8 @@ function P2D_mass_BC(case::Case, variables::Dict{String, Union{Array{Float64},Fl
     return [flux_np; flux_pp; flux_el]
 end
 
-function P2D_charge_BC(case::Case, variables::Dict{String, Union{Array{Float64},Float64}})
+function P2D_charge_BC(case::Case, variables::Dict{String, Union{Array{Float64},Float64}}, I_app)
     param = case.param
-    t = variables["time"]
-    I_app =case.opt.Current(t * case.param.scale.t0) / param.scale.I_typ
     mesh_el = case.mesh["electrolyte"]
     Vi_el = mesh_el.element[mesh_el.gs.ele,:]
     n_sp_gs = case.opt.Ns * mesh_el.gs.order
@@ -99,14 +114,14 @@ function P2D_charge_BC(case::Case, variables::Dict{String, Union{Array{Float64},
     coeff_ne = mesh_ne.gs.weight .* mesh_ne.gs.detJ * param.NE.as .* j_n_gs
     Vi_ne = mesh_ne.element[mesh_ne.gs.ele,:]
     flux_ne = Assemble1D(Vi_ne, mesh_ne.gs.Ni, coeff_ne, mesh_ne.nlen)
-    flux_ne[1] += - I_app # this item is wiped and not used
+    flux_ne[1] -= I_app
 
     # positive electrode charge source term
     mesh_pe = case.mesh["positive electrode"]
     coeff_pe = mesh_pe.gs.weight .* mesh_pe.gs.detJ * param.PE.as .* j_p_gs
     Vi_pe = mesh_pe.element[mesh_pe.gs.ele,:]
     flux_pe = Assemble1D(Vi_pe, mesh_pe.gs.Ni, coeff_pe, mesh_pe.nlen)
-    flux_pe[end] += I_app    # this item is wiped and not used
+    flux_pe[end] += I_app
 
     # electrolyte charge source term
     coeff_elc = mesh_el.gs.weight .* mesh_el.gs.detJ .* aj_el_gs
@@ -128,96 +143,139 @@ function P2D_charge_BC(case::Case, variables::Dict{String, Union{Array{Float64},
     return flux_ne, flux_pe, flux_elc
 end
 
-function P2D_potentials(case::Case, yt::Array{Float64}, t::Float64, K_pot::SparseArrays.SparseMatrixCSC{Float64, Int64}, variables::Dict{String, Union{Array{Float64},Float64}})
-    iter_max = 100;
+function P2D_at_voltage(case, yt, t, K_pot, relative_factor, initial, voltage_V)
+    param = case.param
+    target = voltage_V / param.scale.phi
+    phi_zero, zero = P2D_potentials(case, yt, t, K_pot, relative_factor, initial, 0.0)
+    at_zero = zero["cell voltage"] - target
+    abs(at_zero) <= 1e-8 && return phi_zero, zero
+
+    function evaluate(I_app)
+        solved = P2D_potentials(case, yt, t, K_pot, relative_factor, zero, I_app * param.scale.I_typ)
+        value = solved[2]["cell voltage"] - target
+        isfinite(value) || error("non-finite P2D CV voltage residual at normalized current $I_app")
+        return value, solved
+    end
+    outer = copysign(0.25, at_zero)
+    for _ in 1:64
+        at_outer, solved = evaluate(outer)
+        abs(at_outer) <= 1e-8 && return solved
+        if signbit(at_outer) != signbit(at_zero)
+            return bisect_charge_current(evaluate, at_zero, outer, at_outer)[2]
+        end
+        outer *= 2
+    end
+    error("could not bracket a P2D CV current at $voltage_V V")
+end
+
+function P2D_potentials(case::Case, yt, t, K_pot, relative_factor, variables, current_A)
+    iter_max = 100
     rel_tol = 1e-9
-    mesh_np = case.mesh["negative particle"]
-    mesh_pp = case.mesh["positive particle"]
-    mesh_el = case.mesh["electrolyte"]
+    param = case.param
+    I_app = current_A / param.scale.I_typ
     mesh_ne = case.mesh["negative electrode"]
     mesh_pe = case.mesh["positive electrode"]
-    
-    # direct enforcement
-    K_pot[1 ,:] .= 0.0
-    K_pot[1, 1] = - 1.0
-    K_pot[mesh_ne.nlen + mesh_pe.nlen,:] .= 0.0
-    K_pot[mesh_ne.nlen + mesh_pe.nlen, mesh_ne.nlen + mesh_pe.nlen] = - 1.0
-    K_pot[mesh_ne.nlen + mesh_pe.nlen + 1,:] .= 0.0
-    K_pot[mesh_ne.nlen + mesh_pe.nlen + 1, mesh_ne.nlen + mesh_pe.nlen + 1] = - 1.0
-
-    I_app =case.opt.Current(t * case.param.scale.t0) / case.param.scale.I_typ
+    gs_ne = mesh_ne.gs
+    gs_pe = mesh_pe.gs
+    en = mesh_ne.element[gs_ne.ele, :]
+    ep = mesh_pe.element[gs_pe.ele, :]
+    n_ne = mesh_ne.nlen
+    n_pe = mesh_pe.nlen
+    n_solid = n_ne + n_pe
     j0_n_gs = variables["negative electrode exchange current density at Gauss point"]
     j0_p_gs = variables["positive electrode exchange current density at Gauss point"]
     u_n_gs = variables["negative electrode open circuit potential at Gauss point"]
-    u_p_gs = variables["positive electrode open circuit potential at Gauss point"] 
+    u_p_gs = variables["positive electrode open circuit potential at Gauss point"]
     T = variables["temperature"]
-    
-    gs_ne = mesh_ne.gs
-    gs_pe = mesh_pe.gs
-    element_ne = mesh_ne.element
-    element_pe = mesh_pe.element
-    Vp0 = u_p_gs[end] # this is reference value and will be corrected by iterations
-    # Ve = 0    
-    stress_theta_n_surf_gs = variables["negative particle surface tangential stress at gauss point"]
-    stress_theta_p_surf_gs = variables["positive particle surface tangential stress at gauss point"]
-    for i = 1:iter_max
-    # # relative potential        
-        j_n_gs_old = variables["negative electrode interfacial current at Gauss point"]
-        j_p_gs_old = variables["positive electrode interfacial current at Gauss point"]
-        j_gs_old = [j_n_gs_old; j_p_gs_old]
-        flux_ne, flux_pe, flux_elc = P2D_charge_BC(case, variables)  
+    Vp0 = u_p_gs[end]
+    stress_n = (2/3) * param.NE.Omega .* variables["negative particle surface tangential stress at gauss point"]
+    stress_p = (2/3) * param.PE.Omega .* variables["positive particle surface tangential stress at gauss point"]
+    yt_new = copy(yt)
+    phi_indices = first(case.index["negative electrode potential"]):last(case.index["electrolyte potential"])
+    F_pot = vec(vcat(P2D_charge_BC(case, variables, I_app)...))
+    equation_error, balance_n, balance_p = Inf, Inf, Inf
+    abs_K = abs.(K_pot)
+    for _ in 1:iter_max
+        F_rel = copy(F_pot)
+        F_rel[1] = 0.0
+        F_rel[n_solid] = Vp0
+        F_rel[n_solid + 1] = 0.0
+        phi_rel = -(relative_factor \ F_rel)
+        phis_n = phi_rel[1:n_ne]
+        phis_p = phi_rel[n_ne + 1:n_solid]
+        phie = phi_rel[n_solid + 1:end]
+        eta_n = sum(gs_ne.Ni .* (phis_n - phie[1:n_ne])[en], dims=2) - u_n_gs - stress_n
+        eta_p = sum(gs_pe.Ni .* (phis_p - phie[end - n_pe + 1:end])[ep], dims=2) - u_p_gs - stress_p
+        Ve = -p2d_kinetic_shift(mesh_ne, param.NE.as, j0_n_gs, eta_n, T, I_app)
+        Vp = p2d_kinetic_shift(mesh_pe, param.PE.as, j0_p_gs, eta_p, T, -I_app) + Ve
 
-        # direct enforcement
-        flux_ne[1] = 0.0
-        flux_pe[end] = Vp0
-        flux_elc[1] = 0.0
-
-        F_pot = [flux_ne; flux_pe; flux_elc]
-        phi_new_rel = - K_pot \ F_pot
-        phis_n_rel = phi_new_rel[1:mesh_ne.nlen]
-        phis_p_rel = phi_new_rel[mesh_ne.nlen + 1 : mesh_ne.nlen + mesh_pe.nlen]
-        phie_rel = phi_new_rel[mesh_ne.nlen + mesh_pe.nlen + 1 : end]
-        phie_n_rel = phie_rel[1 : mesh_ne.nlen]
-        phie_p_rel = phie_rel[end - mesh_pe.nlen + 1 : end]
-        phis_n_gs_rel = sum(gs_ne.Ni .* phis_n_rel[element_ne[gs_ne.ele,:]], dims=2)
-        phis_p_gs_rel = sum(gs_pe.Ni .* phis_p_rel[element_pe[gs_pe.ele,:]], dims=2)
-        phie_n_gs_rel = sum(gs_ne.Ni .* phie_n_rel[element_ne[gs_ne.ele,:]], dims=2)
-        phie_p_gs_rel = sum(gs_pe.Ni .* phie_p_rel[element_pe[gs_pe.ele,:]], dims=2)
-        eta_n_gs_rel = phis_n_gs_rel - phie_n_gs_rel - u_n_gs - (2/3) * stress_theta_n_surf_gs * case.param.NE.Omega 
-        eta_p_gs_rel = phis_p_gs_rel - phie_p_gs_rel - u_p_gs - (2/3) * stress_theta_p_surf_gs * case.param.PE.Omega
-    # # reference potential  
-        I_np = IntV(case.param.NE.as .* j0_n_gs .* exp.(0.5 * eta_n_gs_rel ./ T), mesh_ne)
-        I_nn = IntV(case.param.NE.as .* j0_n_gs .* exp.(-0.5 * eta_n_gs_rel ./ T), mesh_ne)
-        I_pp = IntV(case.param.PE.as .* j0_p_gs .* exp.(0.5 * eta_p_gs_rel ./ T), mesh_pe)
-        I_pn = IntV(case.param.PE.as .* j0_p_gs .* exp.(-0.5 * eta_p_gs_rel ./ T), mesh_pe)
-        Ve = - 2.0 * T[1] * log((I_app + sqrt(4.0 * I_np * I_nn + I_app^2.0))/ 2.0 / I_np)
-        Vp = 2.0 * T[1] * log((- I_app + sqrt(4.0 * I_pp * I_pn + I_app^2.0)) / 2.0 / I_pp) + Ve
-
-        # solve electrode & electrolyte potentials
-        phi_new = [phis_n_rel; phis_p_rel .+ Vp; phie_rel .+ Ve]
-        yt_new =  deepcopy(yt)
-        yt_new[length(yt) - length(phi_new) + 1 : end,1] = phi_new
-        # Vp += phis_p_rel[end]
-        # Ve += phie_rel[1]
-        variables = P2D_variables(case, yt_new, t)
+        phi = vcat(phis_n, phis_p .+ Vp, phie .+ Ve)
+        yt_new[phi_indices] = phi
+        variables = P2D_variables(case, yt_new, t, current_A)
         if case.opt.mechanicalmodel == "full"
-            variables = Mechanical(case,variables)
+            Mechanical(case, variables)
         end
-        j_n_gs_new = variables["negative electrode interfacial current at Gauss point"]
-        j_p_gs_new = variables["positive electrode interfacial current at Gauss point"]
-        j_gs_new = [j_n_gs_new; j_p_gs_new]
-        error_j = norm(j_gs_new - j_gs_old) / norm(j_gs_old)
-        # error_phi =  norm(phi_new - phi_old) / norm(phi_old) 
-        if  error_j < rel_tol # && error_phi < rel_tol # the error of phi is much smaller than that of j
-            return phi_new, variables
-        elseif i == iter_max
-            print("maximum iteration mumber has been reached for solving potential equations \n")
-            return phi_new, variables
+        fluxes = P2D_charge_BC(case, variables, I_app)
+        F_pot = vec(vcat(fluxes...))
+        residual = K_pot * phi + F_pot
+        all(isfinite, residual) || error("non-finite P2D potential equation residual at $current_A A")
+        equation_error = norm(residual, Inf)
+        balance_n, balance_p = sum(fluxes[1]), sum(fluxes[2])
+        if p2d_potential_converged(case, variables, phi, abs_K, F_pot, residual,
+                (balance_n, balance_p), I_app, rel_tol)
+            return phi, variables
         end
     end
+    error("P2D potential equations did not converge in $iter_max iterations at $current_A A " *
+        "(equation residual $equation_error, electrode balance residuals $balance_n and $balance_p)")
 end
 
-function P2D_variables(case::Case, yt::Array{Float64}, t::Float64)
+function p2d_potential_converged(case, variables, phi, abs_K, flux, residual, balances, I_app, rel_tol)
+    # Test all original rows, including the three reference rows eliminated from
+    # the relative solve. Track stiffness roundoff per row and propagate the
+    # potential cancellation in each Butler–Volmer source through its shape functions.
+    kinetic_roundoff = map((("negative", case.param.NE), ("positive", case.param.PE))) do (side, layer)
+        phi_s = variables["$side electrode potential"]
+        phi_e = variables["electrolyte potential in $side electrode"]
+        u = variables["$side electrode open circuit potential at Gauss point"]
+        stress = (2/3) * layer.Omega .* variables["$side particle surface tangential stress at gauss point"]
+        scale = norm(phi_s, Inf) + norm(phi_e, Inf) + norm(u, Inf) + norm(stress, Inf)
+        j = variables["$side electrode interfacial current at Gauss point"]
+        j0 = variables["$side electrode exchange current density at Gauss point"]
+        T = variables["temperature"]
+        return (16eps(Float64) * scale * layer.as / (2 * T)) .* hypot.(j, 2 .* j0)
+    end
+    mesh_ne = case.mesh["negative electrode"]
+    mesh_pe = case.mesh["positive electrode"]
+    mesh_el = case.mesh["electrolyte"]
+    net_tol = rel_tol * abs(I_app)
+    for (balance, uncertainty, mesh) in zip(balances, kinetic_roundoff, (mesh_ne, mesh_pe))
+        abs(balance) <= net_tol + IntV(uncertainty, mesh) || return false
+    end
+    separator = zeros(length(case.mesh["separator"].gs.ele), 1)
+    roundoff_el = vcat(kinetic_roundoff[1], separator, kinetic_roundoff[2])
+    row_sources = map((mesh_ne, mesh_pe, mesh_el), (kinetic_roundoff..., roundoff_el)) do mesh, uncertainty
+        gs = mesh.gs
+        Assemble1D(mesh.element[gs.ele, :], abs.(gs.Ni), gs.weight .* gs.detJ .* uncertainty, mesh.nlen)
+    end
+    row_roundoff = 64eps(Float64) .* (abs_K * abs.(phi)) .+ vec(vcat(row_sources...))
+    equation_tol = rel_tol .* max.(abs.(flux), abs(I_app)) .+ row_roundoff
+    return all(abs.(residual) .<= equation_tol)
+end
+
+function p2d_kinetic_shift(mesh, area, j0, eta, T, current)
+    positive = IntV(area .* j0 .* exp.(eta ./ (2 * T)), mesh)
+    negative = IntV(area .* j0 .* exp.(-eta ./ (2 * T)), mesh)
+    all(x -> isfinite(x) && x > 0.0, (positive, negative)) ||
+        throw(DomainError((positive, negative), "invalid P2D integrated Butler–Volmer coefficients"))
+    # Algebraic inverse of A exp(z) - B exp(-z) = I, without subtracting
+    # nearly equal quantities when current is small or of opposite sign.
+    return 2 * T * (asinh(current / (2 * sqrt(positive) * sqrt(negative))) +
+        (log(negative) - log(positive)) / 2)
+end
+
+function P2D_variables(case::Case, yt::Array{Float64}, t::Float64,
+        current_A::Real=case.opt.Current(t * case.param.scale.t0))
     param = case.param
     variables = StandardVariables(case, 1)
     var_list = collect(keys(case.index))
@@ -294,6 +352,6 @@ function P2D_variables(case::Case, yt::Array{Float64}, t::Float64)
     variables["time"] = t
     variables["temperature"] = T
     variables["cell voltage"] = phis_p[end] - phis_n[1]
-    variables["cell current"] =case.opt.Current(t * case.param.scale.t0) / case.param_dim.cell.I1C
+    variables["cell current"] = current_A / case.param_dim.cell.I1C
     return variables
 end

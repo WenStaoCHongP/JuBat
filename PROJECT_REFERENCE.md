@@ -1,6 +1,6 @@
 # JuBat 按需技术参考
 
-项目规则见 [AGENTS.md](AGENTS.md)。函数、变量与物理参数命名见[命名规格](NAMING_SPEC.md)。下列接口对照 `codex/src-physics-modularization` 的 `29afab2` 整理。切换工作树后按目标版本核对实现，数值结论另查[基线](Simplify/baseline.md)和对应运行记录。
+项目规则见 [AGENTS.md](AGENTS.md)。函数、变量与物理参数命名见[命名规格](NAMING_SPEC.md)。切换工作树后按目标版本核对接口，数值结论另查[基线](Simplify/baseline.md)和对应运行记录。
 
 ## 源码与文档入口
 
@@ -75,7 +75,80 @@ Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`th
 
 **纯热模型**使用 [`solve_thermal(case; thermal_variables)`](src/Thermal.jl)。输入时间和步长为秒，末步按剩余时长截短。回调时间和返回的 `time` 已除以 `scale.t0`，`T_nodes` 和 `T_hist` 按 `T_ref` 归一化。要保留节点温度历史需指定 `thermal_record=true`。
 
-**恒压充电**的任务 94 首期在 `codex/spme-lumped-cccv` 工作树，提交 `db7ab0a` 面向单 SPMe 与集总热。`29afab2` 的 `Option` 尚无 `charge_protocol`。续作从[本地任务索引](docs/planning-with-files/index.md)进入目标工作树查看实际差异与验证记录。
+### 恒流、恒压与 CC–CV 充电
+
+`Solve(case)` 的独立恒流（CC）、独立恒压（CV）和 CC–CV 共用一套充电接口。
+
+| 电化学入口 | 热力配置 |
+|---|---|
+| 单 SPM、单 SPMe、P2D | `thermalmodel="none"` 或 `"lumped"`，颗粒力学沿用各模型可用的组合。关闭热演化时使用算例初温。 |
+| 逐单元 SPMe | `per_element_spme=true`、`thermalmodel="distributed2D"`。按 `SetCase` 的条件使用极耳冷却、箔汇流、共节点力学、CZM 与电子接触电阻。 |
+| 纯热、独立力学、`sP2D` | 纯热和独立力学缺少电化学端压，现役代码缺少 `sP2D` 实现。 |
+
+参数集另受模型约束。包含完整交换电流密度定律 `i0` 的电极参数须使用 SPMe。
+
+逐单元 SPMe 在 CV 时按公共端压求各支路电流，尾流判据使用整芯电流之和。已有压降和产热路径继续消费实际装配电流。P2D 的接受态和记录端压使用同一浓度、温度和电流下收敛的电势。
+
+载入 [example/spme_lumped_cccv.jl](example/spme_lumped_cccv.jl) 后，可以用以下任一方式配置独立 CC。
+
+```julia
+case = spme_lumped_cccv_case(protocol=JuBat.Experiment(["Charge at 5 A until 4.2 V"]))
+result = JuBat.Solve(case)
+
+case = spme_lumped_cccv_case(protocol=nothing)
+case.opt.Current = t -> -5.0
+case.opt.cutoff_voltage_V = 4.2
+result = JuBat.Solve(case)
+```
+
+独立 CC 以已接受状态的端电压定位截止，保留截止区间并结束恒流阶段。`cutoff_voltage_V` 设定充电目标，须落在 `cell.v_l` 到 `cell.v_h` 的电压窗口内。单次求解的 `Current(t)` 用负号表示充电。循环仍给 `Current(t)` 正的放电电流，直接配置的 CC 充电相位取其相反数。字符串内的电流始终写正幅值，循环放电仍由 `Current(t)` 给定。只给 `Current(t)` 时，沿用其原有波形求解行为。
+
+以下两种独立 CV 配置等价。
+
+```julia
+case = spme_lumped_cccv_case(protocol=JuBat.Experiment(["Hold at 4.2 V until 10 mA"]))
+result = JuBat.Solve(case)
+
+case = spme_lumped_cccv_case(protocol=nothing)
+opt = case.opt
+opt.Voltage = t -> 4.2
+opt.cutoff_current_A = 0.01
+result = JuBat.Solve(case)
+```
+
+独立 CV 的初始电流由端电压约束求得，没有 5 A 限流。`cutoff_current_A` 用正安培值，字符串中的 `C/50` 可对应 `case.param_dim.cell.I1C / 50`。独立 CC 的 `Current(t)` 和独立 CV 的 `Voltage(t)` 在充电装配时须给出恒定值。两者均接收秒，单次从 `opt.time[1]` 起算，循环充电从局部 0 s 起算。充电目标可等于电芯上限。两项直接入口相互独立，选择任一直接入口时须清除已有 `opt.charge_protocol`。
+
+CC–CV 使用成对的 Charge 和 Hold 步。
+
+```julia
+combined = JuBat.Experiment([(
+    "Charge at 5 A until 4.2 V",
+    "Hold at 4.2 V until 10 mA",
+)])
+case = spme_lumped_cccv_case(protocol=combined)
+result = JuBat.Solve(case)
+```
+
+同一个 `combined` 可赋给其它兼容算例。先按模型配置建算例，再选择充电协议，例如集总热 SPM。
+
+```julia
+param = JuBat.ChooseCell("Jellyroll")
+param.NE.cs0, param.PE.cs0 = JuBat.compute_cs0_from_soc(param, 0.65)
+opt = JuBat.Option(model="SPM", thermalmodel="lumped", time=[0.0 10800.0])
+case = JuBat.SetCase(param, opt)
+case.opt.charge_protocol = combined
+result = JuBat.Solve(case)
+```
+
+字符串的电流支持 `A`、`mA`、`1C` 和 `C/50`，按 `cell.I1C` 换算 C 倍率。组合协议的两个电压必须一致，尾流低于恒流电流。
+
+单次的 `opt.time` 或循环的 `t_charge` 限定整段充电。切换在同一时刻重建 CV 装配，切换前最后一个接受区间归 CC。分段 Ah 按实际推进的左右装配电流和时间权重累计，尾流按同一候选右端的整芯电流判断。稀疏历史或精简 CSV 不改变协议容量。采用显式协议的循环中，放电容量按每个接受步的绝对整芯电流作梯形积分，结果不依赖保存频率。
+
+单次结果 `result["charge protocol"]`、循环相位 `cycle_result.charge.charge_protocol` 都保留 `cc_duration_s`、`cv_duration_s`、`cc_Ah`、`cv_Ah`、`total_Ah`、`switch_time_s` 和电压/尾流事件区间。时长为相位内分段秒数，切换和区间使用全局秒数。独立 CC 不填切换时刻，CV 直接起步的 CC 时长和 Ah 为零。接触通断造成阈值跳过时保存实际跨越两端和 `:electronic_connectivity_change`，持续违反控制约束的情况报错。
+
+独立 CC 正常截止为 `"phase_target_high"`，循环相位记作 `:voltage`。CV 尾流截止为 `"current_cutoff"`，达到时间上限为 `"time_limit"`。显式充电的循环遇到时限、零充入量或放电量为零时返回 `incomplete_cycle`，并保留实际相位、终态与 `:charge_time_limit`、`:zero_charge_capacity` 或 `:zero_discharge_capacity`。该圈不生成库仑效率或 SOH。`save_detailed=false` 仍保留相位协议摘要，`save_detailed=true` 还保留完整相位结果和终态。selected CSV 中的 `assembled_voltage_V` 仍表示推进用装配电压。
+
+运行示例用 `julia --project=. example/spme_lumped_cccv.jl`。
 
 ### 力学配置
 

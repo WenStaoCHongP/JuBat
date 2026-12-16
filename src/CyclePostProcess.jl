@@ -6,7 +6,7 @@ function phase_termination_symbol(reason::String)
         return :time
     elseif reason == "phase_target_low" || reason == "phase_target_high"
         return :voltage
-    elseif reason == "voltage_cutoff_low" || reason == "voltage_cutoff_high"
+    elseif reason in ("voltage_cutoff_low", "voltage_cutoff_high", "current_cutoff")
         return Symbol(reason)
     end
     error("Unknown phase termination reason: $reason")
@@ -52,12 +52,23 @@ function phase_step_statistics(case, y, assembly, t)
         T_max, T_mean)
 end
 
-function phase_history_statistics(case, solve_result)
+function current_throughput_Ah(left_A, right_A, dt_s)
+    return 0.5 * (abs(left_A) + abs(right_A)) * dt_s / 3600.0
+end
+
+function phase_history_statistics(case, solve_result; charge_protocol_active=false, measure_discharge=false)
     time_s = solve_result["time [s]"]
     V_cell_V = solve_result["cell voltage [V]"]
-    I_app_A = solve_result["cell current [A]"]
-    capacity = sum((0.5*(abs(I_app_A[k-1])+abs(I_app_A[k]))*(time_s[k]-time_s[k-1])/3600.0
-        for k in 2:length(time_s)); init=0.0)
+    charge_protocol = charge_protocol_active ? solve_result["charge protocol"] : nothing
+    capacity = if charge_protocol !== nothing
+        charge_protocol.total_Ah
+    elseif measure_discharge
+        solve_result["discharge throughput [Ah]"]
+    else
+        I_app_A = solve_result["cell current [A]"]
+        sum((current_throughput_Ah(I_app_A[k-1], I_app_A[k], time_s[k]-time_s[k-1])
+            for k in 2:length(time_s)); init=0.0)
+    end
     if case.opt.thermalmodel == "distributed2D"
         T_max = maximum(solve_result["thermal2D temperature [K]"])
         T_mean_end = mean(solve_result["thermal2D final temperature at nodes [K]"])
@@ -66,7 +77,7 @@ function phase_history_statistics(case, solve_result)
         T_max, T_mean_end = maximum(temperature), temperature[end]
     end
     return (; V_start=V_cell_V[1], V_end=V_cell_V[end], capacity, T_max, T_mean_end,
-        termination_reason=solve_result["termination_reason"])
+        termination_reason=solve_result["termination_reason"], charge_protocol)
 end
 
 function apply_phase_statistics!(result::PhaseResult, statistics, D_max_init::Float64, D_mean_init::Float64)
@@ -76,6 +87,7 @@ function apply_phase_statistics!(result::PhaseResult, statistics, D_max_init::Fl
     result.V_start = statistics.V_start
     result.V_end = statistics.V_end
     result.capacity = statistics.capacity
+    result.charge_protocol = statistics.charge_protocol
     result.T_max = statistics.T_max
     result.T_mean_end = statistics.T_mean_end
 
@@ -94,8 +106,10 @@ function apply_phase_statistics!(result::PhaseResult, statistics, D_max_init::Fl
 end
 
 function PostProcessPhase!(result::PhaseResult, case::Case, solve_result::Dict,
-        initial_state::Union{NamedTuple,Nothing}, D_max_init::Float64, D_mean_init::Float64)
-    apply_phase_statistics!(result, phase_history_statistics(case, solve_result), D_max_init, D_mean_init)
+        initial_state::Union{NamedTuple,Nothing}, D_max_init::Float64, D_mean_init::Float64;
+        charge_protocol_active=false, measure_discharge=false)
+    statistics = phase_history_statistics(case, solve_result; charge_protocol_active, measure_discharge)
+    apply_phase_statistics!(result, statistics, D_max_init, D_mean_init)
     if result.phase_type == PHASE_REST
         initial_state === nothing && error("REST post-processing requires an initial state")
         y_start = initial_state.y

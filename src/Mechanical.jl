@@ -1,32 +1,11 @@
 function Mechanical(case::Case, variables::Dict{String, Union{Array{Float64},Float64}})
     param = case.param
     if case.opt.model == "SPM" || case.opt.model == "SPMe"
-        mesh_n = case.mesh["negative particle"]
-        mesh_p = case.mesh["positive particle"]
-        cs_n = variables["negative particle lithium concentration"]
-        cs_p = variables["positive particle lithium concentration"]
-        eta_n = variables["negative electrode overpotential"]
-        eta_p = variables["positive electrode overpotential"]
-        V_cell = variables["cell voltage"]
-        T = variables["temperature"]
-        stress_rn_center,stress_theta_n_surf,disp_surf_n,theta_Mn,csn_gs = Calstressdisp(param.NE, mesh_n, cs_n, T)
-        stress_rp_center,stress_theta_p_surf,disp_surf_p,theta_Mp,csp_gs = Calstressdisp(param.PE, mesh_p, cs_p, T)
-        eta_p_new = eta_p - (2/3) * stress_theta_p_surf * param.PE.Omega
-        eta_n_new = eta_n - (2/3) * stress_theta_n_surf * param.NE.Omega
-        V_cell_new = V_cell  - (2/3) * stress_theta_p_surf * param.PE.Omega + (2/3) * stress_theta_n_surf * param.NE.Omega
-        variables["negative particle center radial stress"] = stress_rn_center
-        variables["positive particle center radial stress"] = stress_rp_center
-        variables["negative particle surface tangential stress"] = stress_theta_n_surf
-        variables["positive particle surface tangential stress"] = stress_theta_p_surf
-        variables["negative particle surface displacement"] = disp_surf_n
-        variables["positive particle surface displacement"] = disp_surf_p
-        variables["negative particle concentration at gauss point"] = csn_gs
-        variables["positive particle concentration at gauss point"] = csp_gs
-        variables["negative particle stress coupling diffusion coefficient"] = theta_Mn
-        variables["positive particle stress coupling diffusion coefficient"] = theta_Mp
-        variables["negative electrode overpotential"] = eta_n_new
-        variables["positive electrode overpotential"] = eta_p_new
-        variables["cell voltage"] = V_cell_new[1]
+        shift_n, shift_p = single_particle_stress!(case, variables)
+        variables["negative electrode overpotential"] = variables["negative electrode overpotential"] - shift_n
+        variables["positive electrode overpotential"] = variables["positive electrode overpotential"] - shift_p
+        voltage = variables["cell voltage"] - shift_p + shift_n
+        variables["cell voltage"] = voltage[1]
     elseif case.opt.model == "P2D" || case.opt.model == "sP2D"
         mesh_n = case.mesh["negative particle"]
         mesh_p = case.mesh["positive particle"]
@@ -60,17 +39,17 @@ function Mechanical(case::Case, variables::Dict{String, Union{Array{Float64},Flo
         theta_Mn = variables["negative particle stress coupling diffusion coefficient"]
         theta_Mp = variables["positive particle stress coupling diffusion coefficient"]
 
-        meshnum_perparticle_n = (mesh_n.nlen/ mesh_ne.nlen)-1
-        meshnum_perparticle_p = (mesh_p.nlen/ mesh_pe.nlen)-1
-        n_n_gs = (mesh_ne.nlen-1) * mesh_ne.gs.order
-        n_p_gs = (mesh_pe.nlen-1) * mesh_pe.gs.order
+        meshnum_perparticle_n = div(size(mesh_n.element, 1), mesh_ne.nlen)
+        meshnum_perparticle_p = div(size(mesh_p.element, 1), mesh_pe.nlen)
+        n_n_gs = div(length(mesh_n.gs.ele), mesh_ne.nlen)
+        n_p_gs = div(length(mesh_p.gs.ele), mesh_pe.nlen)
         for i = 1:mesh_ne.nlen
-            mesh = PickElement(mesh_n, Int64.(collect((i-1)*meshnum_perparticle_n .+ (1:meshnum_perparticle_n))) )
+            mesh = PickElement(mesh_n, collect((i-1)*meshnum_perparticle_n .+ (1:meshnum_perparticle_n)))
             cs = cs_n[(i-1)* mesh.nlen .+ (1:mesh.nlen)]
             stress_rn_center[i],stress_theta_n_surf[i],disp_surf_n[i],theta_Mn[i],csn_gs[(i-1)*n_n_gs+1: i*n_n_gs]= Calstressdisp(param.NE, mesh, cs, T)
         end
         for i = 1:mesh_pe.nlen
-            mesh = PickElement(mesh_p, Int64.(collect((i-1)*meshnum_perparticle_p .+ (1:meshnum_perparticle_p))))
+            mesh = PickElement(mesh_p, collect((i-1)*meshnum_perparticle_p .+ (1:meshnum_perparticle_p)))
             cs = cs_p[(i-1)* mesh.nlen .+ (1:mesh.nlen)]
             stress_rp_center[i],stress_theta_p_surf[i],disp_surf_p[i],theta_Mp[i],csp_gs[(i-1)*n_p_gs+1: i*n_p_gs] = Calstressdisp(param.PE, mesh, cs, T)
         end
@@ -79,7 +58,7 @@ function Mechanical(case::Case, variables::Dict{String, Union{Array{Float64},Flo
         j_n = j0_n .* sinh.(0.5 .* eta_n_new ./ T) * 2.0
         j_p = j0_p .* sinh.(0.5 .* eta_p_new ./ T) * 2.0
         stress_theta_n_surf_gs =  sum(gs_ne.Ni .* stress_theta_n_surf[element_ne[gs_ne.ele,:]], dims=2)
-        stress_theta_p_surf_gs =  sum(gs_pe.Ni .* stress_theta_p_surf[element_pe[gs_ne.ele,:]], dims=2)
+        stress_theta_p_surf_gs =  sum(gs_pe.Ni .* stress_theta_p_surf[element_pe[gs_pe.ele,:]], dims=2)
         eta_p_gs_new = eta_p_gs .- (2/3) * stress_theta_p_surf_gs * param.PE.Omega
         eta_n_gs_new = eta_n_gs .- (2/3) * stress_theta_n_surf_gs * param.NE.Omega
         j_n_gs = j0_n_gs .* sinh.(0.5 * eta_n_gs_new ./ T) * 2.0
@@ -107,6 +86,30 @@ function Mechanical(case::Case, variables::Dict{String, Union{Array{Float64},Flo
 
     end
     return variables
+end
+
+
+function single_particle_stress!(case::Case, variables)
+    param = case.param
+    mesh_n = case.mesh["negative particle"]
+    mesh_p = case.mesh["positive particle"]
+    cs_n = variables["negative particle lithium concentration"]
+    cs_p = variables["positive particle lithium concentration"]
+    T = variables["temperature"]
+    stress_rn_center, stress_theta_n_surf, disp_surf_n, theta_Mn, csn_gs = Calstressdisp(param.NE, mesh_n, cs_n, T)
+    stress_rp_center, stress_theta_p_surf, disp_surf_p, theta_Mp, csp_gs = Calstressdisp(param.PE, mesh_p, cs_p, T)
+    variables["negative particle center radial stress"] = stress_rn_center
+    variables["positive particle center radial stress"] = stress_rp_center
+    variables["negative particle surface tangential stress"] = stress_theta_n_surf
+    variables["positive particle surface tangential stress"] = stress_theta_p_surf
+    variables["negative particle surface displacement"] = disp_surf_n
+    variables["positive particle surface displacement"] = disp_surf_p
+    variables["negative particle concentration at gauss point"] = csn_gs
+    variables["positive particle concentration at gauss point"] = csp_gs
+    variables["negative particle stress coupling diffusion coefficient"] = theta_Mn
+    variables["positive particle stress coupling diffusion coefficient"] = theta_Mp
+    return (2/3) * stress_theta_n_surf * param.NE.Omega,
+        (2/3) * stress_theta_p_surf * param.PE.Omega
 end
 
 function Calstressdisp(electrode::Electrode, mesh::Mesh, cs, T)

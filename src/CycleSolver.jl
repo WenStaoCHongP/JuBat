@@ -29,6 +29,7 @@ mutable struct PhaseResult
 
     # 原始相位结果（半循环和详细模式保留）
     solve_result::Any
+    charge_protocol::Union{Nothing,NamedTuple}
 end
 
 # 默认构造函数
@@ -38,6 +39,7 @@ function PhaseResult()
         0.0, 0.0, 0.0, :none,
         0.0, 0.0,
         0.0, 0.0, 0.0,
+        nothing,
         nothing,
         nothing
     )
@@ -96,6 +98,7 @@ mutable struct CyclingResult
     final_mech::Any                     # 最终的 MechState（包含损伤/位移状态）
     initial_capacity::Float64           # 初始容量（第一个循环的放电容量）
     soh_terminated::Bool                # 是否因SOH低于阈值终止
+    incomplete_cycle::Union{Nothing,NamedTuple}
 end
 
 function CyclingResult(n_cycles::Int)
@@ -106,7 +109,8 @@ function CyclingResult(n_cycles::Int)
         CycleResult[], nothing,
         nothing,          # final_mech
         0.0,              # initial_capacity
-        false             # soh_terminated
+        false,            # soh_terminated
+        nothing           # incomplete_cycle
     )
 end
 

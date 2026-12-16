@@ -1,14 +1,16 @@
-function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Nothing,Int}=nothing, I_e::Union{Nothing,Float64}=nothing, T_e::Union{Nothing,Float64}=nothing, workspace::Union{Nothing,Dict{String,Union{Array{Float64},Float64}}}=nothing)
+function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Nothing,Int}=nothing, I_e::Union{Nothing,Float64}=nothing, T_e::Union{Nothing,Float64}=nothing, workspace::Union{Nothing,Dict{String,Union{Array{Float64},Float64}}}=nothing,
+        charge_current_A::Union{Nothing,Real}=nothing, hold_voltage_V::Union{Nothing,Real}=nothing)
     thermal_distributed = case.opt.thermalmodel == "distributed2D"
     if thermal_distributed
         variables = SPMe_variables(case, vec(yt), t; I_app=I_e, T_e=T_e, workspace=workspace)
     else
-        variables = SPMe_variables(case, yt, t)
+        I_app = charge_current_A === nothing ? nothing : Float64(charge_current_A) / case.param.scale.I_typ
+        variables = SPMe_variables(case, yt, t; I_app, hold_voltage_V)
     end
     mesh_np = case.mesh["negative particle"]
     mesh_pp = case.mesh["positive particle"]
     if case.opt.mechanicalmodel == "full"
-        variables = Mechanical(case,variables)
+        hold_voltage_V === nothing && Mechanical(case, variables)
         theta_Mn = variables["negative particle stress coupling diffusion coefficient"][1]
         theta_Mp = variables["positive particle stress coupling diffusion coefficient"][1]
     else
@@ -113,12 +115,13 @@ function SPMe_BC(case::Case, variables::Dict{String, Union{Array{Float64},Float6
 end
 
 """
-    SPMe_variables(case, yt, t; I_app=nothing, T_e=nothing, workspace=nothing)
+    SPMe_variables(case, yt, t; I_app=nothing, T_e=nothing, workspace=nothing, hold_voltage_V=nothing)
 
 计算 SPMe 变量；distributed2D 模式必须提供 workspace，直接覆写并返回该字典；其他热模式创建完整 StandardVariables 字典。
 I_app 和 T_e 分别注入无量纲电流与单元温度；未注入温度时，关闭热模型取初温，否则读取唯一温度状态。
 """
-function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_app::Union{Nothing,Float64}=nothing, T_e::Union{Nothing,Float64}=nothing, workspace::Union{Nothing,Dict{String,Union{Array{Float64},Float64}}}=nothing)
+function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_app::Union{Nothing,Float64}=nothing, T_e::Union{Nothing,Float64}=nothing, workspace::Union{Nothing,Dict{String,Union{Array{Float64},Float64}}}=nothing,
+        hold_voltage_V::Union{Nothing,Real}=nothing)
     param = case.param
     thermal_distributed = case.opt.thermalmodel == "distributed2D"
     if thermal_distributed
@@ -126,14 +129,6 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
     else
         variables = StandardVariables(case, 1)
     end
-    # 允许外部覆盖无量纲电流与温度
-    if isnothing(I_app)
-        I_app = case.opt.Current(t * case.param.scale.t0) / param.scale.I_typ
-    end
-
-    j_n = I_app / param.NE.as / param.NE.thickness
-    j_p = - I_app / param.PE.as / param.PE.thickness
-
     for i in ("negative particle lithium concentration",
         "positive particle lithium concentration",
         "negative particle surface lithium concentration",
@@ -201,27 +196,61 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
     ce_n_av = IntV(ce_n_gs, mesh_ne) / ne.thickness
     ce_p_av = IntV(ce_p_gs, mesh_pe) / pe.thickness
     tplus = param.EL.tplus(param.EL.ce0, T)
-    dphi_S = I_app / 3 * (ne.thickness / (ne.sig(T) * ne.eps_s^ne.brugg_s) +
-        pe.thickness / (pe.sig(T) * pe.eps_s^pe.brugg_s))
-    eta_n = 2.0 * T * asinh.(j_n / 2.0 / j0_n_av)
-    eta_p = 2.0 * T * asinh.(j_p / 2.0 / j0_p_av)
-
-    dphi_e = 2.0 * T * (1 - tplus) * (ce_p_av - ce_n_av) / param.EL.ce0 - I_app * R_EL - dphi_S
-    V_cell = u_p - u_n + eta_p - eta_n + dphi_e
-    variables["cell voltage"] = V_cell[1]
+    solid_ohmic = ne.thickness / (ne.sig(T) * ne.eps_s^ne.brugg_s) +
+        pe.thickness / (pe.sig(T) * pe.eps_s^pe.brugg_s)
+    electrolyte_offset = 2.0 * T * (1 - tplus) * (ce_p_av - ce_n_av) / param.EL.ce0
+    variables["temperature"] = T
+    shift_n, shift_p = if hold_voltage_V !== nothing && case.opt.mechanicalmodel == "full"
+        single_particle_stress!(case, variables)
+    else
+        0.0, 0.0
+    end
+    function voltage_terms(current)
+        j_n = current / ne.as / ne.thickness
+        j_p = -current / pe.as / pe.thickness
+        dphi_S = current / 3 * solid_ohmic
+        eta_n = 2.0 * T * asinh.(j_n / 2.0 / j0_n_av)
+        eta_p = 2.0 * T * asinh.(j_p / 2.0 / j0_p_av)
+        dphi_e = electrolyte_offset - current * R_EL - dphi_S
+        voltage = u_p - u_n + eta_p - eta_n + dphi_e
+        if hold_voltage_V !== nothing && case.opt.mechanicalmodel == "full"
+            return (; voltage=(voltage - shift_p + shift_n)[1], j_n, j_p,
+                eta_n=eta_n - shift_n, eta_p=eta_p - shift_p)
+        end
+        return (; voltage=voltage[1], j_n, j_p, eta_n, eta_p)
+    end
+    if hold_voltage_V !== nothing
+        resistance = R_EL + solid_ohmic / 3
+        isfinite(resistance) && resistance > 0.0 ||
+            throw(DomainError(resistance, "SPMe voltage control requires positive finite ohmic resistance"))
+        all(x -> isfinite(x) && x > 0.0, (ne.as, pe.as, ne.thickness, pe.thickness)) ||
+            throw(DomainError((ne.as, pe.as, ne.thickness, pe.thickness), "invalid SPMe reaction geometry for voltage control"))
+        # The reaction overpotentials help the ohmic drop bracket the current.
+        I_app, terms = particle_current_at_voltage(voltage_terms, hold_voltage_V / param.scale.phi,
+            residual -> residual / resistance)
+        current_1C = I_app * (param.scale.I_typ / case.param_dim.cell.I1C)
+    elseif I_app === nothing
+        thermal_distributed && throw(ArgumentError("distributed SPMe requires a branch current"))
+        current_A = case.opt.Current(t * param.scale.t0)
+        terms = voltage_terms(current_A / param.scale.I_typ)
+        current_1C = current_A / case.param_dim.cell.I1C
+    else
+        terms = voltage_terms(I_app)
+        current_1C = I_app * (param.scale.I_typ / case.param_dim.cell.I1C)
+    end
+    variables["cell voltage"] = terms.voltage
     variables["negative electrode exchange current density"] = j0_n_av
     variables["positive electrode exchange current density"] = j0_p_av
-    variables["negative electrode interfacial current density"] = j_n
-    variables["positive electrode interfacial current density"] = j_p
-    variables["negative electrode overpotential"] = eta_n
-    variables["positive electrode overpotential"] = eta_p
+    variables["negative electrode interfacial current density"] = terms.j_n
+    variables["positive electrode interfacial current density"] = terms.j_p
+    variables["negative electrode overpotential"] = terms.eta_n
+    variables["positive electrode overpotential"] = terms.eta_p
     variables["negative electrode open circuit potential"] = u_n
     variables["positive electrode open circuit potential"] = u_p
     variables["electrolyte lithium concentration at negative electrode Gauss point"] = ce_gs[1]
     variables["electrolyte lithium concentration at separator Gauss point"] = ce_gs[2]
     variables["electrolyte lithium concentration at positive electrode Gauss point"] = ce_gs[3]
     variables["time"] = t
-    variables["temperature"] = T
-    variables["cell current"] = case.opt.Current(t * case.param.scale.t0) / case.param_dim.cell.I1C
+    variables["cell current"] = current_1C
     return variables
 end

@@ -37,7 +37,7 @@ JuBat 用 Julia 实现 Jellyroll SPMe–二维热–CZM 耦合模型。项目规
 ### 求解、接受态与输出
 
 - 耦合单次、半循环和完整循环统一调用 `Solve(case)`。纯热模型调用 `solve_thermal`。单次 `case.opt.cycle === nothing` 从算例初态开始，可用 `return_final_state=true` 取独立终态。循环通过 `PhaseResult.final_state` 继承浓度、温度、力学历史和全局时间。
-- `case.opt.Current` 默认零电流，带载必须显式设置。循环各相位设置 `case.opt.time = [0.0 duration]` 和 `case.opt.dt = cycle_opt.dt_cycle`。放电沿用原波形，充电反号，静置置零。步内直接读取配置，不改写时间和步长数组。退出相位（含异常）恢复原函数和两个原数组引用。
+- `case.opt.Current` 默认零电流。未选充电协议时按原波形求解，循环放电沿用原波形，充电反号，静置置零。显式 CC、CV 与 CC–CV 仅控制充电相位，分段电量按接受步实际装配电流累计，电压和尾流按同状态端点判定。循环相位入口设置 `case.opt.time = [0.0 duration]` 与 `case.opt.dt = cycle_opt.dt_cycle`，步内直接读取配置。相位退出（含异常）恢复原电流函数及时间、步长数组引用。见[充电协议](PROJECT_REFERENCE.md#恒流恒压与-cccv-充电)。
 - `variables["accepted"]` 只保存普通续算记录 `(y, mech, t_global)`。`MechState` 持有位移、单元与积分点损伤、塑性、预应力、参考节点及上次成功的本征应变载荷。`mechanics_initialized` 标记是否完成过力学推进。恢复时禁止补造历史或从单元均值反推积分点状态。`variables["history"]` 保存输出历史，`variables["czm_workspace"]` 仅作会话缓存，不进入物理 checkpoint。
 - 各模块负责求解有效性与收敛。启用 CZM 时，以前一接受态的力学历史、候选电热右端状态和实际步长（秒）推进力学。候选计算和必要输出准备成功后才发布接受态，每个正时长接受步同步发布力学状态。求解失败或截止细分丢弃的候选步保留此前接受态，不写 CSV。
 - 启用 CZM 须显式设置 `case.opt.output_dir`，同目录再次求解会覆盖六张力学表。按 [mechanical_steps.csv 的完整步](PROJECT_REFERENCE.md#力学配置) 关联场表。结果键、单位、有效性标记和 CSV 列均属公开契约。

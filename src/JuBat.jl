@@ -8,6 +8,7 @@ include("CzmPlasticity.jl")  # PCC/NCC J2 塑性
 include("CouplingState.jl")  # 固定边界几何及 CZM 工作区类型定义
 include("SeparatorContact.jl")
 include("SetCase.jl")
+include("ChargeProtocol.jl")
 include("CzmBC.jl")  # CZM 边界条件（含支承/端点约束解析、方向投影与刚体转动规范）
 include("CohesiveAssembly.jl")
 include("czm.jl")  # 实体与耦合系统装配
@@ -80,5 +81,6 @@ export map_czm_damage_to_thermal
 # Cycle solver exports
 export CycleOption, PhaseType, PHASE_CHARGE, PHASE_REST, PHASE_DISCHARGE
 export PhaseResult, CycleResult, CyclingResult
+export Experiment
 export compute_cs0_from_soc
 end

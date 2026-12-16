@@ -52,6 +52,17 @@ end
     friction_mu::Union{Nothing,Float64} = nothing # :frictional 必须显式设置 Coulomb 系数
 end
 
+struct ChargeCurrent
+    value::Float64
+    is_c_rate::Bool  # true 时 value 为 C 倍率，否则为 A
+end
+
+struct ChargeProtocol
+    cc_current::Union{Nothing,ChargeCurrent}
+    voltage_V::Float64
+    cutoff_current::Union{Nothing,ChargeCurrent}
+end
+
 @with_kw mutable struct Option
 #   option for a lithium-ion battery model
     Np::Int64 = 10
@@ -66,6 +77,10 @@ end
     dimension::Int64 = 1
     #opt.load = {"constant discharge 1C for 1h"}
     Current::Function = x-> 0
+    Voltage::Union{Nothing,Function} = nothing  # 独立恒压目标，输入秒、返回 V
+    cutoff_current_A::Union{Nothing,Float64} = nothing
+    cutoff_voltage_V::Union{Nothing,Float64} = nothing  # 独立恒流的充电截止目标
+    charge_protocol::Union{Nothing,ChargeProtocol} = nothing
     coupleMethod:: String  = "fully coupled"
     coupleOrder::Int64 = 0
     y0::Array{Float64} = []
