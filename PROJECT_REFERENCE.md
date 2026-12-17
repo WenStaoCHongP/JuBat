@@ -71,7 +71,11 @@ Jellyroll 耦合示例通常使用 `model="SPMe"`、`thermal_enabled=true`、`th
 
 相位之间继承实际结束时间、电热状态和力学历史。完整循环跳过零时长静置。半循环要求 `n_cycles=1`、`charge_first=false`，放电和第一次静置均为正时长。
 
-单次逐单元二维 SPMe 可用 `accepted_step_callback` 只读观察初态和接受步。`retain_history=false` 只保留初态和最新结果列。自适应放电指定 `phase_type=PHASE_DISCHARGE` 和 `voltage_cutoff_tolerance_s` 可定位下截止电压。回调或截止定位会在候选右端重新计算观测量。回调中带 `assembled ` 前缀的量来自实际装配，启动微步使用初始装配。计算转移电荷和耗散能时按接受步的装配值及时间权重累计。
+逐单元二维 SPMe 的放电相位默认检查每个热单元两极颗粒表面化学计量比，要求严格处于 `(0, 1)`。候选越界时从上个接受态缩步重算。循环自动启用该检查，单次求解通过 `phase_type=PHASE_DISCHARGE` 启用。下截止取候选右端电热力状态的端电压，默认时间夹逼宽度不超过 1 ms。夹逼区间两端施加电流相同且电子连通性未改变时，电压超调还须不超过 10 µV。单次自适应放电可通过 `voltage_cutoff_tolerance_s` 指定仅按时间定位的容差。
+
+放电相位的详细结果用 `accepted end voltage [V]` 保存与接受终态对应的端电压，循环相位汇总同样取此值。`voltage_cutoff_bracket` 记录跨越下截止时两侧的接受时间和同态端电压。默认详细历史和选字段 CSV 仍记录实际积分装配值。
+
+单次逐单元二维 SPMe 可用 `accepted_step_callback` 只读观察初态和接受步。`retain_history=false` 只保留初态和最新结果列。回调或显式指定截止容差时，详细历史记录在候选右端重新计算的观测量。回调中带 `assembled ` 前缀的量来自实际装配，启动微步使用初始装配。计算转移电荷和耗散能时按接受步的装配值及时间权重累计。
 
 **纯热模型**使用 [`solve_thermal(case; thermal_variables)`](src/Thermal.jl)。输入时间和步长为秒，末步按剩余时长截短。回调时间和返回的 `time` 已除以 `scale.t0`，`T_nodes` 和 `T_hist` 按 `T_ref` 归一化。要保留节点温度历史需指定 `thermal_record=true`。
 

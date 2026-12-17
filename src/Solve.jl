@@ -10,9 +10,12 @@ and Ah of each stage, the global switch time and the cutoff brackets.
 Cycles whose explicit charge reaches the time limit or adds zero charge
 return `incomplete_cycle` with the completed phase results.
 
-With `voltage_cutoff_tolerance_s`, adaptive distributed-SPMe discharge locates
-the lower cutoff using endpoint voltage and reports a `voltage_cutoff_bracket`
-in seconds and volts when there are accepted states on both sides.
+Distributed-SPMe discharge phases check candidate surface stoichiometry and
+locate the lower cutoff using same-state endpoint voltage. Full results report
+`"accepted end voltage [V]"` and any `"voltage_cutoff_bracket"`. Set
+`voltage_cutoff_tolerance_s` for time-only localization in standalone adaptive
+discharge. Detailed histories without that option or a callback retain the
+actual integration assembly.
 `accepted_step_callback(case, state, assembly; initial)` observes the initial
 and each subsequent accepted state. Treat its borrowed inputs as read-only.
 `retain_history=false` retains the initial and latest columns in the result.
@@ -351,14 +354,21 @@ function solve_coupled(case::Case, cycle_opt::CycleOption;
     end
 end
 
+const DISCHARGE_CUTOFF_TOL_S = 1e-3
+const DISCHARGE_CUTOFF_TOL_V = 1e-5
+
+function is_distributed_discharge(case, phase_type)
+    return phase_type === PHASE_DISCHARGE && case.opt.model == "SPMe" &&
+        case.opt.per_element_spme && case.opt.thermalmodel == "distributed2D"
+end
+
 function coupled_step_inputs(case::Case, phase_type; voltage_cutoff_tolerance_s=nothing, accepted_step_callback=nothing)
-    locate_cutoff = voltage_cutoff_tolerance_s !== nothing
-    same_state_output = locate_cutoff || accepted_step_callback !== nothing
-    if same_state_output
+    explicit_cutoff = voltage_cutoff_tolerance_s !== nothing
+    if explicit_cutoff || accepted_step_callback !== nothing
         case.opt.model == "SPMe" && case.opt.per_element_spme && case.opt.thermalmodel == "distributed2D" ||
             throw(ArgumentError("accepted-step output requires distributed SPMe"))
     end
-    if locate_cutoff
+    if explicit_cutoff
         phase_type === PHASE_DISCHARGE && case.opt.dtType == "auto" ||
             throw(ArgumentError("voltage cutoff localization requires adaptive discharge"))
     end
@@ -371,8 +381,9 @@ function coupled_step_inputs(case::Case, phase_type; voltage_cutoff_tolerance_s=
     dt_max = case.opt.dt[2] / case.param.scale.t0
     RunTime = case.opt.time / case.param.scale.t0
     t_end = RunTime[end]
-    cutoff_dt = if locate_cutoff
-        tolerance = Float64(voltage_cutoff_tolerance_s) / case.param.scale.t0
+    cutoff_dt = if explicit_cutoff || is_distributed_discharge(case, phase_type)
+        tolerance_s = explicit_cutoff ? Float64(voltage_cutoff_tolerance_s) : DISCHARGE_CUTOFF_TOL_S
+        tolerance = tolerance_s / case.param.scale.t0
         isfinite(tolerance) && 0 < tolerance / 2 && t_end + tolerance / 2 > t_end ||
             throw(ArgumentError("voltage cutoff tolerance must permit a positive half step at the phase end"))
         tolerance
@@ -380,7 +391,7 @@ function coupled_step_inputs(case::Case, phase_type; voltage_cutoff_tolerance_s=
         nothing
     end
 
-    return (; v_l, v_h, dt_min, dt_max, RunTime, cutoff_dt)
+    return (; v_l, v_h, dt_min, dt_max, RunTime, cutoff_dt, explicit_cutoff)
 end
 
 function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
@@ -398,10 +409,12 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
     summarize_phase = selected_output && !full_output
     full_stress_output = full_output || results_need_bulk_stress(results)
     max_step_s = max(step_inputs.dt_min, step_inputs.dt_max, 1e-8) * case.param.scale.t0
-    (; v_l, v_h, dt_min, dt_max, RunTime, cutoff_dt) = step_inputs
+    (; v_l, v_h, dt_min, dt_max, RunTime, cutoff_dt, explicit_cutoff) = step_inputs
     t0, t_end = RunTime[1], RunTime[end]
     locate_cutoff = cutoff_dt !== nothing
-    same_state_output = locate_cutoff || accepted_step_callback !== nothing
+    default_cutoff = locate_cutoff && !explicit_cutoff
+    same_state_output = explicit_cutoff || accepted_step_callback !== nothing
+    time_scale = case.param.scale.t0
     ordinary_p2d = charge === nothing && case.opt.model == "P2D"
     if charge !== nothing
         isfinite(dt_max) && 0 < dt_min <= dt_max ||
@@ -466,6 +479,11 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
         return nothing
     end
 
+    if locate_cutoff
+        violation = discharge_surface_violation(case, y0)
+        violation === nothing || throw(DomainError(violation,
+            "invalid discharge phase origin at $phase_origin_s s: surface stoichiometry must be in (0, 1)"))
+    end
     stage = if charge !== nothing
         charge.cc_current_A === nothing ? :cv : :cc
     end
@@ -478,7 +496,7 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
     V_cell_init = step_variables["cell voltage"]
     V_cell_init_valid = require_terminal_voltage(case, step_variables)
     termination_reason = "time_limit"
-    if V_cell_init_valid && locate_cutoff && V_cell_init <= v_l
+    if V_cell_init_valid && explicit_cutoff && V_cell_init <= v_l
         termination_reason = "voltage_cutoff_low"
     elseif charge === nothing && phase_type !== nothing && V_cell_init_valid
         # An inadmissible phase origin has not traversed its operating window.
@@ -621,6 +639,7 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
     cutoff_bracket = nothing
     refining_cutoff = false
     V_cell_accepted = V_cell_init
+    accepted_discharge_current = default_cutoff ? step_variables["cell current"] : nothing
     no_stress_elements = Int[]
 
     # run the model
@@ -630,6 +649,11 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
         t_start=t
         t_candidate=min(t+(first_step ? dt_init : dt),RunTime[vt],t_end)
         dt_used=t_candidate-t_start
+        phase_time_s = (t_candidate - t0) * time_scale
+        time_s = phase_origin_s + phase_time_s
+        if locate_cutoff && !(dt_used > 0 && time_s > accepted.t_global)
+            error("discharge time step cannot advance past $(accepted.t_global) s")
+        end
         t_eval=first_step ? t_start : t_candidate
         theta_used=first_step ? 1.0 : theta
         stage = charge_state === nothing ? nothing : charge_state.stage
@@ -669,6 +693,22 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
             vcat(y_c, y_phi)
         end
         all(isfinite,y_new) || error("non-finite numerical state")
+        if locate_cutoff
+            violation = discharge_surface_violation(case, y_new)
+            if violation !== nothing
+                half_step = discharge_half_step(t_start, t_candidate, t0, time_scale, phase_origin_s, accepted.t_global)
+                half_step === nothing && throw(DomainError(violation,
+                    "cannot reduce discharge step from $(accepted.t_global) to $time_s s: surface stoichiometry must be in (0, 1)"))
+                refining_cutoff = true
+                if first_step
+                    dt_init = half_step
+                    initial_trial = initial_be_state(y0[vc], y_phi, M_old, K_old, F_old, dt_init)
+                else
+                    dt = half_step
+                end
+                continue
+            end
+        end
         V_cell_assembled_valid = require_terminal_voltage(case, step_variables)
 
         # multi-SPMe：求解后提取温度自由度，用于记录/后处理
@@ -690,14 +730,11 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
             else
                 "time_limit"
             end
-            phase_time_s = (t_candidate-t0) * case.param.scale.t0
-            time_s = phase_origin_s + phase_time_s
-
             # Keep the right-end mechanical trial separate until cutoff refinement accepts it.
             candidate_mech=accepted.mech
             candidate_stress=nothing
             czm_result=nothing
-            mechanical_dt_s = dt_used * case.param.scale.t0
+            mechanical_dt_s = dt_used * time_scale
             if czm_active
                 candidate_mech=deepcopy(accepted.mech)
                 t_czm_ns = time_ns()
@@ -716,21 +753,22 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
             end
 
             output_variables = step_variables
-            V_cell_right = V_cell_assembled
-            V_cell_right_valid = V_cell_assembled_valid
-            if charge_state !== nothing || ordinary_p2d || (same_state_output && full_output)
+            endpoint_variables = if charge_state !== nothing || ordinary_p2d || (same_state_output && full_output)
                 _, _, _, output_variables, endpoint_phi = assemble_phase(case, y_new, t_candidate, candidate_mech, charge, stage;
                     collect_output=full_output)
                 if full_output
                     timing_call_count += 1
                     accumulate_callmodel_timing!(timing_totals, output_variables)
                 end
-                V_cell_right_valid = require_terminal_voltage(case, output_variables)
-                V_cell_right = output_variables["cell voltage"]
-            elseif same_state_output
-                V_cell_right, V_cell_right_valid = sample_multispme_terminal_voltage(
-                    case, y_new, t_candidate, candidate_mech)
+                output_variables
+            elseif locate_cutoff || same_state_output
+                sample_multispme_endpoint(case, y_new, t_candidate, candidate_mech)
+            else
+                step_variables
             end
+            V_cell_right = endpoint_variables["cell voltage"]
+            V_cell_right_valid = endpoint_variables === step_variables ?
+                V_cell_assembled_valid : require_terminal_voltage(case, endpoint_variables)
 
             charge_event = :none
             if charge_state !== nothing
@@ -794,14 +832,34 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
                 candidate_reason = phase_voltage_reason(V_cell_right, V_cell_accepted, v_l, v_h, phase_type)
             elseif locate_cutoff && V_cell_right_valid
                 if V_cell_right <= v_l
-                    if dt_used > cutoff_dt
+                    voltage_scale = case.param.scale.phi
+                    # With changed input current or connectivity, voltage can jump across
+                    # the target. Apply the voltage tolerance to fixed-current, connected brackets.
+                    voltage_refinement = default_cutoff &&
+                        (v_l - V_cell_right) * voltage_scale > DISCHARGE_CUTOFF_TOL_V &&
+                        endpoint_variables["cell current"] == accepted_discharge_current &&
+                        (!case.opt.czm.contact_resistance_enabled ||
+                            step_variables["thermal2D active_mask"] == endpoint_variables["thermal2D active_mask"])
+                    if mechanical_dt_s > cutoff_dt * time_scale ||
+                            time_s - accepted.t_global > cutoff_dt * time_scale || voltage_refinement
+                        half_step = discharge_half_step(t_start, t_candidate, t0, time_scale, phase_origin_s, accepted.t_global)
+                        half_step === nothing && error(
+                            "cannot resolve discharge voltage cutoff at $time_s s (terminal voltage $(V_cell_right * voltage_scale) V)")
                         refining_cutoff = true
-                        dt = dt_used / 2
+                        if first_step
+                            dt_init = half_step
+                            initial_trial = initial_be_state(y0[vc], y_phi, M_old, K_old, F_old, dt_init)
+                        else
+                            dt = half_step
+                        end
                         continue
                     end
-                    cutoff_bracket = (before_s=accepted.t_global, before_V=V_cell_accepted * case.param.scale.phi,
-                        after_s=time_s, after_V=V_cell_right * case.param.scale.phi)
-                    candidate_reason = "voltage_cutoff_low"
+                    if V_cell_accepted >= v_l
+                        cutoff_bracket = (before_s=accepted.t_global, before_V=V_cell_accepted * voltage_scale,
+                            after_s=time_s, after_V=V_cell_right * voltage_scale)
+                    end
+                    candidate_reason = explicit_cutoff ? "voltage_cutoff_low" :
+                        phase_voltage_reason(V_cell_right, V_cell_accepted, v_l, v_h, phase_type)
                 elseif V_cell_right > v_h
                     candidate_reason = "voltage_cutoff_high"
                 end
@@ -858,6 +916,9 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
                 elseif error_y > case.opt.dtThreshold
                     dt = max(dt / 2, min(dt, dt_min))
                 end
+            elseif default_cutoff && case.opt.dtType != "auto"
+                # Recover the nominal step gradually after a discharge retry.
+                dt = min(2 * dt, dt_min)
             end
 
             # Publish only after chemistry, mechanics, stress and output preparation succeed.
@@ -933,6 +994,7 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
             phase_budget=prepared_budget
             t=t_candidate
             V_cell_accepted=V_cell_right
+            default_cutoff && (accepted_discharge_current = endpoint_variables["cell current"])
             first_step=false
             termination_reason=candidate_reason
             if accepted_step_callback !== nothing
@@ -959,11 +1021,14 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
         if charge_protocol !== nothing
             return (; result..., charge_protocol)
         end
-        return locate_cutoff ? (; result..., voltage_cutoff_bracket=cutoff_bracket) : result
+        return explicit_cutoff ? (; result..., voltage_cutoff_bracket=cutoff_bracket) : result
     end
     solve_result = PostProcessing(case, history, v, timing_totals, timing_call_count)
     solve_result["termination_reason"] = termination_reason
-    locate_cutoff && (solve_result["voltage_cutoff_bracket"] = cutoff_bracket)
+    if locate_cutoff
+        solve_result["voltage_cutoff_bracket"] = cutoff_bracket
+        solve_result["accepted end voltage [V]"] = V_cell_accepted * case.param.scale.phi
+    end
     charge_protocol === nothing || (solve_result["charge protocol"] = charge_protocol)
     measure_discharge && (solve_result["discharge throughput [Ah]"] = discharge_Ah)
 
@@ -1073,6 +1138,27 @@ function incomplete_charge_cycle(cycle, final_state, reason)
     discharge = cycle.discharge.terminated_by === :none ? nothing : cycle.discharge
     return (; cycle_idx=cycle.cycle_idx, reason, charge=cycle.charge, discharge,
         rest1=cycle.rest1, rest2=cycle.rest2, final_state)
+end
+
+function discharge_surface_violation(case, y)
+    block_length = case.index["SPMe chemical block length"]
+    surface_n = case.index["negative particle surface lithium concentration"]
+    surface_p = case.index["positive particle surface lithium concentration"]
+    n_elements = size(case.mesh["thermal2D"].element, 1)
+    for (electrode, surface) in ((:negative, surface_n), (:positive, surface_p))
+        for element in 1:n_elements
+            theta = y[(element - 1) * block_length + surface]
+            0.0 < theta < 1.0 || return (; electrode, element, theta)
+        end
+    end
+    return nothing
+end
+
+function discharge_half_step(t_start, t_candidate, t0, time_scale, phase_origin_s, accepted_s)
+    midpoint = t_start + (t_candidate - t_start) / 2
+    t_start < midpoint < t_candidate &&
+        phase_origin_s + (midpoint - t0) * time_scale > accepted_s || return nothing
+    return midpoint - t_start
 end
 
 function initial_be_state(y, y_phi, M, K, F, dt)

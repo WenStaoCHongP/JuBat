@@ -56,7 +56,8 @@ function current_throughput_Ah(left_A, right_A, dt_s)
     return 0.5 * (abs(left_A) + abs(right_A)) * dt_s / 3600.0
 end
 
-function phase_history_statistics(case, solve_result; charge_protocol_active=false, measure_discharge=false)
+function phase_history_statistics(case, solve_result, phase_type;
+        charge_protocol_active=false, measure_discharge=false)
     time_s = solve_result["time [s]"]
     V_cell_V = solve_result["cell voltage [V]"]
     charge_protocol = charge_protocol_active ? solve_result["charge protocol"] : nothing
@@ -76,7 +77,9 @@ function phase_history_statistics(case, solve_result; charge_protocol_active=fal
         temperature = solve_result["temperature [K]"]
         T_max, T_mean_end = maximum(temperature), temperature[end]
     end
-    return (; V_start=V_cell_V[1], V_end=V_cell_V[end], capacity, T_max, T_mean_end,
+    V_end = is_distributed_discharge(case, phase_type) ?
+        solve_result["accepted end voltage [V]"] : V_cell_V[end]
+    return (; V_start=V_cell_V[1], V_end, capacity, T_max, T_mean_end,
         termination_reason=solve_result["termination_reason"], charge_protocol)
 end
 
@@ -108,7 +111,8 @@ end
 function PostProcessPhase!(result::PhaseResult, case::Case, solve_result::Dict,
         initial_state::Union{NamedTuple,Nothing}, D_max_init::Float64, D_mean_init::Float64;
         charge_protocol_active=false, measure_discharge=false)
-    statistics = phase_history_statistics(case, solve_result; charge_protocol_active, measure_discharge)
+    statistics = phase_history_statistics(case, solve_result, result.phase_type;
+        charge_protocol_active, measure_discharge)
     apply_phase_statistics!(result, statistics, D_max_init, D_mean_init)
     if result.phase_type == PHASE_REST
         initial_state === nothing && error("REST post-processing requires an initial state")

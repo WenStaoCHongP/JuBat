@@ -291,7 +291,7 @@ function check_multispme_local_voltages(variables, V_electrochemical, V_cell; co
     return V_branch_terminal
 end
 
-function sample_multispme_terminal_voltage(case, yt, t, mech)
+function sample_multispme_endpoint(case, yt, t, mech)
     variables = Dict{String,Union{Array{Float64},Float64}}()
     (; yt_chem, T_e, I_e, V_cell) = solve_multispme_branches!(case, variables, yt, t, mech)
     # SPMe_variables and the optional particle mechanics produce the same
@@ -306,7 +306,12 @@ function sample_multispme_terminal_voltage(case, yt, t, mech)
         V_electrochemical[e] = local_variables["cell voltage"]
     end
     check_multispme_local_voltages(variables, V_electrochemical, V_cell; collect_output=false)
-    return V_cell, require_terminal_voltage(case, variables)
+    return variables
+end
+
+function sample_multispme_terminal_voltage(case, yt, t, mech)
+    variables = sample_multispme_endpoint(case, yt, t, mech)
+    return variables["cell voltage"], require_terminal_voltage(case, variables)
 end
 
 function record_multispme_element_output!(case, variables, variables_elems)
