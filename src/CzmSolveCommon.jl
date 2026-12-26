@@ -508,7 +508,7 @@ function prepare_czm_solver_variables(czm_mesh::CohesiveMesh, param::Params,
 end
 
 function assemble_czm_solver_system!(czm_mesh::CohesiveMesh, u,
-        param::Params; czm::CZMVariables, separator_active=nothing)
+        param::Params; czm::CZMVariables, separator_active=nothing, defer_stiffness::Bool=false)
     if bulk_embeds_eigenstrain(czm.options)
         return _assemble_coupled_system(czm_mesh, u, param; czm,
             separator_contact=czm.separator_contact, separator_active)
@@ -518,7 +518,7 @@ function assemble_czm_solver_system!(czm_mesh::CohesiveMesh, u,
         gp_trial_states=czm.gp_trial_states, gp_capture=czm.gp_capture,
         gp_history_loading=czm.gp_history_loading)
     return _assemble_coupled_system(czm_mesh, u, param; czm=data,
-        separator_contact=czm.separator_contact, separator_active)
+        separator_contact=czm.separator_contact, separator_active, defer_stiffness)
 end
 
 function apply_czm_dirichlet!(u::AbstractVector{Float64}, bc_dofs::AbstractVector{Int64}, bc_vals::AbstractVector{Float64})

@@ -778,7 +778,8 @@ function assemble_coupled_system(czm_mesh::CohesiveMesh, u, param::Params; czm, 
 end
 
 function _assemble_coupled_system(czm_mesh::CohesiveMesh, u, param::Params;
-        czm, separator_contact::Union{Nothing,SeparatorContactTrial}=nothing, separator_active=nothing)
+        czm, separator_contact::Union{Nothing,SeparatorContactTrial}=nothing, separator_active=nothing,
+        defer_stiffness::Bool=false)
     # 低层调用可显式构造内聚网格，界面组装由网格拓扑决定。
     has_cohesive = !isempty(czm_mesh.cohesive_elements)
     if czm_mesh.separator_interface === :frictional
@@ -806,17 +807,79 @@ function _assemble_coupled_system(czm_mesh::CohesiveMesh, u, param::Params;
     K_coh, f_int_coh, separations, tractions =
         assemble_czm_system(czm_mesh, u, param; czm)
 
-    # 总刚度矩阵
-    K_total = K_bulk + K_coh
-
     # 总内力 = 固体内力 + 内聚力内力
     f_int_total = f_int_bulk + f_int_coh
 
-    if separator_contact !== nothing
-        K_total += assemble_separator_contact!(f_int_total, czm_mesh, u, separator_contact;
-            active=separator_active)
+    if separator_contact === nothing
+        return K_bulk + K_coh, f_int_total, separations, tractions
     end
-    return K_total, f_int_total, separations, tractions
+    ws = czm.workspace.ws::CZMAssemblyWorkspace
+    if ws.separator_assembly === nothing
+        ws.separator_assembly = SeparatorContactAssembly(czm_mesh)
+    end
+    K_contact = assemble_separator_contact!(f_int_total, czm_mesh, u, separator_contact;
+        active=separator_active, assembly=ws.separator_assembly::SeparatorContactAssembly)
+    K = defer_stiffness ? CoupledTangentComponents(K_bulk, K_coh, K_contact) :
+        (K_bulk + K_coh) + K_contact
+    return K, f_int_total, separations, tractions
+end
+
+# These matrices borrow the current assembly's values. The line search uses
+# only its most recent trial, then materializes that trial before reassembly.
+struct CoupledTangentComponents
+    bulk::SparseMatrixCSC{Float64,Int}
+    cohesive::SparseMatrixCSC{Float64,Int}
+    contact::SparseMatrixCSC{Float64,Int}
+end
+
+"""Merge the current trial's tangent into a matrix borrowed until the next direction."""
+function materialize_czm_tangent!(parts::CoupledTangentComponents, workspace)
+    ws = workspace.ws::CZMAssemblyWorkspace
+    (; bulk, cohesive, contact) = parts
+    if ws.K_direction === nothing
+        ws.K_direction = spzeros(Float64, size(bulk)...)
+    end
+    K = ws.K_direction::SparseMatrixCSC{Float64,Int}
+    rows, values = rowvals(K), nonzeros(K)
+    capacity = nnz(bulk) + nnz(cohesive) + nnz(contact)
+    resize!(rows, capacity)
+    resize!(values, capacity)
+    sentinel = size(K, 1) + 1
+    dest = 1
+    @inbounds for col in 1:size(K, 2)
+        K.colptr[col] = dest
+        p_bulk, end_bulk = bulk.colptr[col], bulk.colptr[col + 1]
+        p_coh, end_coh = cohesive.colptr[col], cohesive.colptr[col + 1]
+        p_contact, end_contact = contact.colptr[col], contact.colptr[col + 1]
+        while true
+            r_bulk = p_bulk < end_bulk ? bulk.rowval[p_bulk] : sentinel
+            r_coh = p_coh < end_coh ? cohesive.rowval[p_coh] : sentinel
+            r_contact = p_contact < end_contact ? contact.rowval[p_contact] : sentinel
+            row = min(r_bulk, r_coh, r_contact)
+            row == sentinel && break
+
+            v_bulk = row == r_bulk ? bulk.nzval[p_bulk] : 0.0
+            v_coh = row == r_coh ? cohesive.nzval[p_coh] : 0.0
+            v_contact = row == r_contact ? contact.nzval[p_contact] : 0.0
+            p_bulk += (row == r_bulk)
+            p_coh += (row == r_coh)
+            p_contact += (row == r_contact)
+
+            # Reproduce both CSC sums in order, including removal of the
+            # intermediate zero before the contact addition.
+            subtotal = v_bulk + v_coh
+            value = (iszero(subtotal) ? 0.0 : subtotal) + v_contact
+            if !iszero(value)
+                rows[dest] = row
+                values[dest] = value
+                dest += 1
+            end
+        end
+    end
+    K.colptr[end] = dest
+    resize!(rows, dest - 1)
+    resize!(values, dest - 1)
+    return K
 end
 
 """

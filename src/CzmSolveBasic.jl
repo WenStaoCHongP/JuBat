@@ -17,7 +17,9 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
         gp_weights = initial.gp_weights
         damage_states = initial.damage_states
         check_czm_external_load(czm.bc_dofs, czm.rhs)
-        evaluate = u_trial -> assemble_czm_solver_system!(czm_mesh, u_trial, param; czm)
+        defer_stiffness = pseudo_transient && !bulk_embeds_eigenstrain(czm.options)
+        evaluate(u_trial; separator_active=nothing) =
+            assemble_czm_solver_system!(czm_mesh, u_trial, param; czm, separator_active, defer_stiffness)
 
         total_iter = 0
         R_norm = Inf
@@ -48,14 +50,12 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
         for iter in 1:(czm.options.max_iter + 1)
             iter <= czm.options.max_iter && (total_iter += 1)
 
-            # 线搜索接受的试探装配在相同输入下与入口装配逐位一致，可直接复用；
-            # 缓存生命周期内唯一的 ws 写者是线性求解的因子缓存字段（与装配
-            # 输出别名 disjoint），任何 break 路径都不再消费缓存
+            # 线搜索最后一次装配属于被接受的试探点。分块矩阵借用该次装配
+            # 的缓冲，下一轮判断是否需要方向，然后在任何重新装配前合并。
             if cached_K === nothing
-                K_total, f_int_total, separations, tractions =
-                    assemble_czm_solver_system!(czm_mesh, u, param; czm)
+                K_assembly, f_int_total, separations, tractions = evaluate(u)
             else
-                K_total = cached_K
+                K_assembly = cached_K
                 f_int_total = cached_f_int
                 separations = cached_separations
                 tractions = cached_tractions
@@ -104,8 +104,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
                 czm.gp_damage_states = trial_gp_states
                 czm.gp_trial_states = nothing
                 czm.visc_beta = 0.0
-                _, f_int_committed, sep_committed, trac_committed =
-                    assemble_czm_solver_system!(czm_mesh, u, param; czm)
+                _, f_int_committed, sep_committed, trac_committed = evaluate(u)
                 R_committed = czm.rhs - f_int_committed
                 set_czm_residual!(R_committed, u, czm.bc_dofs, czm.bc_vals)
                 committed_R_norm = norm(R_committed)
@@ -123,11 +122,11 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
 
             iter > czm.options.max_iter && break
             if active !== nothing
-                K_total, f_int_active, _, _ =
-                    assemble_czm_solver_system!(czm_mesh, u, param; czm, separator_active=active)
+                K_assembly, f_int_active, _, _ = evaluate(u; separator_active=active)
                 R = czm.rhs - f_int_active
                 set_czm_residual!(R, u, czm.bc_dofs, czm.bc_vals)
             end
+            K_total = defer_stiffness ? materialize_czm_tangent!(K_assembly, czm.workspace) : K_assembly
             K_step = pseudo_transient ? K_total + shift*I : K_total
             K_bc, R_bc = apply_bc_czm(K_step, R;
                 bc_dofs=czm.bc_dofs, bc_vals=czm.bc_vals)
@@ -216,8 +215,7 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
             czm.gp_damage_states = gp_states
             czm.gp_trial_states = nothing
             czm.visc_beta = 0.0
-            _, f_int_total, separations, tractions =
-                assemble_czm_solver_system!(czm_mesh, u, param; czm)
+            _, f_int_total, separations, tractions = evaluate(u)
             R = czm.rhs - f_int_total
             set_czm_residual!(R, u, czm.bc_dofs, czm.bc_vals)
             R_norm = norm(R)

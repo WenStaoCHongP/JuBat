@@ -266,14 +266,57 @@ function prepare_separator_contact(mesh::CohesiveMesh, param::Params, plane_assu
         stiffness, mu, 1e-6 * minimum(thickness), 0.0)
 end
 
-"""Add contact internal forces to force and return their assembled tangent."""
-function assemble_separator_contact!(force, mesh::CohesiveMesh, u, contact::SeparatorContactTrial;
-        active::Union{Nothing,SeparatorActivePredictor}=nothing)
-    ndof = length(force)
+struct SeparatorContactAssembly
+    matrix::SparseMatrixCSC{Float64,Int}
+    positions::Vector{Int}
+end
+
+separator_contact_dofs(pair) = (2 * pair.inner - 1, 2 * pair.inner, 2 * pair.outer - 1, 2 * pair.outer)
+
+function separator_contact_coordinates(mesh::CohesiveMesh)
     nentries = 16 * length(mesh.contact_pairs)
     rows = Vector{Int}(undef, nentries)
     cols = Vector{Int}(undef, nentries)
-    values = Vector{Float64}(undef, nentries)
+    k = 0
+    for pair in mesh.contact_pairs
+        dofs = separator_contact_dofs(pair)
+        for a in 1:4, b in 1:4
+            k += 1
+            rows[k], cols[k] = dofs[a], dofs[b]
+        end
+    end
+    return rows, cols
+end
+
+function SeparatorContactAssembly(mesh::CohesiveMesh)
+    rows, cols = separator_contact_coordinates(mesh)
+    ndof = 2 * size(mesh.node, 1)
+    matrix = sparse(rows, cols, zeros(length(rows)), ndof, ndof)
+    positions = similar(rows)
+    assigned = falses(nnz(matrix))
+    for k in eachindex(rows)
+        column = nzrange(matrix, cols[k])
+        pos = searchsortedfirst(view(rowvals(matrix), column), rows[k]) + first(column) - 1
+        # Each first contribution replaces the previous trial's value, including
+        # signed zeros. Repeated contributions follow the original triplet order.
+        positions[k] = assigned[pos] ? -pos : pos
+        assigned[pos] = true
+    end
+    return SeparatorContactAssembly(matrix, positions)
+end
+
+"""Add contact internal forces and return their tangent, borrowed if assembly is supplied."""
+function assemble_separator_contact!(force, mesh::CohesiveMesh, u, contact::SeparatorContactTrial;
+        active::Union{Nothing,SeparatorActivePredictor}=nothing,
+        assembly::Union{Nothing,SeparatorContactAssembly}=nothing)
+    if assembly === nothing
+        rows, cols = separator_contact_coordinates(mesh)
+        values = Vector{Float64}(undef, length(rows))
+        positions = eachindex(values)
+    else
+        values = nonzeros(assembly.matrix)
+        positions = assembly.positions
+    end
     k = 0
     for (i, pair) in pairs(mesh.contact_pairs)
         gap, tangential_displacement = separator_contact_displacement(pair, u)
@@ -289,7 +332,7 @@ function assemble_separator_contact!(force, mesh::CohesiveMesh, u, contact::Sepa
             τ, tangent = separator_active_response!(active, i, state, tangent, contact.previous[i],
                 kn, kt, contact.mu)
         end
-        dofs = (2 * pair.inner - 1, 2 * pair.inner, 2 * pair.outer - 1, 2 * pair.outer)
+        dofs = separator_contact_dofs(pair)
         nx, ny = pair.normal
         tx, ty = pair.tangent
         bn, bt = (-nx, -ny, nx, ny), (-tx, -ty, tx, ty)
@@ -297,13 +340,18 @@ function assemble_separator_contact!(force, mesh::CohesiveMesh, u, contact::Sepa
             force[dofs[a]] += pair.weight*(-p*bn[a] + τ*bt[a])
             for b in 1:4
                 k += 1
-                rows[k], cols[k] = dofs[a], dofs[b]
-                values[k] = pair.weight*(bn[a]*(tangent.nn*bn[b] + tangent.nt*bt[b]) +
-                                         bt[a]*(tangent.tn*bn[b] + tangent.tt*bt[b]))
+                pos = positions[k]
+                value = pair.weight*(bn[a]*(tangent.nn*bn[b] + tangent.nt*bt[b]) +
+                                     bt[a]*(tangent.tn*bn[b] + tangent.tt*bt[b]))
+                if pos > 0
+                    values[pos] = value
+                else
+                    values[-pos] += value
+                end
             end
         end
     end
-    return sparse(rows, cols, values, ndof, ndof)
+    return assembly === nothing ? sparse(rows, cols, values, length(force), length(force)) : assembly.matrix
 end
 
 function separator_contact_gap_error(states::Vector{SeparatorContactState})
