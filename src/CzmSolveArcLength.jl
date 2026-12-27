@@ -956,8 +956,7 @@ end
     function prepare_czm_arc_target_variables(czm_mesh::CohesiveMesh, param::Params,
             ms::MechState, load::MechanicalLoad, options::CzmOptions;
             czm_workspace::CZMWorkspace, visc_beta, boundary, bc_dofs, bc_vals, initial_u=nothing,
-            wall_started_ns=time_ns())
-        F_ext = load.F_ext
+            wall_started_ns=time_ns(), target_load::Union{Nothing,Vector{Float64}}=nothing)
         u_start = copy(ms.u_prev)
         u = initial_u === nothing ? copy(u_start) : copy(initial_u)
         gp_damage_start = gp_history_for_step(ms, czm_mesh)
@@ -965,8 +964,12 @@ end
         damage_start = aggregate_gp_damage_states(gp_damage_start, weights)
         result = CZMResult(length(u), length(czm_mesh.cohesive_elements))
         apply_czm_dirichlet!(u,bc_dofs,bc_vals)
-        F_target = F_ext + _assemble_thermal_chemical_load(czm_mesh, param,
-            load.dT, load.Δsoc_n, load.Δsoc_p, czm_workspace.plane_assumption)
+        F_target = if target_load === nothing
+            load.F_ext + _assemble_thermal_chemical_load(czm_mesh, param,
+                load.dT, load.Δsoc_n, load.Δsoc_p, czm_workspace.plane_assumption)
+        else
+            copy(target_load)
+        end
         check_czm_external_load(bc_dofs,F_target)
         czm = CZMVariables(;workspace=czm_workspace,options,load,
             gp_damage_states=gp_damage_start,gp_trial_states=nothing,
@@ -996,13 +999,20 @@ end
 
         last_residual = Inf
         corrections = 0
+        next_trial = nothing
 
         for iter in 0:max_iter
             arc_wall_expired(wall_started_ns, wall_time_limit_seconds) && break
             czm.gp_damage_states = gp_damage_start
             czm.visc_beta = visc_beta
-            trial = arc_equilibrium_trial(czm_mesh, u, param; czm)
-            costs[:assemblies] += 1
+            if next_trial === nothing
+                trial = arc_equilibrium_trial(czm_mesh, u, param; czm)
+                costs[:assemblies] += 1
+            else
+                # 紧邻的接受候选仍持有本轮所需的完整试算，工作区尚未被其他装配覆盖。
+                trial = next_trial
+                next_trial = nothing
+            end
             last_residual = trial.residual_norm
             K_bc, R_bc = apply_bc_czm(trial.K_total, trial.R;
                 bc_dofs=bc_dofs, bc_vals=bc_vals)
@@ -1066,6 +1076,7 @@ end
                     candidate_phi <= (1.0 - 2e-4*α)*phi
                 if candidate_ok
                     u = candidate
+                    next_trial = candidate_trial
                     accepted = true
                     break
                 end
@@ -1164,7 +1175,8 @@ end
         zero_czm_bc_entries!(F_load_bc, bc_dofs)
         if all(iszero, F_load_bc)
             target_czm, target_initial = prepare_czm_arc_target_variables(czm_mesh,
-                param, ms, load, czm.options; czm_workspace, visc_beta, boundary, bc_dofs, bc_vals, wall_started_ns)
+                param, ms, load, czm.options; czm_workspace, visc_beta, boundary, bc_dofs, bc_vals,
+                wall_started_ns, target_load=F_target)
             return solve_czm_arc_target_step(czm_mesh, param, ms, target_initial;
                 czm=target_czm, costs)
         end
@@ -1205,7 +1217,8 @@ end
             target_options.max_iter = target_max_iter
             target_czm, target_initial = prepare_czm_arc_target_variables(czm_mesh,
                 param, target_ms, load, target_options;
-                czm_workspace, visc_beta, boundary, bc_dofs, bc_vals, initial_u, wall_started_ns)
+                czm_workspace, visc_beta, boundary, bc_dofs, bc_vals, initial_u, wall_started_ns,
+                target_load=F_target)
             target_result = solve_czm_arc_target_step(czm_mesh, param, target_ms,
                 target_initial; czm=target_czm, costs)
             return target_result, target_ms
