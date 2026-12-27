@@ -278,7 +278,7 @@ julia --project=. -t1 --startup-file=no example/selected_cycle_csv.jl path/to/ou
 
 [jellyroll_tab_windows](src/Jellyrollmodel.jl) 为热节点和集流箔计算同一组物理端点。热路径按各极半径闭区间选取真实节点，并按半径量级处理端点舍入。同极窗口共享节点时，按输入顺序归入首个覆盖它的窗口。箔焊区把窗口端点插入箔片网格，按边段重叠弧长和形函数分配热载荷。需要逐耳热载荷时，相接或重叠的同极焊窗会报错。
 
-`cool_method="tab"` 时，[tab_cooling_group_shares](src/ThermalDistributed.jl) 将总 `hA` 在正负极所有有效焊区间均分，再按各焊区内部的节点弧长权重分配。极耳焦耳热另算。关闭箔汇流时，同极各耳均分该极总电流后分别计算 `I²R`。开启箔汇流时，按各焊区实际汇流电流计算。
+`cool_method="tab"` 时，[tab_cooling_group_shares](src/ThermalDistributed.jl) 对每个有效极耳独立归一化焊区内的节点弧长权重。每耳换热导纳为 `tab.h * tab.area`，其中 `tab.area` 是单耳双面换热面积。极耳焦耳热另算。关闭箔汇流时，同极各耳均分该极总电流后分别计算 `I²R`。开启箔汇流时，按各焊区实际汇流电流计算。
 
 在上述 `nθ=20` 工况中，默认负耳 `42π` 位于外链末端，历史输入 `44π` 会越界。相同参数在 `nθ=12` 时，配置的 `42π` 比实际末角大一个浮点间距，按闭区间端点处理。热节点分组允许某极角度数组为空。需要该极焊区的箔汇流路径要求至少一个锚点。
 
