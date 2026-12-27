@@ -244,14 +244,13 @@ function nodal_arc_weights(mesh, nodes)
     return arc_lengths
 end
 
-# Equal-area welds share the prescribed total hA, with arc weights local to each weld.
+# Each weld receives its own hA, distributed by the nodal arc lengths of that weld.
 function tab_cooling_group_shares(mesh, groups)
     weights = [nodal_arc_weights(mesh, group) for group in groups]
     arc_sums = sum.(weights)
-    n_welds = count(>(0.0), arc_sums)
     for (group_weights, arc_sum) in zip(weights, arc_sums)
         arc_sum > 0.0 || continue
-        group_weights ./= n_welds * arc_sum
+        group_weights ./= arc_sum
     end
     return weights
 end
@@ -296,11 +295,11 @@ function apply_cool_method(K, F, mesh, case, t::Float64; I_total=nothing)
         isfinite(param.tab.h) && param.tab.h >= 0 ||
             throw(ArgumentError("tab cooling requires a nonnegative finite tab.h and tab Biot number"))
         shares = tab_cooling_group_shares(mesh, groups)
-        total_coeff = param.tab.h * param.cell.lambda_r * param.tab.area / param.cell.width
+        ear_coeff = param.tab.h * param.cell.lambda_r * param.tab.area / param.cell.width
 
         for (group, weights) in zip(groups, shares)
             for (n, weight) in zip(group, weights)
-                coeff = total_coeff * weight
+                coeff = ear_coeff * weight
                 K[n, n] -= coeff
                 F[n] += coeff * param.cell.T_amb
             end

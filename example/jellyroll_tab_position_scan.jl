@@ -7,13 +7,12 @@ julia --project=. -t1 --startup-file=no example/jellyroll_tab_position_scan.jl
 julia --project=. -t1 --startup-file=no example/jellyroll_tab_position_scan.jl 0 21 42
 =#
 using JuBat, Dates
+include(joinpath(@__DIR__, "tab_thermal_config.jl"))
 
 function position_case(angle_over_pi, duration, ntheta)
     p, opt = tab_discharge_parameters(duration)
     p.tab.theta_pos = [angle_over_pi * π]
-    p.tab.width = 4e-3
-    p.tab.area = p.tab.width * p.tab.length
-    p.tab.h = p.cell.h * p.cell.cooling_surface / p.tab.area
+    set_example_tab_geometry!(p.tab, 4e-3, p.tab.length)
 
     case = JuBat.SetCase(p, opt)
     # The bonded postprocessor uses the layered mesh built from these same thermal arcs.
@@ -135,8 +134,8 @@ function solve_tab_layout(case, submesh, groups, path)
 
     mkpath(path)
     nodes = reduce(vcat, groups)
-    weights = reduce(vcat, JuBat.tab_cooling_group_shares(thermal, groups))
-    hA = p.tab.h * p.tab.area
+    weights = reduce(vcat, JuBat.tab_cooling_group_shares(thermal, groups)) ./ length(groups)
+    hA = length(groups) * p.tab.h * p.tab.area
     ear_current = current / length(groups)
     ear_heat = ear_current^2 * p.tab.length / (p.tab.sig_pos * p.tab.width * p.tab.thickness)
     tab_heat = length(groups) * ear_heat

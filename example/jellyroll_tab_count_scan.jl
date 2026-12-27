@@ -10,9 +10,7 @@ include(joinpath(@__DIR__, "tab_count_layouts.jl"))
 function tab_count_case(fractions, duration, ntheta)
     count = length(fractions)
     p, opt = tab_discharge_parameters(duration)
-    p.tab.width = TAB_COUNT_WIDTH / count
-    p.tab.area = TAB_COUNT_WIDTH * p.tab.length
-    p.tab.h = p.cell.h * p.cell.cooling_surface / p.tab.area
+    set_example_tab_geometry!(p.tab, TAB_COUNT_WIDTH / count, p.tab.length)
 
     seed = JuBat.jellyroll_collector_seed_mesh(JuBat.SetCase(p, opt).param;
         nθ=ntheta, gsorder=2, czm_enabled=true)

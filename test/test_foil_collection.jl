@@ -236,28 +236,39 @@ end
 
 end
 
-@testset "Separated equal-area welds share total tab cooling" begin
+@testset "Each tab receives the full single-tab cooling conductance" begin
     p = deepcopy(param)
     p.tab.h = 137.0
-    for enabled in (false, true)
-        c, seed = foil_fixture(p; enabled, nθ=80, positive_angles=[8π, 30π], negative_angle=42π)
+    empty!(p.tab.theta_neg)
+    for enabled in (false, true), single_tab in (false, true)
+        c, seed = foil_fixture(p; enabled, nθ=80, positive_angles=single_tab ? [8π] : [8π, 30π],
+            negative_angle=single_tab ? nothing : 42π, negative_return=single_tab ? :equipotential : :tab)
         mesh = c.mesh["thermal2D"]
         pos, neg = JuBat.jellyroll_tab_node_groups(mesh, c.param, seed.theta)
         groups = [pos; neg]
-        @test length(groups) == 3 && all(g -> length(g) > 1, groups)
-        total_coeff = c.param.tab.h * c.param.cell.lambda_r * c.param.tab.area / c.param.cell.width
+        @test length(pos) == (single_tab ? 1 : 2)
+        @test length(neg) == (single_tab ? 0 : 1)
+        @test all(g -> length(g) > 1, groups)
+        @test single_tab || length(unique(length.(groups))) > 1
+        ear_coeff = c.param.tab.h * c.param.cell.lambda_r * c.param.tab.area / c.param.cell.width
         expected = zeros(mesh.nlen)
         for g in groups
             # Each within-weld segment contributes half its length to each incident node.
             segment_lengths = [norm(mesh.node[g[i+1], :] - mesh.node[g[i], :]) for i in 1:length(g)-1]
             node_lengths = [segment_lengths; 0.0] + [0.0; segment_lengths]
-            expected[g] .+= (total_coeff / 3) .* node_lengths ./ (2 * sum(segment_lengths))
+            expected[g] .+= ear_coeff .* node_lengths ./ (2 * sum(segment_lengths))
         end
         c.opt.Current = _ -> 0.0
         K, F = JuBat.apply_cool_method(spzeros(mesh.nlen, mesh.nlen), zeros(mesh.nlen), mesh, c, 0.0)
-        @test sum(-diag(K)) ≈ total_coeff
+        @test sum(-diag(K)) ≈ length(groups) * ear_coeff
         @test K ≈ spdiagm(-expected)
         @test F ≈ c.param.cell.T_amb .* expected
+        @test K * fill(c.param.cell.T_amb, mesh.nlen) + F ≈ zeros(mesh.nlen) atol=1e-14
+        power_scale = c.param.scale.P_ref * c.param.cell.width
+        rise_K = 10.0
+        uniform_T = fill(c.param.cell.T_amb + rise_K / c.param.scale.T_ref, mesh.nlen)
+        cooling = -(K * uniform_T + F) * power_scale
+        @test sum(cooling) ≈ length(groups) * p.tab.h * p.tab.area * rise_K
     end
 end
 

@@ -289,7 +289,7 @@ function write_run_identity(outdir)
         println(io, "git_status:\n", status, "\nSHA256:")
         files = ["Project.toml", "Manifest.toml", relpath(@__FILE__, ROOT)]
         for file in ("czm_tab_discharge_n20", "czm_tab_halfcycle_common", "czm_tab_study_n20",
-                "czm_tab_discharge_csv", "czm_cycling_n20", "cycling_csv_time", "tab_count_layouts")
+                "czm_tab_discharge_csv", "czm_cycling_n20", "cycling_csv_time", "tab_count_layouts", "tab_thermal_config")
             push!(files, "example/$file.jl")
         end
         for (dir, _, names) in walkdir(joinpath(ROOT, "src")), name in names

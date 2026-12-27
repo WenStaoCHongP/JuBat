@@ -903,7 +903,7 @@ end
 
 function tab_result_rows(case, T_nodes_K, I_app_A, assembly; calibration, assembly_prefix="")
     ptab = case.param_dim.tab
-    hA = ptab.h * ptab.area
+    ear_hA = ptab.h * ptab.area
     T_amb_K = case.param_dim.cell.T_amb
     rows = Tuple{String,Int,Float64,Float64,Float64}[]
     P_tabs_W = P_tabs_cooling_W = 0.0
@@ -923,7 +923,7 @@ function tab_result_rows(case, T_nodes_K, I_app_A, assembly; calibration, assemb
             error("weld current does not close on the $polarity foil")
         R_tab_Ohm = ptab.length / (conductivity * ptab.width * ptab.thickness)
         P_tab_W = R_tab_Ohm .* abs2.(I_weld_A)
-        P_tab_cooling_W = [hA * sum((w * (T_nodes_K[n] - T_amb_K) for (n, w) in zip(g, weights)); init=0.0)
+        P_tab_cooling_W = [ear_hA * sum((w * (T_nodes_K[n] - T_amb_K) for (n, w) in zip(g, weights)); init=0.0)
             for (g, weights) in zip(groups, shares)]
         P_tabs_W += sum(P_tab_W)
         P_tabs_cooling_W += sum(P_tab_cooling_W)

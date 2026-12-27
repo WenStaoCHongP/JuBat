@@ -21,17 +21,15 @@ end
 function build_tab_halfcycle_case(id, layout, param, seed, outdir;
         n_theta, phase_times, initial_soc, dt_range, mixing_heat, contact_resistance=true,
         parameter_set="Jellyroll_pyecn", casedir=joinpath(outdir, "case$id"), configure_czm! = identity)
+    (; width, tab_length) = tab_study_dimensions(layout)
     if hasproperty(layout, :arc_fractions)
-        width = TAB_COUNT_WIDTH / length(layout.arc_fractions)
         positive_angles = tab_count_welds(layout.arc_fractions, seed.theta, param, width).anchors
     else
-        width = layout.split_width ? 4e-3 / length(layout.pos_pi) : 4e-3
         span = last(seed.theta) - first(seed.theta)
         positive_angles = [first(seed.theta) + (angle / 42) * span for angle in layout.pos_pi]
     end
-    area = length(positive_angles) * width * L_BASE
-    h_tab = param.cell.h * param.cell.cooling_surface / area
-    tc = TabCase(id, "极耳研究", length(positive_angles), width, L_BASE, :t50, nothing, layout.name)
+    h_tab = param.tab.h
+    tc = TabCase(id, "极耳研究", length(positive_angles), width, tab_length, :t50, nothing, layout.name)
     return build_tab_case(tc, positive_angles, h_tab, outdir, seed;
         n_theta, n_cycles=1, iter_method="gp_basic", tau_seconds="5",
         cell_type=parameter_set, mixing_heat, pcc_interface=nothing, ncc_interface=nothing,
@@ -52,7 +50,7 @@ function write_result_csv(case::JuBat.Case, theta::AbstractVector, casedir::Abst
     allunique(node_ids) || error("正负极耳焊窗的冷却节点重叠")
     group_shares = JuBat.tab_cooling_group_shares(mesh, groups)
     pitch = p.cell.layer / (2π)
-    hA = p.tab.h * p.tab.area
+    ear_hA = p.tab.h * p.tab.area
     open(joinpath(casedir, "tab_windows.csv"), "w") do windows_io
         open(joinpath(casedir, "tab_nodes.csv"), "w") do nodes_io
             println(windows_io, "polarity,tab,anchor_over_pi,window_start_over_pi,window_end_over_pi,start_s_over_L,end_s_over_L,width_m,length_m,cooling_nodes,hA_W_K")
@@ -66,9 +64,9 @@ function write_result_csv(case::JuBat.Case, theta::AbstractVector, casedir::Abst
                 ear_weights = group_shares[ear]
                 println(windows_io, join(("positive", ear, p.tab.theta_pos[ear] / π, left / π, right / π,
                     left_fraction, right_fraction, p.tab.width, p.tab.length, length(nodes),
-                    sum(ear_weights) * hA), ','))
+                    sum(ear_weights) * ear_hA), ','))
                 for (node, weight) in zip(nodes, ear_weights)
-                    println(nodes_io, join(("positive", ear, node, weight * hA), ','))
+                    println(nodes_io, join(("positive", ear, node, weight * ear_hA), ','))
                 end
             end
         end
@@ -88,7 +86,8 @@ function write_tab_case_source_records(outdir, param, parameter_set, entry_scrip
         println(io, "Julia ", VERSION)
         example_paths = ("example/$(basename(entry_script))", "example/$(basename(@__FILE__))",
             "example/czm_tab_discharge_csv.jl", "example/czm_tab_study_n20.jl",
-            "example/czm_cycling_n20.jl", "example/cycling_csv_time.jl", "example/tab_count_layouts.jl")
+            "example/czm_cycling_n20.jl", "example/cycling_csv_time.jl", "example/tab_count_layouts.jl",
+            "example/tab_thermal_config.jl")
         for path in (example_paths..., "src/JuBat.jl", "src/Solve.jl", "src/Results.jl", "src/CzmPostProcess.jl",
                 "src/parameters/$(parameter_set).jl",
                 "src/Option.jl", "src/SetCase.jl", "src/CallModel.jl",

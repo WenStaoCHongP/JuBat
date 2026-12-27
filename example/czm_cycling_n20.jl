@@ -8,38 +8,35 @@ gp_basic + 粘性 τ=5 s，geo/J2 关闭），在 nθ=20 粗网格上按极耳�
 
 ════════════════════════════════════════════════════════════════════════
 极耳工况设计矩阵（9 工况，独立 7 个：Case 4 ≡ 2 ≡ 8 基准重复）
-（W 基准 4 mm、L 基准 0.75×9.9 mm=7.425 mm、面积 W×L=29.7 mm²；rng=由半径差计算的名义累计角范围）
+（W 基准 4 mm、L 基准 0.75×9.9 mm=7.425 mm、单面面积 W×L=29.7 mm²；rng=由半径差计算的名义累计角范围）
 
   组别     Case  n_pos  θ_pos                        W[mm]  L[mm]    说明
   位置     1     1      10%·rng（靠内）      4.0    7.425   单耳位置扫描
            2     1      50%·rng（名义基准）      4.0    7.425   ≡ Case 4/8
            3     1      90%·rng（靠外）      4.0    7.425
   数量     4     1      50%·rng                       4.0    7.425   ≡ Case 2
-           5     3      50%·rng ± 25%·rng, 50%·rng    4.0    L/3     等间距覆盖 rng/2
-           6     5      50%·rng + k·rng/8 (k=−2..2)   4.0    L/5     等间距覆盖 rng/2
+           5     3      50%·rng ± 25%·rng, 50%·rng    4.0    L/2     等间距覆盖 rng/2
+           6     5      50%·rng + k·rng/8 (k=−2..2)   4.0    L/3     等间距覆盖 rng/2
   尺寸     7     1      50%·rng                       2.0    14.85   细长（L/W=7.43）
            8     1      50%·rng                       4.0    7.425   ≡ Case 2
            9     1      50%·rng                       8.0    3.7125  粗短（L/W=0.46）
 
-变量控制：位置组固定 n/W/L 只变 θ；数量组固定总长 L_total=W×L 与 W、等间距覆盖
-rng/2 只变 n（Δθ=rng/8）；尺寸组固定 n/θ/面积 29.7 mm² 只变长宽比。
-所有工况 tab.area = 2·W·L·n_pos ≡ 59.4 mm² 恒定 → 总极耳冷却面积不变，
-研究的是冷却/产热的"分布"而非总量。
+变量控制：位置组固定 n/W/L 只变 θ；数量组固定 W 与正负耳总散热面积，单耳 L=2L_BASE/(n_pos+1)、等间距覆盖
+rng/2；尺寸组固定 n/θ/单面面积 29.7 mm²，改变长宽比。
+每耳 tab.area = 2·W·L。计入 1 个负极耳后，各工况的总极耳冷却面积为 118.8 mm²，
+尺寸及数量改变也会改变单耳电阻和焦耳热。
 
 ════════════════════════════════════════════════════════════════════════
 物理激活路径（src/ThermalDistributed.jl apply_cool_method "tab" 分支）：
-  - opt.cool_method = "tab"（极耳体冷却替代表面冷却——极耳是本工况唯一的
-    位置/数量/尺寸敏感通道，"surface" 分支完全不消费极耳参数）；
+  - opt.cool_method = "tab" 保留外周对流，并在焊区施加逐耳冷却。
   - 极耳电阻产热（任务 50）：sig_pos=3.55e7（Al）/ sig_neg=5.96e7（镀镍铜）/
     thickness=165e-6 m 三者>0 启用；同极性 N 耳并联均分，每耳 (I/N)²·R，
     R = L/(sig·W·t) 逐耳注入自己的 θ 窗口节点组；
-  - tab.h 默认匹配表面冷却总容量：h_tab = cell.h·cooling_surface/tab.area
-    ≈ 800 W/m²K（保证与 surface 基线可比的热平衡温度；纯 tab 冷却 h=10 时
-    冷却导纳仅 ~6e-4 W/K，1C 产热下热失控，不可用）。
+  - tab.h 采用材料的极耳对流系数，JUBAT_TAB_H 可显式覆盖。
 
 已知简化（单 tab 结构限制）：tab.width/length 为正负极共享字段，数量/尺寸
-工况中负极耳几何随正极耳联动（负耳 I²R 为二阶小量，~8 mW）；本研究显式设定
-theta_neg=[42π]（当前 nθ=20 几何的外链末端，非通用终角），单因素设计只动正极耳。
+工况中负极耳几何随正极耳联动；本研究显式设定
+theta_neg=[42π]（当前 nθ=20 几何的外链末端，非通用终角）。
 
 界面参数直接以物理量赋给 param_dim.PCC（PE-PCC）和 param_dim.NCC（NE-NCC）：
 σ_max/τ_max 为 6.97/7.82 MPa，K_n/K_t 为 2.4e16/1.2e16 Pa/m，
@@ -47,7 +44,7 @@ G_c/G_c_t 为 50.6/12.4 J/m²；沿用原脚本默认数值，分离量及归一
 
 环境变量：
   JUBAT_TAB_CASES=<csv>      运行的工况号（默认 "1,2,3,5,6,7,9" 独立集；"all"=1:9）
-  JUBAT_TAB_H=<f>            极耳等效换热系数（默认按表面冷却容量匹配 ≈800）
+  JUBAT_TAB_H=<f>            极耳等效换热系数（默认使用材料值）
   JUBAT_CZM_METHOD=<name>    求解方法（默认 gp_basic；basic 在此参数下不收敛）
   JUBAT_CZM_TAU_SECONDS=<s>  物理时间粘性 τ（默认 5；设为空串关闭粘性）
   JUBAT_RUN_TAG=<name>       输出子目录名（默认 tabstudy_a0.82_n20）
@@ -74,11 +71,13 @@ struct TabCase
     group::String
     n_pos::Int
     W::Float64
-    L::Float64          # 每耳长度（数量组 L_total/n）
+    L::Float64          # 每耳长度（数量组 L=2L_BASE/(n_pos+1)）
     theta_kind::Symbol  # :t10 :t50 :t90 :n3 :n5
     dup_of::Union{Int, Nothing}
     note::String
 end
+
+include(joinpath(@__DIR__, "tab_thermal_config.jl"))
 
 const L_BASE = 0.75 * 9.9e-3     # 7.425 mm 基准总长
 const TAB_CASE_VOLTAGE_LIMITS = (low=2.5, high=4.2)
@@ -87,8 +86,8 @@ const TAB_CASES = [
     TabCase(2, "位置", 1, 4e-3, L_BASE,       :t50, nothing, "单耳@螺旋中间（基准）"),
     TabCase(3, "位置", 1, 4e-3, L_BASE,       :t90, nothing, "单耳@螺旋末端（外层90%）"),
     TabCase(4, "数量", 1, 4e-3, L_BASE,       :t50, 2,       "基准（≡Case 2）"),
-    TabCase(5, "数量", 3, 4e-3, L_BASE / 3,   :n3,  nothing, "三耳等间距覆盖rng/2"),
-    TabCase(6, "数量", 5, 4e-3, L_BASE / 5,   :n5,  nothing, "五耳等间距覆盖rng/2（Δθ=rng/8）"),
+    TabCase(5, "数量", 3, 4e-3, 2L_BASE / (3 + 1),   :n3,  nothing, "三耳等间距覆盖rng/2"),
+    TabCase(6, "数量", 5, 4e-3, 2L_BASE / (5 + 1),   :n5,  nothing, "五耳等间距覆盖rng/2（Δθ=rng/8）"),
     TabCase(7, "尺寸", 1, 2e-3, 29.7e-6 / 2e-3,  :t50, nothing, "细长 L/W=7.43（面积恒定）"),
     TabCase(8, "尺寸", 1, 4e-3, L_BASE,       :t50, 2,       "基准形（≡Case 2）"),
     TabCase(9, "尺寸", 1, 8e-3, 29.7e-6 / 8e-3,  :t50, nothing, "粗短 L/W=0.46（面积恒定）"),
@@ -112,9 +111,7 @@ function apply_tab_design!(param_dim, tc::TabCase, thetas::Vector{Float64}, h_ta
     t.theta_pos = thetas
     # 当前算例直接将负极耳设角放在外链末端，焊窗沿角度减小方向铺设。
     t.theta_neg = [42π]
-    t.width = tc.W
-    t.length = tc.L                       # 每耳长度（R 逐耳用）
-    t.area = 2.0 * tc.W * tc.L * tc.n_pos # 总极耳面积恒定 59.4 mm²（正负合计口径）
+    set_example_tab_geometry!(t, tc.W, tc.L)
     t.h = h_tab
     # 任务 50 极耳电阻产热参考值（Al / 镀镍铜 / 165 µm）
     t.sig_pos = 3.55e7
@@ -146,13 +143,12 @@ function main()
     # 共享几何：所有工况只差 tab 字段，热/CZM 网格完全相同，构建一次复用
     probe_dim = JuBat.ChooseCell("Jellyroll")
     rng = spiral_theta_range(probe_dim)
-    tab_area_ref = 2.0 * 4e-3 * L_BASE            # 59.4 mm²（全部工况恒定）
-    h_tab = get(ENV, "JUBAT_TAB_H", "") |> s -> isempty(s) ?
-        probe_dim.cell.h * probe_dim.cell.cooling_surface / tab_area_ref :
-        parse(Float64, s)
+    tab_area_ref = 4.0 * 4e-3 * L_BASE
+    h_override = get(ENV, "JUBAT_TAB_H", "")
+    h_tab = isempty(h_override) ? probe_dim.tab.h : parse(Float64, h_override)
 
     @printf("  螺旋累计角范围 rng = %.2f rad = %.2fπ（θ_pos 按分数取值）\n", rng, rng / π)
-    @printf("  极耳总面积恒定 %.2f mm² → 匹配 tab.h = %.1f W/m²K（表面冷却容量等价）\n",
+    @printf("  极耳总面积恒定 %.2f mm²，tab.h = %.1f W/m²K\n",
         tab_area_ref * 1e6, h_tab)
     @printf("  CZM: %s / τ=%s s\n", iter_method,
         isempty(tau_seconds) ? "关" : tau_seconds)
@@ -251,7 +247,6 @@ function build_tab_case(tc::TabCase, thetas::Vector{Float64}, h_tab::Float64,
     apply_tab_design!(param_dim, tc, thetas, h_tab)
     if negative_angles !== nothing
         param_dim.tab.theta_neg = negative_angles
-        param_dim.tab.area = (length(thetas) + length(negative_angles)) * tc.W * tc.L
     end
 
     opt = JuBat.Option()

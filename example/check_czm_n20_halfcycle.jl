@@ -2,7 +2,8 @@
 
 Usage: julia -t1 --startup-file=no --project=. example/check_czm_n20_halfcycle.jl RUN_ID [--source-metadata-only] [--mix-heat] [--damage-onset]
 Uses Jellyroll_pyecn parameters for both the tab setup and the two-phase solve.
-Particle mixing heat is enabled with --mix-heat; the CZM model is unchanged.
+Particle mixing heat is enabled with --mix-heat. This entry uses the current tab boundary and material h.
+Archived baseline results use the source revision recorded in their source manifest.
 =#
 using Dates, SHA, Serialization, TOML, Statistics
 include(joinpath(@__DIR__, "czm_cycling_n20.jl"))
@@ -15,7 +16,7 @@ function source_identity(outdir; metadata_only=false)
         push!(paths,relpath(joinpath(dir,file),root))
     end
     append!(paths,["Project.toml","Manifest.toml","example/czm_cycling_n20.jl",
-        "example/cycling_csv_time.jl","example/check_czm_n20_halfcycle.jl"])
+        "example/cycling_csv_time.jl","example/check_czm_n20_halfcycle.jl","example/tab_thermal_config.jl"])
     open(joinpath(outdir,"source_manifest.csv"),"w") do io
         println(io,"relative_path,sha256")
         for p in sort!(paths)
@@ -87,7 +88,7 @@ function main()
     head=source_identity(outdir;metadata_only=metadata_only)
     cell_type="Jellyroll_pyecn"
     probe=JuBat.ChooseCell(cell_type);tc=TAB_CASES[2]
-    h_tab=probe.cell.h*probe.cell.cooling_surface/(2*4e-3*L_BASE)
+    h_tab=probe.tab.h
     setup=build_tab_case(tc,theta_pos_for(tc.theta_kind,spiral_theta_range(probe)),h_tab,outdir,nothing;
         n_theta=20,n_cycles=1,iter_method="gp_basic",tau_seconds="5",mixing_heat=mixing_heat,
         cell_type=cell_type,pcc_strength_Pa=pcc_strength_Pa)
@@ -114,7 +115,7 @@ function main()
     savebin(joinpath(outdir,"configuration.bin"),(param_dim=case.param_dim,param=case.param,opt=case.opt,
         cycle_opt,mesh=case.mesh,tab_case=tc))
     open(joinpath(outdir,"configuration.txt"),"w") do io
-        println(io,"Baseline Case 2; tab.h=",h_tab)
+        println(io,"Case 2; tab.h=",h_tab)
         println(io,"Parameters/option values are stored without truncation in configuration.bin.")
         println(io,"Options:");dump(io,case.opt;maxdepth=8)
         println(io,"Dimensional parameters:");dump(io,case.param_dim;maxdepth=8)

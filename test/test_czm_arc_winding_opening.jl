@@ -11,9 +11,8 @@ end
     mktempdir() do output
         probe = JuBat.ChooseCell("Jellyroll")
         tab_case = TAB_CASES[2]
-        h_tab = probe.cell.h*probe.cell.cooling_surface/(2*4e-3*L_BASE)
         setup = build_tab_case(tab_case, theta_pos_for(tab_case.theta_kind, spiral_theta_range(probe)),
-            h_tab, output, nothing; n_theta=20, n_cycles=1, iter_method="arc_length", tau_seconds="")
+            probe.tab.h, output, nothing; n_theta=20, n_cycles=1, iter_method="arc_length", tau_seconds="")
         case = setup.case
         mesh, param, options = case.mesh["czm"], case.param, case.opt.czm
         boundary = JuBat.resolve_mechanical_bc(case.mesh["mechanical boundary nodes"].czm,

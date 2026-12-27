@@ -165,7 +165,7 @@ end
 @with_kw mutable struct Tab
     length::Float64 = 0
     width::Float64 = 0
-    area::Float64 = 0
+    area::Float64 = 0 # 单个极耳的双面换热面积，归一化前单位为 m²
     h::Float64 = 0
     theta_pos::Vector{Float64} = Float64[]
     theta_neg::Vector{Float64} = Float64[]
@@ -174,8 +174,6 @@ end
     thickness::Float64 = 0   # 极耳带厚 [m]；0=未配置；tab 产热入口须提供正值（Li 2021 实测 165e-6）
     power_scale::Float64 = 0 # 点功率转二维载荷：L/H，物理功率还原为 P_ref*(H/L)*sum(F)
 end
-# param_dim.Tab.width = 0.75 * param_dim.Tab.length  
-# param_dim.Tab.area = param_dim.Tab.length * param_dim.Tab.width
 
 @with_kw mutable struct Binder
     rho::Float64 = 0

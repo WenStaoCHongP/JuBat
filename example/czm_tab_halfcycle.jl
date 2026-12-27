@@ -65,7 +65,7 @@ function hc_setup(cfg, tpl, id)
     pcc = (6.670e6,2.4e16,2.50)
     ncc = (92e6*(pcc[1]/82e6),1.2e17*(pcc[2]/2.4e17),6.2*(pcc[3]/25.3))
     research = cfg.interface == "research"
-    h = p.cell.h*p.cell.cooling_surface/(count*width*L_BASE)
+    h = p.tab.h
     setup = build_tab_case(tc, pos, h, cfg.root, seed; n_theta=cfg.n, n_cycles=1, iter_method="gp_basic",
         tau_seconds="5", mixing_heat=true, cell_type="Jellyroll_pyecn", param_dim=deepcopy(p),
         pcc_interface=research ? pcc : nothing, ncc_interface=research ? ncc : nothing,
@@ -108,7 +108,7 @@ function hc_sources(cfg, args)
         endswith(f,".jl") && push!(files, joinpath(dir,f))
     end
     for file in ("czm_tab_discharge_n20.jl","czm_tab_halfcycle_common.jl","czm_tab_discharge_csv.jl",
-            "czm_tab_study_n20.jl","czm_cycling_n20.jl","cycling_csv_time.jl","tab_count_layouts.jl")
+            "czm_tab_study_n20.jl","czm_cycling_n20.jl","cycling_csv_time.jl","tab_count_layouts.jl","tab_thermal_config.jl")
         push!(files,joinpath(HC_ROOT,"example",file))
     end
     append!(files, [@__FILE__, joinpath(@__DIR__,"czm_tab_halfcycle_fields.jl"),joinpath(@__DIR__,"czm_tab_halfcycle_interfaces.jl")])

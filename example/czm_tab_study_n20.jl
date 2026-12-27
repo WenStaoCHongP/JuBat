@@ -1,7 +1,7 @@
 #=
 固定正极耳总焊窗宽 24 mm，复用极耳数量扫描按正极箔展开弧长定义的十组 1–6 耳布局。
 本算例仅设置正极耳热窗口。混合热和正极沿箔汇流开启，负极局部等势回流。
-总 hA 固定。现有热模型对全部极耳节点拼接后计算距离权重，等宽极耳的冷却份额可不同。
+每个研究组固定双面散热总面积，单耳权重按该耳焊区节点弧长归一。改变单耳长度也会改变其电阻。
 
 放电先，初始 SOC = 0.65。
 运行：julia --project=. -t1 --startup-file=no example/czm_tab_study_n20.jl
@@ -28,8 +28,10 @@ function tab_study(; layouts=TAB_COUNT_LAYOUTS,
         n_cycles=5, phase_times=(discharge=1800.0, rest1=600.0, charge=1800.0, rest2=600.0),
         initial_soc=0.65, charge_first=false, record_all_phases=false)
     validate_tab_study_batch(layouts, outdir)
+    by_arc_length = hasproperty(first(layouts), :arc_fractions)
+    all(layout -> hasproperty(layout, :arc_fractions) == by_arc_length, layouts) ||
+        throw(ArgumentError("同一批次必须使用相同的总散热面积基准，请分开运行 4 mm 与 24 mm 布局"))
     reference = tab_study_reference()
-    cooling = reference.cooling
     mkpath(outdir)
     println("结果目录：", abspath(outdir))
     summary_path = joinpath(outdir, "tab_study_summary.csv")
@@ -74,7 +76,7 @@ function tab_study(; layouts=TAB_COUNT_LAYOUTS,
         design_fraction = by_arc_length ? join(layout.arc_fractions, ';') : ""
         row = (layout.name, basename(setup.casedir), layout.design, n_cycles, length(pos), length(neg), design_angle,
             join(pos ./ π, ';'), join(first.(windows) ./ π, ';'), join(last.(windows) ./ π, ';'),
-            join(length.(groups[1]), ';'), join(length.(groups[2]), ';'), W, L_BASE, area, h_tab, cooling, join(shares, ';'),
+            join(length.(groups[1]), ';'), join(length.(groups[2]), ';'), W, case.param_dim.tab.length, area, h_tab, h_tab * area, join(shares, ';'),
             cycle.rest2.t_end, result.capacity_discharge[end], result.T_max[end], result.D_max[end],
             result.D_mean[end], maximum(s.D for s in state.gp_damage_states),
             damaged_pcc + damaged_ncc, damaged_pcc, damaged_ncc, count(s -> s.D == 1, state.damage_states),
@@ -136,8 +138,18 @@ function tab_study_reference()
     probe.tab.theta_pos = Float64[]
     probe.tab.theta_neg = Float64[]
     seed = JuBat.jellyroll_collector_seed_mesh(JuBat.NormaliseParam(probe); nθ=20, gsorder=2)
-    cooling = probe.cell.h * probe.cell.cooling_surface
-    return (; probe, theta=seed.theta, cooling)
+    return (; probe, theta=seed.theta)
+end
+
+# The total two-sided area across tabs stays fixed within each layout family.
+# Width sets the weld window and length also changes the ear's electrical resistance.
+function tab_study_dimensions(layout)
+    if hasproperty(layout, :arc_fractions)
+        return (width=TAB_COUNT_WIDTH / length(layout.arc_fractions), tab_length=L_BASE)
+    end
+    n_tabs = length(layout.pos_pi)
+    return layout.split_width ? (width=4e-3 / n_tabs, tab_length=L_BASE) :
+        (width=4e-3, tab_length=L_BASE / n_tabs)
 end
 
 function build_tab_study_case(id, layout, reference, outdir; n_cycles, phase_times, initial_soc=0.65,
@@ -145,21 +157,17 @@ function build_tab_study_case(id, layout, reference, outdir; n_cycles, phase_tim
     pcc = (6.670e6, 2.4e16, 2.50)
     # 用确认的原始 PyECN 基线，逐项把 PCC 的相对降幅施加到 NCC。
     ncc = (92e6 * (pcc[1] / 82e6), 1.2e17 * (pcc[2] / 2.4e17), 6.2 * (pcc[3] / 25.3))
+    (; width, tab_length) = tab_study_dimensions(layout)
     if hasproperty(layout, :arc_fractions)
-        W = TAB_COUNT_WIDTH / length(layout.arc_fractions)
-        welds = tab_count_welds(layout.arc_fractions, reference.theta, reference.probe, W)
+        welds = tab_count_welds(layout.arc_fractions, reference.theta, reference.probe, width)
         pos, windows = welds.anchors, welds.windows
     else
-        reference_width = 4e-3
-        W = layout.split_width ? reference_width / length(layout.pos_pi) : reference_width
         pos = layout.pos_pi .* π
-        windows = tab_study_windows(pos, reference.theta, reference.probe, W)
+        windows = tab_study_windows(pos, reference.theta, reference.probe, width)
     end
     neg = Float64[]
-    area = (length(pos) + length(neg)) * W * L_BASE
-    # 对所有布局固定总 hA。
-    h_tab = reference.cooling / area
-    tc = TabCase(id, "极耳研究", length(pos), W, L_BASE, :t50, nothing, layout.name)
+    h_tab = reference.probe.tab.h
+    tc = TabCase(id, "极耳研究", length(pos), width, tab_length, :t50, nothing, layout.name)
     setup = build_tab_case(tc, pos, h_tab, outdir, nothing;
         n_theta=20, n_cycles, iter_method="gp_basic", tau_seconds="5",
         cell_type="Jellyroll_pyecn", mixing_heat=true,
@@ -168,14 +176,15 @@ function build_tab_study_case(id, layout, reference, outdir; n_cycles, phase_tim
     case = setup.case
     groups = validate_tab_study_layout(windows, case)
     group_shares = JuBat.tab_cooling_group_shares(case.mesh["thermal2D"], groups[1])
-    cooling_weights = reduce(vcat, group_shares)
+    area = length(pos) * case.param_dim.tab.area
+    cooling_weights = reduce(vcat, group_shares) ./ length(pos)
     offsets = cumsum([0; length.(groups[1])])
-    shares = sum.(group_shares)
+    shares = sum.(group_shares) ./ length(pos)
     for ip in (case.param_dim.PCC, case.param_dim.NCC)
         0 < ip.δ_0 < ip.δ_c && 0 < ip.δ_0_t < ip.δ_c_t ||
             throw(ArgumentError("界面起裂开度必须小于完全损伤开度"))
     end
-    return (; setup, W, pos, neg, windows, area, h_tab, groups, shares, cooling_weights, offsets)
+    return (; setup, W=width, pos, neg, windows, area, h_tab, groups, shares, cooling_weights, offsets)
 end
 
 function tab_study_windows(anchors, theta, p, width)

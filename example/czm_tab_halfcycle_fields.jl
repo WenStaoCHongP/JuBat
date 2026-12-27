@@ -70,7 +70,8 @@ function hc_geometry(setup,cfg,first_mesh)
     Ko,_ = JuBat.apply_convection_bc(spzeros(nx,nx),zeros(nx),th,nothing,case; edge_cache=mx["thermal2D boundary edges"])
     Kt,_ = JuBat.apply_cool_method(spzeros(nx,nx),zeros(nx),th,case,0.; I_total=0.)
     outer, tab = (-vec(sum(K;dims=2)) .* (sc.lambda*p.cell.width) for K in (Ko,Kt))
-    @assert sum(tab) ≈ p.tab.h*p.tab.area ≈ p.cell.h*p.cell.cooling_surface
+    @assert p.tab.area ≈ 2*p.tab.width*p.tab.length
+    @assert sum(tab) ≈ length(cal.positive)*p.tab.h*p.tab.area ≈ p.tab.h*2*TAB_COUNT_WIDTH*L_BASE
     fs = mx["thermal2D foil sheets"].positive
     @assert isnothing(mx["thermal2D foil sheets"].negative)
     ns = length(fs.s_lengths)+1
@@ -96,7 +97,7 @@ function hc_geometry(setup,cfg,first_mesh)
             refw = JuBat.spiral_arc_length(p.cell.Rin,b,lo,hi)
             heat = fs.tab_heat_weights[:,j]
             g = sum(tab[groups[j]])
-            @assert w>0 && all(diff(ids).==1) && refw ≈ p.tab.width && sum(heat) ≈ 1 && g ≈ sum(tab)/length(welds)
+            @assert w>0 && all(diff(ids).==1) && refw ≈ p.tab.width && sum(heat) ≈ 1 && g ≈ p.tab.h*p.tab.area
             span += w
             hc_row(io,j,layout.arc_fractions[j],lo,hi,refw,first(ids),last(ids),s[first(ids)],s[last(ids)],w,
                 length(groups[j]),g,1-sum(heat[groups[j]]))
