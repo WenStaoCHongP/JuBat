@@ -175,11 +175,11 @@ function arc_split_opening_roots(circle, n, t, level)
     # the circle is a*m^2 - b*l*m + c*l^2, even when l vanishes at a root.
     a, b0, b1, c1, c2 = circle
     b, c = (b0,b1), (0.0,c1,c2)
-    l = ntuple(i -> muladd(a, radial_b[i], -radial_a*b[i]), 2)
-    m = ntuple(i -> muladd(a, radial_c[i], -radial_a*c[i]), 3)
-    scale = max(maximum(abs, l), maximum(abs, m))
+    l_raw = ntuple(i -> muladd(a, radial_b[i], -radial_a*b[i]), 2)
+    m_raw = ntuple(i -> muladd(a, radial_c[i], -radial_a*c[i]), 3)
+    scale = max(maximum(abs, l_raw), maximum(abs, m_raw))
     scale == 0.0 && return () # Coincident surfaces have no isolated event.
-    l, m = l ./ scale, m ./ scale
+    l, m = l_raw ./ scale, m_raw ./ scale
     polynomial = zeros(5)
     for i in eachindex(m), j in eachindex(m)
         polynomial[i+j-1] += a*m[i]*m[j]
@@ -215,7 +215,7 @@ function arc_split_unit_roots(p::Vector{Float64}; evaluate=x -> evalpoly(x,p))
     derivative = [i*p[i+1] for i in 1:degree-1]
     critical = arc_split_unit_roots(derivative)
     critical === nothing && return nothing
-    bounds = sort!(unique!([0.0; [x for x in critical if 0.0 < x < 1.0]; 1.0]))
+    bounds = sort!(unique!([0.0; Float64[x for x in critical if 0.0 < x < 1.0]; 1.0]))
     abs_coefficients = abs.(p)
     roots = Float64[]
     for i in 2:length(bounds)
