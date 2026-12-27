@@ -529,10 +529,32 @@ end
             residual_fraction=s, root_sigma=path.sigma)
     end
 
+    struct ArcBorderedFactor
+        matrix::SparseMatrixCSC{Float64,Int64}
+        factor::SparseArrays.UMFPACK.UmfpackLU{Float64,Int64}
+    end
+
+    function arc_bordered_factor(A::SparseMatrixCSC{Float64,Int64}, previous)
+        if previous !== nothing && size(previous.matrix) == size(A) &&
+                previous.matrix.colptr == A.colptr && previous.matrix.rowval == A.rowval
+            if reinterpret(UInt64, previous.matrix.nzval) == reinterpret(UInt64, A.nzval)
+                return previous.factor
+            end
+            return lu!(previous.factor, A; reuse_symbolic=true)
+        end
+        return lu(A)
+    end
+
     function cylindrical_arc_bordered_solve(K_bc::SparseMatrixCSC{Float64,Int64},
             F_load_bc::Vector{Float64}, delta_u::Vector{Float64},
             delta_lambda::Float64, arc_length_alpha::Float64,
-            rhs_u::Vector{Float64}, rhs_constraint::Float64; bc_dofs=nothing)
+            rhs_u::Vector{Float64}, rhs_constraint::Float64; bc_dofs=nothing, bordered_cache=nothing)
+        # 原地重分解会覆盖旧因子。先取出条目，待回代和后向误差检查通过后再发布。
+        previous = nothing
+        if bordered_cache !== nothing
+            previous = bordered_cache[]
+            bordered_cache[] = nothing
+        end
         A = build_arc_length_augmented_matrix(K_bc, F_load_bc, delta_u,
             delta_lambda, arc_length_alpha)
         # 方案1（2026-09-26）约束行平衡：约束行元素（2Δu ~1e-6）与 K 行（罚刚度 ~1e10+）
@@ -545,15 +567,22 @@ end
         end
         rhs = vcat(rhs_u, rhs_constraint *
             (constraint_row_scale > 0.0 ? inv(constraint_row_scale) : 1.0))
-        if bc_dofs isa MechanicalBCDOFs && bc_dofs.gauge !== nothing
+        gauged = bc_dofs isa MechanicalBCDOFs && bc_dofs.gauge !== nothing
+        if gauged
             z = bc_dofs.gauge
             abs(dot(z,rhs_u)) <= 1e-8*max(1.0,norm(rhs_u)) || return nothing
             column = sparse(reshape(vcat(z,0.0),:,1))
             A = [A column; transpose(column) spzeros(1,1)]
             rhs = vcat(rhs,0.0)
         end
+        factor = nothing
         solution = try
-            A \ rhs
+            if bordered_cache === nothing || gauged || istril(A) || istriu(A) || ishermitian(A)
+                A \ rhs
+            else
+                factor = arc_bordered_factor(A, previous)
+                factor \ rhs
+            end
         catch err
             err isa SingularException || rethrow()
             return nothing
@@ -563,6 +592,10 @@ end
         backward_scale > 0.0 || return nothing
         backward_error = norm(A * solution - rhs, Inf) / backward_scale
         isfinite(backward_error) && backward_error < 1e-8 || return nothing
+        if factor !== nothing
+            # 每次构建的 A 独立持有数组，完成缩放后只读。
+            bordered_cache[] = ArcBorderedFactor(A, factor)
+        end
         return (delta_u=solution[1:length(rhs_u)], delta_lambda=solution[length(rhs_u)+1],
             backward_error=backward_error)
     end
@@ -587,10 +620,10 @@ end
 
     function cylindrical_arc_bordered_correction(K_bc::SparseMatrixCSC{Float64,Int64},
             R_bc::Vector{Float64}, F_load_bc::Vector{Float64},
-            delta_u::Vector{Float64}, radius_sq::Float64; bc_dofs=nothing)
+            delta_u::Vector{Float64}, radius_sq::Float64; bc_dofs=nothing, bordered_cache=nothing)
         g = dot(delta_u, delta_u) - radius_sq
         return cylindrical_arc_bordered_solve(K_bc, F_load_bc,
-            delta_u, 0.0, 0.0, R_bc, -g; bc_dofs=bc_dofs)
+            delta_u, 0.0, 0.0, R_bc, -g; bc_dofs, bordered_cache)
     end
 
     # A singular initial tangent has no previously accepted branch direction.
@@ -1136,6 +1169,8 @@ end
                 czm=target_czm, costs)
         end
 
+        # 仅本物理步的精度校正与历史切线跨尝试共享最近一次增广分解。
+        bordered_cache = Ref{Union{Nothing,ArcBorderedFactor}}(nothing)
         total_iter = 0
         load_progress = 0.0
         load_step = 0
@@ -1309,7 +1344,7 @@ end
                         costs[:linear_solves] += 1
                         branch_tangent = cylindrical_arc_bordered_solve(branch_K,
                             F_load_bc, seed_direction, 0.0, 0.0,
-                            zeros(ndof), 2.0; bc_dofs=bc_dofs)
+                            zeros(ndof), 2.0; bc_dofs, bordered_cache)
                         if branch_tangent === nothing
                             stop_reason = :invalid_history_tangent
                             break
@@ -1467,7 +1502,7 @@ end
                     else
                         costs[:linear_solves] += 1
                         precision_correction = cylindrical_arc_bordered_correction(K_bc,R_bc,
-                            F_load_bc,delta_u,arc_target_sq;bc_dofs=bc_dofs)
+                            F_load_bc,delta_u,arc_target_sq;bc_dofs, bordered_cache)
                     end
                     if precision_correction === nothing
                         stop_reason = :invalid_arc_precision_correction
