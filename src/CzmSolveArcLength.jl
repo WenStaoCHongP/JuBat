@@ -1,13 +1,57 @@
 function build_arc_length_augmented_matrix(K_bc::SparseMatrixCSC{Float64, Int64}, load_vector::Vector{Float64}, delta_u::Vector{Float64}, delta_lambda::Float64, arc_length_alpha::Float64)
     ndof = length(load_vector)
-    A = spzeros(Float64, ndof + 1, ndof + 1)
-    A[1:ndof, 1:ndof] = K_bc
-    for i in 1:ndof
-        A[i, ndof + 1] = -load_vector[i]
-        A[ndof + 1, i] = 2.0 * delta_u[i]
+    Base.setindex_shape_check(K_bc, ndof, ndof)
+    n = ndof + 1
+    colptr = Vector{Int64}(undef, n + 1)
+    colptr[1] = 1
+
+    # 区域赋值去掉刚度块中的 ±0.0，标量赋值仅省略 +0.0。
+    load_count = 0
+    for j in 1:ndof
+        stored = 0
+        for k in nzrange(K_bc, j)
+            stored += K_bc.nzval[k] != 0.0
+        end
+        stored += 2.0 * delta_u[j] !== 0.0
+        load_count += -load_vector[j] !== 0.0
+        colptr[j + 1] = colptr[j] + stored
     end
-    A[ndof + 1, ndof + 1] = 2.0 * arc_length_alpha^2 * delta_lambda
-    return A
+    corner = 2.0 * arc_length_alpha^2 * delta_lambda
+    colptr[n + 1] = colptr[n] + load_count + (corner !== 0.0)
+    rowval = Vector{Int64}(undef, colptr[end] - 1)
+    nzval = Vector{Float64}(undef, colptr[end] - 1)
+
+    for j in 1:ndof
+        pos = colptr[j]
+        for k in nzrange(K_bc, j)
+            value = K_bc.nzval[k]
+            if value != 0.0
+                rowval[pos] = K_bc.rowval[k]
+                nzval[pos] = value
+                pos += 1
+            end
+        end
+        value = 2.0 * delta_u[j]
+        if value !== 0.0
+            rowval[pos] = n
+            nzval[pos] = value
+        end
+    end
+
+    pos = colptr[n]
+    for i in 1:ndof
+        value = -load_vector[i]
+        if value !== 0.0
+            rowval[pos] = i
+            nzval[pos] = value
+            pos += 1
+        end
+    end
+    if corner !== 0.0
+        rowval[pos] = n
+        nzval[pos] = corner
+    end
+    return SparseMatrixCSC(n, n, colptr, rowval, nzval)
 end
 
 function spherical_arc_length_correction(delta_u_bar::AbstractVector{<:Real},
