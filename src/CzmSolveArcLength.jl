@@ -1003,7 +1003,7 @@ end
             czm.gp_damage_states = history
             czm.visc_beta = beta
             czm.gp_history_loading = nothing
-            czm.rhs = f_ref + lambda*f_delta
+            increment === nothing && (czm.rhs = f_ref + lambda*f_delta)
             used += 1
             costs[:assemblies] += 1
             costs[:corrections] += 1
@@ -1400,9 +1400,9 @@ end
             predictor_iterations = 0
             selected_loading = nothing
 
-            F_applied = f_int_ref + load_start * F_delta
             czm.gp_damage_states = gp_start
-            czm.rhs = F_applied
+            # Total-force history trials also use this substep's reference load.
+            increment === nothing && (czm.rhs = f_int_ref + load_start * F_delta)
             czm.visc_beta = 0.0
             czm.gp_history_loading = nothing
             start_trial = arc_equilibrium_trial(czm_mesh, u, param; czm, increment, lambda=load_start)
@@ -1618,12 +1618,11 @@ end
                 total_iter += 1
                 costs[:corrections] += 1
 
-                F_applied = f_int_ref + load_progress * F_delta
                 czm.gp_damage_states = gp_start
-                czm.rhs = F_applied
                 czm.visc_beta = visc_beta
                 czm.gp_history_loading = nothing
                 if next_trial === nothing
+                    increment === nothing && (czm.rhs = f_int_ref + load_progress * F_delta)
                     trial = arc_equilibrium_trial(czm_mesh, u, param; czm, increment, lambda=load_progress)
                     costs[:assemblies] += 1
                 else
@@ -1755,7 +1754,7 @@ end
                         end
                         candidate.u == u && candidate.lambda == load_progress && break
                         czm.gp_damage_states = gp_start
-                        czm.rhs = f_int_ref + candidate.lambda * F_delta
+                        increment === nothing && (czm.rhs = f_int_ref + candidate.lambda * F_delta)
                         czm.visc_beta = visc_beta
                         czm.gp_history_loading = nothing
                         candidate_trial = arc_equilibrium_trial(czm_mesh, candidate.u, param;

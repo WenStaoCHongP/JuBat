@@ -249,7 +249,11 @@ function evaluate_czm_response(czm_mesh::CohesiveMesh, u, param::Params; czm, as
 
             step_data = CohesiveStepData(visc_beta,
                 gp_history_loading !== nothing && gp_history_loading[i,g])
-            traction, dT_dδ, new_state = cohesive_response(law, (δ_n, δ_t), damage_state, step_data)
+            if assemble_equilibrium
+                traction, dT_dδ, new_state = cohesive_response(law, (δ_n, δ_t), damage_state, step_data)
+            else
+                traction, new_state = bilinear_trial_response(law, (δ_n, δ_t), damage_state, step_data)
+            end
             T_n, T_t = traction
             if gp_capture !== nothing
                 gp_capture.separation_n[i, g] = δ_n

@@ -178,6 +178,15 @@ state; only the solver may publish an accepted state.
 """
 function cohesive_response(law::BilinearCohesiveLaw, gap::NTuple{2,Float64},
         damage_state::DamageState, step_data::CohesiveStepData)
+    traction, new_state, envelope, d = bilinear_trial_response(law, gap, damage_state, step_data)
+    δ_n, δ_t = gap
+    tangent = _bilinear_tangent(δ_n, δ_t, damage_state, new_state, law.ip, law.model,
+        step_data.visc_beta, envelope, d; history_loading=step_data.history_loading)
+    return traction, tangent, new_state
+end
+
+function bilinear_trial_response(law::BilinearCohesiveLaw, gap::NTuple{2,Float64},
+        damage_state::DamageState, step_data::CohesiveStepData)
     δ_n, δ_t = gap
     ip, czm_model = law.ip, law.model
     visc_beta = step_data.visc_beta
@@ -202,11 +211,10 @@ function cohesive_response(law::BilinearCohesiveLaw, gap::NTuple{2,Float64},
 	new_state.δ_max_n = max(new_state.δ_max_n, δ_n_pos)
 	new_state.δ_max_t = max(new_state.δ_max_t, abs(δ_t))
 
-	e, a, c = envelope.e, envelope.a, envelope.c
 	d = bilinear_envelope_damage(envelope)
 	# Geometry peaks are diagnostics; irreversibility acts on damage itself.
 	D_eq = max(damage_state.D, d)
-	new_state.δ_max_eff = max(damage_state.δ_max_eff, e)
+	new_state.δ_max_eff = max(damage_state.δ_max_eff, envelope.e)
 	new_state.D = D_eq
 	new_state.accumulated_damage = max(new_state.accumulated_damage, D_eq)
 
@@ -234,9 +242,7 @@ function cohesive_response(law::BilinearCohesiveLaw, gap::NTuple{2,Float64},
 		T_t = (1.0 - D_visc) * ip.K_t * δ_t
 	end
 
-    tangent = _bilinear_tangent(δ_n, δ_t, damage_state, new_state,
-        ip, czm_model, visc_beta; history_loading=step_data.history_loading)
-    return (T_n, T_t), tangent, new_state
+    return (T_n, T_t), new_state, envelope, d
 end
 
 function bilinear_damage_gradient(δ_n::Float64, δ_t::Float64,
@@ -245,9 +251,17 @@ function bilinear_damage_gradient(δ_n::Float64, δ_t::Float64,
     zero_grad = (0.0, 0.0)
     (previous.fractured || trial.fractured) && return zero_grad, zero_grad
     envelope = bilinear_opening_envelope(δ_n, δ_t, ip, czm_model)
+    return bilinear_damage_gradient(envelope, bilinear_envelope_damage(envelope), previous, trial,
+        visc_beta; history_loading)
+end
+
+function bilinear_damage_gradient(envelope, d::Float64, previous::DamageState, trial::DamageState,
+        visc_beta::Float64; history_loading::Bool)
+    zero_grad = (0.0, 0.0)
+    (previous.fractured || trial.fractured) && return zero_grad, zero_grad
     (; e, a, c, e_n, e_t, a_n, a_t, c_n, c_t) = envelope
     (a < e < c && (trial.D > previous.D ||
-        (history_loading && bilinear_envelope_damage(envelope) == previous.D))) ||
+        (history_loading && d == previous.D))) ||
         return zero_grad, zero_grad
 
     den = c - a
@@ -262,7 +276,7 @@ end
 
 function _bilinear_tangent(δ_n::Float64, δ_t::Float64,
         previous::DamageState, trial::DamageState, ip::CurrentCollector,
-        czm_model::String, visc_beta::Float64; history_loading::Bool=false)
+        czm_model::String, visc_beta::Float64, envelope, d::Float64; history_loading::Bool)
     dT_dδ = zeros(Float64, 2, 2)
     retained = 1.0 - trial.D_visc
     dT_dδ[1, 1] = if δ_n >= 0.0
@@ -276,8 +290,7 @@ function _bilinear_tangent(δ_n::Float64, δ_t::Float64,
         retained * ip.K_t
     end
 
-    _, q_visc = bilinear_damage_gradient(δ_n, δ_t, previous,
-        trial, ip, czm_model, visc_beta; history_loading=history_loading)
+    _, q_visc = bilinear_damage_gradient(envelope, d, previous, trial, visc_beta; history_loading)
     if δ_n > 0.0
         dT_dδ[1, 1] -= ip.K_n * δ_n * q_visc[1]
         dT_dδ[1, 2] -= ip.K_n * δ_n * q_visc[2]

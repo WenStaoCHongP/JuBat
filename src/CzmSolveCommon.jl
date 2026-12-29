@@ -510,7 +510,7 @@ function prepare_czm_solver_variables(czm_mesh::CohesiveMesh, param::Params,
         copy(load.F_ext)
     else
         load.F_ext + _assemble_thermal_chemical_load(czm_mesh, param,
-            load.dT, load.Δsoc_n, load.Δsoc_p, czm_workspace.plane_assumption)
+            load.dT, load.Δsoc_n, load.Δsoc_p, czm_workspace.plane_assumption; czm_workspace)
     end
     czm = CZMVariables(; workspace=czm_workspace, options, load,
         gp_damage_states, gp_trial_states, gp_capture=nothing,
