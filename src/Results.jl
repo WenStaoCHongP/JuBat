@@ -59,13 +59,14 @@ end
 
 function write_mechanical_csv_row(io, prefix, values)
     print(io, prefix)
-    for value in values
+    foreach(values) do value
         value isa AbstractFloat && !isfinite(value) &&
             throw(ArgumentError("non-finite physical value in mechanical CSV row $prefix"))
-        print(io, ',')
+        write(io, UInt8(','))
         ismissing(value) || print(io, value)
     end
-    println(io)
+    write(io, UInt8('\n'))
+    return nothing
 end
 
 function publish_mechanical_csv_step!(csv::MechanicalCSV, tables)
