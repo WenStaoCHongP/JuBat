@@ -105,19 +105,32 @@ function solve_czm_linear_system_cached!(
     R_bc::Vector{Float64};
     equilibrated::Bool=false,
 )
+    entry = czm_stiffness_factor(ws, K_bc, equilibrated)
+    Δu = entry.factor \ R_bc
+    cache_czm_factor!(ws, entry)
+    return Δu
+end
+
+function cache_czm_factor!(ws::CZMAssemblyWorkspace, entry)
+    ws.K_bc_factor_matrix = entry.matrix
+    ws.K_bc_factorization = entry.factor
+    return nothing
+end
+
+function czm_stiffness_factor(ws::CZMAssemblyWorkspace, K_bc::SparseMatrixCSC{Float64,Int64},
+        equilibrated::Bool)
     cached_matrix = ws.K_bc_factor_matrix
     cached_factorization = ws.K_bc_factorization
     if cached_matrix !== nothing && cached_factorization !== nothing &&
        (cached_factorization isa EquilibratedCZMFactor) == equilibrated &&
        same_csc_contents(cached_matrix, K_bc)
-        return cached_factorization \ R_bc
+        return (matrix=cached_matrix, factor=cached_factorization)
     end
 
-    new_factorization = equilibrated ? EquilibratedCZMFactor(K_bc) : factorize(K_bc)
-    Δu = new_factorization \ R_bc
-    ws.K_bc_factor_matrix = copy(K_bc)
-    ws.K_bc_factorization = new_factorization
-    return Δu
+    # 三角矩阵的 factorize 可返回原矩阵的视图，须从缓存自持的副本分解。
+    matrix = copy(K_bc)
+    factor = equilibrated ? EquilibratedCZMFactor(matrix) : factorize(matrix)
+    return (; matrix, factor)
 end
 
 """

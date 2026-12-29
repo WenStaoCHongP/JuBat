@@ -41,6 +41,7 @@ mutable struct CZMAssemblyWorkspace
     tractions::Vector{Tuple{Float64, Float64}}     # 单元牵引
     # cohesive 刚度矩阵；实际 DOF 稀疏模式由首次装配建立
     K_coh::SparseMatrixCSC{Float64, Int64}
+    K_coh_pmap::Array{Int64,3}
     separator_assembly::Union{Nothing,SeparatorContactAssembly}
     K_direction::Union{Nothing,SparseMatrixCSC{Float64,Int}}
     # 缓存未缩放的 BC 后矩阵及对应分解，摩擦接触分解同时保存双边尺度。
@@ -56,7 +57,7 @@ mutable struct CZMAssemblyWorkspace
             zeros(max(ndof, 1)),
             Vector{Tuple{Float64, Float64}}(undef, max(n_coh, 1)),
             Vector{Tuple{Float64, Float64}}(undef, max(n_coh, 1)),
-            K_coh_sp,
+            K_coh_sp, Array{Int64,3}(undef, 8, 8, 0),
             nothing,
             nothing,
             nothing,
@@ -169,11 +170,27 @@ function evaluate_czm_response(czm_mesh::CohesiveMesh, u, param::Params; czm, as
             end
             V_pat = zeros(Float64, length(I_pat))
             K_coh = sparse(I_pat, J_pat, V_pat, ndof, ndof)
+            pmap = Array{Int64,3}(undef, 8, 8, n_coh)
+            for i in 1:n_coh
+                dofs = geom_cache[i].dofs
+                for a in 1:8, b in 1:8
+                    row, col = dofs[a], dofs[b]
+                    lo, hi = K_coh.colptr[col], K_coh.colptr[col+1]-1
+                    pos = lo-1 + searchsortedfirst(view(K_coh.rowval, lo:hi), row)
+                    lo <= pos <= hi && K_coh.rowval[pos] == row ||
+                        error("Missing cohesive CSC entry for element $i, DOFs ($row, $col)")
+                    pmap[a,b,i] = pos
+                end
+            end
+            # The slot map belongs to this workspace's CSC pattern.
             ws.K_coh = K_coh
+            ws.K_coh_pmap = pmap
         end
 
         # 清零 nonzero 值（O(nnz)，无分配）
-        fill!(nonzeros(K_coh), 0.0)
+        nzval = nonzeros(K_coh)
+        pmap = ws.K_coh_pmap
+        fill!(nzval, 0.0)
     end
 
     # Λ：位移空间（L 归一）→ 分离空间（δ_czm 归一）换算因子（重设计 v2 §5）。
@@ -288,11 +305,11 @@ function evaluate_czm_response(czm_mesh::CohesiveMesh, u, param::Params; czm, as
         ws.tractions[i] = (T_n_avg, T_t_avg)
 
         if assemble_equilibrium
-            # 组装到预分配稀疏矩阵（直接索引，无 sparse() 重建）
+            # Preserve element and local accumulation order.
             for a in 1:8
                 ws.f_int_coh[dofs[a]] += ws.f_int_e[a]
                 for b in 1:8
-                    K_coh[dofs[a], dofs[b]] += ws.K_e[a, b]
+                    nzval[pmap[a,b,i]] += ws.K_e[a,b]
                 end
             end
         end

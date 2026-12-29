@@ -199,14 +199,14 @@ end
 """
     bulk_gauss_geometry(czm_mesh; czm_workspace, gsorder=2) -> Vector{Vector{BulkElementGP}}
 
-逐单元参考几何高斯数据（w/detJ/dNdx/dNdy，与 u 无关）的惰性缓存，挂
-`CZMWorkspace.bulk_gp_geom`（参数冻结契约：对象身份即失效判据）。值由 IntQ4
-原路径一次性填充，供实体残差和切线逐 GP 复用，省去每次装配
-对 LagrangeBasis/Jacobian/inv 的重复计算。
+逐单元参考几何高斯数据（w/detJ/dNdx/dNdy，与 u 无关）。二阶积分惰性缓存于
+`CZMWorkspace.bulk_gp_geom`，供实体装配、应力恢复及柱面弧长热载荷复用。
+同一会话使用固定参考网格。更换参考坐标或连通关系后需创建新的工作区。
+显式使用其他积分阶次时，直接返回该阶次的几何。
 """
 function bulk_gauss_geometry(czm_mesh::CohesiveMesh; czm_workspace::CZMWorkspace, gsorder::Int=2)
     check_czm_workspace(czm_mesh, czm_workspace)
-    cache = czm_workspace.bulk_gp_geom
+    cache = gsorder == 2 ? czm_workspace.bulk_gp_geom : nothing
     if cache === nothing
         element = czm_mesh.bulk_element
         node = czm_mesh.node
@@ -222,7 +222,7 @@ function bulk_gauss_geometry(czm_mesh::CohesiveMesh; czm_workspace::CZMWorkspace
             end
             cache[e] = gps
         end
-        czm_workspace.bulk_gp_geom = cache
+        gsorder == 2 && (czm_workspace.bulk_gp_geom = cache)
     end
     return cache::Vector{Vector{BulkElementGP}}
 end
@@ -706,7 +706,7 @@ function _assemble_thermal_chemical_load(
     czm_mesh::CohesiveMesh,
     param::Params,
     dT_elem::Vector{Float64}, Δtheta_n_elem::Vector{Float64}, Δtheta_p_elem::Vector{Float64},
-    plane_assumption::Symbol
+    plane_assumption::Symbol; czm_workspace::Union{Nothing,CZMWorkspace}=nothing
 )
     nnode = size(czm_mesh.node, 1)
     ndof = 2 * nnode
@@ -723,6 +723,8 @@ function _assemble_thermal_chemical_load(
     end
 
     gsorder = 2
+    geometry = czm_workspace === nothing ? nothing :
+        bulk_gauss_geometry(czm_mesh; czm_workspace, gsorder)
 
     # 载荷向量
     F_thermo_chem = zeros(Float64, ndof)
@@ -732,20 +734,21 @@ function _assemble_thermal_chemical_load(
         E_e, ν_e = moduli_of(param, material_type[e])
 
         elem_nodes = element[e, :]
-        x_e = node[elem_nodes, 1]
-        y_e = node[elem_nodes, 2]
         ε_0 = epsilon_0_elem[e]
         eigenstress = bulk_eigenstress(E_e, ν_e, ε_0, plane_assumption)
 
         # 单元载荷向量
         f_e = zeros(Float64, 8)
 
-        IntQ4(x_e, y_e; order=gsorder) do ξ, η, w, dNdx, dNdy, detJ
-            factor = eigenstress * w * detJ
-
-            for i in 1:4
-                f_e[2*i - 1] += dNdx[i] * factor
-                f_e[2*i] += dNdy[i] * factor
+        if geometry === nothing
+            x_e = node[elem_nodes, 1]
+            y_e = node[elem_nodes, 2]
+            IntQ4(x_e, y_e; order=gsorder) do ξ, η, w, dNdx, dNdy, detJ
+                add_thermal_chemical_gp!(f_e, dNdx, dNdy, eigenstress * w * detJ)
+            end
+        else
+            for gp in geometry[e]
+                add_thermal_chemical_gp!(f_e, gp.dNdx, gp.dNdy, eigenstress * gp.w * gp.detJ)
             end
         end
 
@@ -758,6 +761,14 @@ function _assemble_thermal_chemical_load(
     end
 
     return F_thermo_chem
+end
+
+@inline function add_thermal_chemical_gp!(f_e, dNdx, dNdy, factor)
+    for i in 1:4
+        f_e[2*i - 1] += dNdx[i] * factor
+        f_e[2*i] += dNdy[i] * factor
+    end
+    return nothing
 end
 
 

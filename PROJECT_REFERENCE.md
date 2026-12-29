@@ -166,6 +166,19 @@ result = JuBat.Solve(case)
 
 小应变 J2 支持 `basic`、`gp_basic`、`load_substep` 和 `arc_length`。`load_substep` 保持目标本征应变，子步求解用于到达端点。`arc_length` 使用球面约束跟踪本征应变，从已平衡的参考态出发，保持外力固定。旧柱面弧长的快照与限时选项 `snapshot_path`、`wall_time_limit_seconds` 不适用于小应变 J2。正物理时间黏性仍用 `gp_basic`。
 
+#### 柱面弧长的内力形式
+
+在已启用 CZM 的线弹性算例中，于创建算例前选择求解方法和内力形式。
+
+```julia
+opt.czm.iter_method = "arc_length"
+opt.czm.arc_force_form = :incremental # 改为 :total 使用原始总量形式
+```
+
+`arc_force_form` 为 `Symbol`，默认 `:total`，沿用原先用总载荷减总内力计算残差的顺序。`:incremental` 仅适用于小应变线弹性柱面弧长。几何非线性、J2 塑性、隔膜摩擦、卷绕预应力、其他迭代方法和关闭 CZM 的耦合算例均不支持该模式。非法取值和不兼容组合报错。两种形式均在开始求解前显式选定，失败时保持所选形式。
+
+增量形式在每个物理步从上一个接受位移及其真实积分点历史建立固定参考，首次推进取算例初态。记参考位移和内聚力为 `u₀` 与 `f_coh₀`，`F_delta` 为包含热化载荷的目标外力与参考总内力之差。载荷因子为 `λ` 时，先计算 `(λ F_delta − K_bulk (u − u₀)) − (f_coh(u, history) − f_coh₀)`，再按原边界处理残差。参考在该物理步的子步、回溯和固定目标验收中保持不变。固定目标使用 `λ=1`，沿用真实内聚本构及原收敛门。被拒绝的候选步回滚至原接受态。重放旧 v3 快照须使用生成快照的源码和运行环境。
+
 #### 在线力学网格与界面
 
 `jellyroll_collector_seed_mesh(...; czm_enabled=true)` 生成分层力学子网格。用 `create_czm_mesh(seed.czm_submesh, case.mesh["thermal2D"], case.opt.czm)` 建网并挂载到 `case.mesh["czm"]`，即可在耦合算例中启用下列在线力学模式。选项须与实际网格匹配。颗粒应力由 `opt.mechanicalmodel` 独立控制。关闭 CZM 且没有挂载力学网格时，`Solve(case)` 沿用原纯电热流程。

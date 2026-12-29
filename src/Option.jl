@@ -40,6 +40,7 @@ end
     tol::Float64 = 1e-4                  # CZM 收敛容差
     load_steps::Int64 = 2                # 初始载荷子步数（load_substep / arc_length）
     arc_length_alpha::Float64 = 1.0      # 球面弧长（几何非线性或 J2）的载荷权重
+    arc_force_form::Symbol = :total      # 线弹性柱面弧长：:total | :incremental
     wall_time_limit_seconds::Float64 = 0.0 # 线弹性柱面弧长单个机械步耗时上限；0=关闭
     snapshot_path::String = ""            # 求解失败时保存机械步输入；空字符串=关闭
     viscous_enabled::Bool = false        # 粘性正则化开关
@@ -50,6 +51,21 @@ end
     # continuous_feedback::Bool = false # 未实现的连续电热反馈/界面热阻，暂不提供此选项
     separator_interface::Symbol = :merged # :merged | :frictional
     friction_mu::Union{Nothing,Float64} = nothing # :frictional 必须显式设置 Coulomb 系数
+end
+
+is_czm_arc_length(method) = method in ("arc_length", "arclength", "arc-length")
+
+function validate_czm_arc_force_form(options::CzmOptions; active::Bool=true, prestress=nothing)
+    form = options.arc_force_form
+    form in (:total, :incremental) || throw(ArgumentError(
+        "arc_force_form must be :total or :incremental, got $form"))
+    if form === :incremental && !(active && is_czm_arc_length(lowercase(options.iter_method)) &&
+            !options.geo_nonlinear && !options.j2_plasticity && !options.winding_prestress &&
+            prestress === nothing && options.separator_interface === :merged)
+        throw(ArgumentError(
+            "arc_force_form=:incremental requires active linear-elastic cylindrical arc_length with merged separator interfaces and no prestress"))
+    end
+    return nothing
 end
 
 struct ChargeCurrent

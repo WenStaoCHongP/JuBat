@@ -545,16 +545,8 @@ end
         return lu(A)
     end
 
-    function cylindrical_arc_bordered_solve(K_bc::SparseMatrixCSC{Float64,Int64},
-            F_load_bc::Vector{Float64}, delta_u::Vector{Float64},
-            delta_lambda::Float64, arc_length_alpha::Float64,
-            rhs_u::Vector{Float64}, rhs_constraint::Float64; bc_dofs=nothing, bordered_cache=nothing)
-        # 原地重分解会覆盖旧因子。先取出条目，待回代和后向误差检查通过后再发布。
-        previous = nothing
-        if bordered_cache !== nothing
-            previous = bordered_cache[]
-            bordered_cache[] = nothing
-        end
+    function arc_scaled_bordered_system(K_bc, F_load_bc, delta_u, delta_lambda,
+            arc_length_alpha, rhs_u, rhs_constraint)
         A = build_arc_length_augmented_matrix(K_bc, F_load_bc, delta_u,
             delta_lambda, arc_length_alpha)
         # 方案1（2026-09-26）约束行平衡：约束行元素（2Δu ~1e-6）与 K 行（罚刚度 ~1e10+）
@@ -567,6 +559,30 @@ end
         end
         rhs = vcat(rhs_u, rhs_constraint *
             (constraint_row_scale > 0.0 ? inv(constraint_row_scale) : 1.0))
+        return A, rhs
+    end
+
+    function arc_bordered_backward_error(A, rhs, solution)
+        all(isfinite, solution) || return nothing
+        backward_scale = opnorm(A, Inf) * norm(solution, Inf) + norm(rhs, Inf)
+        backward_scale > 0.0 || return nothing
+        backward_error = norm(A * solution - rhs, Inf) / backward_scale
+        isfinite(backward_error) && backward_error < 1e-8 || return nothing
+        return backward_error
+    end
+
+    function cylindrical_arc_bordered_solve(K_bc::SparseMatrixCSC{Float64,Int64},
+            F_load_bc::Vector{Float64}, delta_u::Vector{Float64},
+            delta_lambda::Float64, arc_length_alpha::Float64,
+            rhs_u::Vector{Float64}, rhs_constraint::Float64; bc_dofs=nothing, bordered_cache=nothing)
+        # 原地重分解会覆盖旧因子。先取出条目，待回代和后向误差检查通过后再发布。
+        previous = nothing
+        if bordered_cache !== nothing
+            previous = bordered_cache[]
+            bordered_cache[] = nothing
+        end
+        A, rhs = arc_scaled_bordered_system(K_bc, F_load_bc, delta_u, delta_lambda,
+            arc_length_alpha, rhs_u, rhs_constraint)
         gauged = bc_dofs isa MechanicalBCDOFs && bc_dofs.gauge !== nothing
         if gauged
             z = bc_dofs.gauge
@@ -587,11 +603,8 @@ end
             err isa SingularException || rethrow()
             return nothing
         end
-        all(isfinite, solution) || return nothing
-        backward_scale = opnorm(A, Inf) * norm(solution, Inf) + norm(rhs, Inf)
-        backward_scale > 0.0 || return nothing
-        backward_error = norm(A * solution - rhs, Inf) / backward_scale
-        isfinite(backward_error) && backward_error < 1e-8 || return nothing
+        backward_error = arc_bordered_backward_error(A, rhs, solution)
+        backward_error === nothing && return nothing
         if factor !== nothing
             # 每次构建的 A 独立持有数组，完成缩放后只读。
             bordered_cache[] = ArcBorderedFactor(A, factor)
@@ -624,6 +637,68 @@ end
         g = dot(delta_u, delta_u) - radius_sq
         return cylindrical_arc_bordered_solve(K_bc, F_load_bc,
             delta_u, 0.0, 0.0, R_bc, -g; bc_dofs, bordered_cache)
+    end
+
+    # Only for the split corrector's precision test. Solve K p = R, K q = F
+    # before projecting either direction so the scaled last row sees the same
+    # unknowns as the direct bordered system. At a fold only the latter may exist.
+    function arc_schur_precision(ws, K_bc, R_bc, F_load_bc, delta_u, arc_constraint)
+        # Only the general sparse LU branch of factorize supplies the pivot ratio.
+        (istril(K_bc) || istriu(K_bc) || ishermitian(K_bc)) && return nothing
+        entry, p, q = try
+            candidate = czm_stiffness_factor(ws, K_bc, false)
+            (candidate, candidate.factor \ R_bc, candidate.factor \ F_load_bc)
+        catch err
+            err isa Union{SingularException,ZeroPivotException} || rethrow()
+            return nothing
+        end
+        A, rhs = arc_scaled_bordered_system(K_bc, F_load_bc, delta_u, 0.0, 0.0,
+            R_bc, -arc_constraint)
+        c = Vector(A[end, 1:end-1])
+        denominator = dot(c, q)
+        cosine = abs(denominator) / (norm(c) * norm(q))
+        # UMFPACK reports the pivot ratio, not an error bound. Use it and
+        # cancellation in cᵀq only to widen the region checked by direct LU.
+        pivot_ratio = entry.factor.info[SparseArrays.LibSuiteSparse.UMFPACK_RCOND + 1]
+        stability = pivot_ratio * cosine
+        isfinite(stability) && stability > sqrt(eps(Float64)) || return nothing
+        guard = max(sqrt(eps(Float64)), cylindrical_arc_direction_tolerance(length(q)) / stability)
+        dl = (rhs[end] - dot(c, p)) / denominator
+        du = p + dl * q
+        arc_bordered_backward_error(A, rhs, vcat(du, dl)) === nothing && return nothing
+        return (delta_u=du, delta_lambda=dl, guard=guard, entry=entry)
+    end
+
+    function cylindrical_arc_precision(mesh, param, czm, K_bc, R_bc, F_load_bc,
+            delta_u, radius_sq, arc_constraint, corrector_mode, bordered_cache, costs)
+        czm_workspace, bc_dofs, tol = czm.workspace, czm.bc_dofs, czm.options.tol
+        if all(iszero, R_bc) && iszero(arc_constraint)
+            correction = (delta_u=zeros(length(delta_u)), delta_lambda=0.0)
+        else
+            costs[:linear_solves] += 1
+            gauged = bc_dofs isa MechanicalBCDOFs && bc_dofs.gauge !== nothing
+            if corrector_mode == :split && !gauged && mesh.separator_interface !== :frictional
+                ws = assembly_workspace(mesh; czm_workspace)
+                estimate = arc_schur_precision(ws, K_bc, R_bc, F_load_bc, delta_u, arc_constraint)
+                if estimate !== nothing
+                    opening = arc_gp_correction_error(mesh, estimate.delta_u, param; czm_workspace)
+                    load_error = abs(estimate.delta_lambda)
+                    if abs(opening - tol) > estimate.guard * max(opening, tol) &&
+                            abs(load_error - tol) > estimate.guard * max(load_error, tol)
+                        passed = opening < tol && load_error < tol
+                        # On rejection split solves the same K with its usual BC projection.
+                        passed || cache_czm_factor!(ws, estimate.entry)
+                        return (; passed, correction=nothing)
+                    end
+                end
+            end
+            correction = cylindrical_arc_bordered_correction(K_bc, R_bc, F_load_bc,
+                delta_u, radius_sq; bc_dofs, bordered_cache)
+            correction === nothing && return nothing
+        end
+        opening = arc_gp_correction_error(mesh, correction.delta_u, param; czm_workspace)
+        passed = opening < tol && abs(correction.delta_lambda) < tol
+        return (; passed, correction)
     end
 
     # A singular initial tangent has no previously accepted branch direction.
@@ -700,24 +775,51 @@ end
         return bordered.delta_u,bordered.delta_lambda,g
     end
 
+    struct ArcIncrementalForce
+        u0::Vector{Float64}
+        K_bulk::SparseMatrixCSC{Float64,Int64}
+        f_coh0::Union{Nothing,Vector{Float64}}
+        F_delta::Vector{Float64}
+    end
+
+    function arc_incremental_residual(increment::ArcIncrementalForce, u, f_coh, lambda::Float64)
+        R = lambda * increment.F_delta - increment.K_bulk * (u - increment.u0)
+        f_coh === nothing && return R
+        return R - (f_coh - increment.f_coh0)
+    end
+
+    function assemble_arc_force_system(mesh, u, param; czm, gp_trial_states, gp_capture,
+            increment, lambda)
+        linear = linear_bulk_czm_context(czm; gp_trial_states, gp_capture,
+            gp_history_loading=czm.gp_history_loading)
+        if increment === nothing
+            K_total, f_int, separations, tractions = _assemble_coupled_system(mesh, u, param; czm=linear)
+            return K_total, czm.rhs - f_int, separations, tractions
+        end
+
+        # Only the elastic bulk uses a displacement increment. The same
+        # cohesive evaluation supplies its current force and tangent.
+        if isempty(mesh.cohesive_elements)
+            R = arc_incremental_residual(increment, u, nothing, lambda)
+            return copy(increment.K_bulk), R, Tuple{Float64,Float64}[], Tuple{Float64,Float64}[]
+        end
+        K_coh, f_coh, separations, tractions = assemble_czm_system(mesh, u, param; czm=linear)
+        R = arc_incremental_residual(increment, u, f_coh, lambda)
+        return increment.K_bulk + K_coh, R, separations, tractions
+    end
+
     # Each Newton candidate derives its damage from the last accepted substep.
     # A rejected candidate must not become the history for the next candidate.
-    function arc_equilibrium_trial(czm_mesh::CohesiveMesh, u, param::Params; czm)
+    function arc_equilibrium_trial(czm_mesh::CohesiveMesh, u, param::Params;
+            czm, increment=nothing, lambda=nothing)
         weights = NCweight(czm_mesh.czm_submesh.mesh_bonded.gs.order)[1]
         gp_trial_states = similar(czm.gp_damage_states)
         capture = (separation_n=zeros(size(czm.gp_damage_states)),
             separation_t=zeros(size(czm.gp_damage_states)),
             traction_n=zeros(size(czm.gp_damage_states)), traction_t=zeros(size(czm.gp_damage_states)))
-        K_total, f_int, separations, tractions = _assemble_coupled_system(
-            czm_mesh, u, param; czm=(; workspace=czm.workspace,
-                gp_damage_states=czm.gp_damage_states, gp_trial_states,
-                gp_capture=capture, gp_history_loading=czm.gp_history_loading,
-                visc_beta=czm.visc_beta,
-                options=(; model=czm.options.model, geo_nonlinear=false, j2_plasticity=false),
-                eigenstrain=nothing, committed_plastic_states=nothing,
-                trial_plastic_states=nothing, prestress=nothing))
+        K_total, R, separations, tractions = assemble_arc_force_system(
+            czm_mesh, u, param; czm, gp_trial_states, gp_capture=capture, increment, lambda)
         trial_damage = aggregate_gp_damage_states(gp_trial_states, weights)
-        R = czm.rhs - f_int
         set_czm_residual!(R, u, czm.bc_dofs, czm.bc_vals)
         return (damage_states=trial_damage,
             gp_damage_states=gp_trial_states, K_total=K_total, R=R,
@@ -809,8 +911,29 @@ end
         return true
     end
 
+    uncached_arc_boundary(dofs, vals) = (K, F) -> apply_bc_czm(K, F; bc_dofs=dofs, bc_vals=vals)
+
+    # One physical step owns the entry and its already resolved boundary.
+    # Only the arc's internal solvers borrow the projected matrix, read-only.
+    function arc_step_boundary(dofs, vals)
+        uncached = uncached_arc_boundary(dofs, vals)
+        dofs isa MechanicalBCDOFs || return uncached
+        entry = Ref{Union{Nothing,Tuple{SparseMatrixCSC{Float64,Int64},SparseMatrixCSC{Float64,Int64}}}}(nothing)
+        return function (K, F)
+            cached = entry[]
+            if cached !== nothing && same_csc_contents(cached[1], K)
+                check_mechanical_bc_inputs(K, F, dofs, vals)
+                return cached[2], dofs.projector * F
+            end
+            K_bc, F_bc = uncached(K, F)
+            entry[] = (copy(K), K_bc)
+            return K_bc, F_bc
+        end
+    end
+
     function arc_shared_opening_bridge(mesh, param, u0, lambda0, gaps0, history0,
-            loading, predictor, f_ref, f_delta, f_bc, budget, wall_started_ns, costs; czm)
+            loading, predictor, f_ref, f_delta, f_bc, budget, wall_started_ns, costs;
+            czm, increment=nothing, apply_boundary=uncached_arc_boundary(czm.bc_dofs, czm.bc_vals))
         model = czm.options.model
         loading === nothing && return nothing
         predictor.delta_lambda < 0.0 && count(loading) == 2 &&
@@ -857,11 +980,22 @@ end
             roots === nothing && throw(ArgumentError("nonfinite opening chart"))
             return roots
         end
-        saturation = filter(s -> 0.0 < s <= 1.0 && n + s * nv > 0.0, radial_crossings(ip.δ_c))
+        saturation = filter(s -> isfinite(s) && s > 0.0 && n + s * nv > 0.0, radial_crossings(ip.δ_c))
         length(saturation) == 1 || return nothing
         endpoint_fraction = only(saturation)
+        interval_limit = endpoint_fraction
+        if endpoint_fraction > 1.0
+            # The initial opening is below δ_c, so the forward root is unique.
+            # Extend this chart only through the original finite exit target.
+            exits = filter(s -> isfinite(s) && s > endpoint_fraction,
+                radial_crossings(ip.δ_c + czm.options.tol * span))
+            length(exits) == 1 || return nothing
+            interval_limit = only(exits)
+            all(k -> gaps0.separation_n[k] + interval_limit * direction.separation_n[k] > 0.0,
+                (first, second)) || return nothing
+        end
         arc_shared_opening_interval_clear(mesh, param, history0, gaps0, direction,
-            (first, second), endpoint_fraction) || return nothing
+            (first, second), interval_limit) || return nothing
         tol, wall_limit = czm.options.tol, czm.options.wall_time_limit_seconds
         used = 0
         function evaluate(u, lambda, history, beta)
@@ -873,7 +1007,7 @@ end
             used += 1
             costs[:assemblies] += 1
             costs[:corrections] += 1
-            return arc_equilibrium_trial(mesh, u, param; czm)
+            return arc_equilibrium_trial(mesh, u, param; czm, increment, lambda)
         end
 
         function stage(u, lambda, history, anchor_gaps, target, span, saturating)
@@ -884,7 +1018,7 @@ end
                 e === nothing && return nothing
                 residual = trial.residual_norm
                 defect = e - target
-                K, R = apply_bc_czm(trial.K_total, trial.R; bc_dofs=bc, bc_vals=vals)
+                K, R = apply_boundary(trial.K_total, trial.R)
                 costs[:linear_solves] += 1
                 correction = cylindrical_arc_bordered_solve(K, f_bc, row, 0.0, 0.0, R,
                     -2defect; bc_dofs=bc)
@@ -966,7 +1100,7 @@ end
         apply_czm_dirichlet!(u,bc_dofs,bc_vals)
         F_target = if target_load === nothing
             load.F_ext + _assemble_thermal_chemical_load(czm_mesh, param,
-                load.dT, load.Δsoc_n, load.Δsoc_p, czm_workspace.plane_assumption)
+                load.dT, load.Δsoc_n, load.Δsoc_p, czm_workspace.plane_assumption; czm_workspace)
         else
             copy(target_load)
         end
@@ -983,15 +1117,17 @@ end
     # candidate uses the same accepted history, including after a rejected
     # candidate; only a balanced candidate advances MechState.
     function solve_czm_arc_target_step(czm_mesh::CohesiveMesh, param::Params,
-            ms::MechState, initial; czm::CZMVariables,
+            ms::MechState, initial; czm::CZMVariables, increment=nothing,
             wall_started_ns=initial.wall_started_ns,
+            apply_boundary=uncached_arc_boundary(czm.bc_dofs, czm.bc_vals),
             costs=Dict(:assemblies=>0,:candidates=>0,:event_samples=>0,:linear_solves=>0,:corrections=>0))
         bulk_embeds_eigenstrain(czm.options) && throw(ArgumentError(
             "the cylindrical arc endpoint requires linear elasticity; use solve_czm_step for arc_length"))
+        czm.options.arc_force_form === :incremental && increment === nothing && throw(ArgumentError(
+            "the incremental arc endpoint requires the physical-step reference from solve_czm_step"))
         u, u_start = initial.u, initial.u_start
         weights, damage_start, result = initial.weights, initial.damage_start, initial.result
         gp_damage_start = czm.gp_damage_states
-        F_target = czm.rhs
         max_iter, tol = czm.options.max_iter, czm.options.tol
         visc_beta, czm_model = czm.visc_beta, czm.options.model
         wall_time_limit_seconds = czm.options.wall_time_limit_seconds
@@ -1006,7 +1142,7 @@ end
             czm.gp_damage_states = gp_damage_start
             czm.visc_beta = visc_beta
             if next_trial === nothing
-                trial = arc_equilibrium_trial(czm_mesh, u, param; czm)
+                trial = arc_equilibrium_trial(czm_mesh, u, param; czm, increment, lambda=1.0)
                 costs[:assemblies] += 1
             else
                 # 紧邻的接受候选仍持有本轮所需的完整试算，工作区尚未被其他装配覆盖。
@@ -1014,8 +1150,7 @@ end
                 next_trial = nothing
             end
             last_residual = trial.residual_norm
-            K_bc, R_bc = apply_bc_czm(trial.K_total, trial.R;
-                bc_dofs=bc_dofs, bc_vals=bc_vals)
+            K_bc, R_bc = apply_boundary(trial.K_total, trial.R)
             Δu = if all(iszero,R_bc)
                 # The exact homogeneous Newton equation has the zero correction.
                 zeros(length(u))
@@ -1034,7 +1169,7 @@ end
             if last_residual < tol && opening_error < tol
                 czm.gp_damage_states = trial.gp_damage_states
                 czm.visc_beta = 0.0
-                committed = arc_equilibrium_trial(czm_mesh, u, param; czm)
+                committed = arc_equilibrium_trial(czm_mesh, u, param; czm, increment, lambda=1.0)
                 costs[:assemblies] += 1
                 committed.residual_norm < tol || break
                 result.converged = true
@@ -1067,7 +1202,7 @@ end
                 candidate == u && break
                 czm.gp_damage_states = gp_damage_start
                 czm.visc_beta = visc_beta
-                candidate_trial = arc_equilibrium_trial(czm_mesh, candidate, param; czm)
+                candidate_trial = arc_equilibrium_trial(czm_mesh, candidate, param; czm, increment, lambda=1.0)
                 costs[:assemblies] += 1
                 costs[:candidates] += 1
                 phi = 0.5 * (last_residual/tol)^2
@@ -1097,10 +1232,9 @@ end
         czm.gp_damage_states = gp_damage_start
         czm.gp_trial_states = nothing
         czm.visc_beta = 0.0
-        _, f_int_start, separations, tractions =
-            assemble_czm_solver_system!(czm_mesh, u_start, param; czm)
+        _, R_start, separations, tractions = assemble_arc_force_system(czm_mesh, u_start, param;
+            czm, gp_trial_states=nothing, gp_capture=czm.gp_capture, increment, lambda=1.0)
         costs[:assemblies] += 1
-        R_start = F_target - f_int_start
         set_czm_residual!(R_start, u_start, bc_dofs, bc_vals)
         result.converged = false
         result.iterations = corrections
@@ -1139,7 +1273,7 @@ end
         apply_czm_dirichlet!(u,bc_dofs,bc_vals)
 
         F_thermo_chem_total = _assemble_thermal_chemical_load(czm_mesh, param,
-            load.dT, load.Δsoc_n, load.Δsoc_p, czm_workspace.plane_assumption)
+            load.dT, load.Δsoc_n, load.Δsoc_p, czm_workspace.plane_assumption; czm_workspace)
         czm = CZMVariables(;workspace=czm_workspace,options,load,
             gp_damage_states=gp_states,gp_trial_states=nothing,
             gp_capture=nothing,gp_history_loading=nothing,visc_beta,eigenstrain=nothing,
@@ -1150,6 +1284,11 @@ end
 
     function solve_czm_arc_length_step(czm_mesh::CohesiveMesh, param::Params,
             ms::MechState, initial; czm::CZMVariables)
+        arc_force_form = czm.options.arc_force_form
+        if arc_force_form !== :total
+            validate_czm_arc_force_form(czm.options; prestress=czm.prestress)
+            check_separator_mesh(czm_mesh, czm.options)
+        end
         bulk_embeds_eigenstrain(czm.options) && throw(ArgumentError(
             "the cylindrical arc solver requires linear elasticity; use solve_czm_step for arc_length"))
         u, damage_states = initial.u, initial.damage_states
@@ -1159,6 +1298,7 @@ end
         ndof, n_coh = length(u), length(czm_mesh.cohesive_elements)
         load, boundary = czm.load, czm.boundary
         bc_dofs, bc_vals, czm_workspace = czm.bc_dofs, czm.bc_vals, czm.workspace
+        apply_boundary = arc_step_boundary(bc_dofs, bc_vals)
         max_iter, tol, n_load_steps = czm.options.max_iter, czm.options.tol, czm.options.load_steps
         visc_beta, czm_model = czm.visc_beta, czm.options.model
         wall_time_limit_seconds = czm.options.wall_time_limit_seconds
@@ -1171,6 +1311,16 @@ end
         F_target = czm.rhs
         check_czm_external_load(bc_dofs,F_target)
         F_delta = F_target - f_int_ref
+        increment = if arc_force_form === :incremental
+            # The reference assembly used the physical-step displacement and
+            # frozen GP history. The next assembly overwrites this force buffer.
+            f_coh0 = isempty(czm_mesh.cohesive_elements) ? nothing :
+                copy((czm_workspace.ws::CZMAssemblyWorkspace).f_int_coh)
+            K_bulk = bulk_stiffness(czm_mesh, param; czm_workspace)
+            ArcIncrementalForce(copy(u), K_bulk, f_coh0, F_delta)
+        else
+            nothing
+        end
         F_load_bc = copy(F_delta)
         zero_czm_bc_entries!(F_load_bc, bc_dofs)
         if all(iszero, F_load_bc)
@@ -1178,7 +1328,7 @@ end
                 param, ms, load, czm.options; czm_workspace, visc_beta, boundary, bc_dofs, bc_vals,
                 wall_started_ns, target_load=F_target)
             return solve_czm_arc_target_step(czm_mesh, param, ms, target_initial;
-                czm=target_czm, costs)
+                czm=target_czm, increment, apply_boundary, costs)
         end
 
         # 仅本物理步的精度校正与历史切线跨尝试共享最近一次增广分解。
@@ -1220,7 +1370,7 @@ end
                 czm_workspace, visc_beta, boundary, bc_dofs, bc_vals, initial_u, wall_started_ns,
                 target_load=F_target)
             target_result = solve_czm_arc_target_step(czm_mesh, param, target_ms,
-                target_initial; czm=target_czm, costs)
+                target_initial; czm=target_czm, increment, apply_boundary, costs)
             return target_result, target_ms
         end
 
@@ -1260,12 +1410,12 @@ end
             czm.rhs = F_applied
             czm.visc_beta = 0.0
             czm.gp_history_loading = nothing
-            start_trial = arc_equilibrium_trial(czm_mesh, u, param; czm)
+            start_trial = arc_equilibrium_trial(czm_mesh, u, param; czm, increment, lambda=load_start)
             K_total, R = start_trial.K_total, start_trial.R
             separations, tractions = start_trial.separations, start_trial.tractions
             costs[:assemblies] += 1
 
-            K_bc, R_bc = apply_bc_czm(K_total, R; bc_dofs=bc_dofs, bc_vals=bc_vals)
+            K_bc, R_bc = apply_boundary(K_total, R)
 
             branch = arc_gp_history_boundary(start_trial.gp_separations,
                 czm_mesh, param, gp_start, czm_model)
@@ -1350,10 +1500,10 @@ end
                         costs[:corrections] += 1
                         czm.visc_beta = 1.0
                         czm.gp_history_loading = loading
-                        branch_trial = arc_equilibrium_trial(czm_mesh, u_start, param; czm)
+                        branch_trial = arc_equilibrium_trial(czm_mesh, u_start, param;
+                            czm, increment, lambda=load_start)
                         costs[:assemblies] += 1
-                        branch_K, _ = apply_bc_czm(branch_trial.K_total, branch_trial.R;
-                            bc_dofs=bc_dofs, bc_vals=bc_vals)
+                        branch_K, _ = apply_boundary(branch_trial.K_total, branch_trial.R)
                         costs[:linear_solves] += 1
                         branch_tangent = cylindrical_arc_bordered_solve(branch_K,
                             F_load_bc, seed_direction, 0.0, 0.0,
@@ -1419,7 +1569,7 @@ end
                     start_trial.gp_separations, gp_start, selected_loading, predictor,
                     f_int_ref, F_delta, F_load_bc,
                     min(max_iter-predictor_iterations, max_total_iter-total_iter), wall_started_ns,
-                    costs; czm)
+                    costs; czm, increment, apply_boundary)
                 if bridge !== nothing
                     opening_bridge_attempted = true
                     total_iter += bridge.used
@@ -1480,7 +1630,7 @@ end
                 czm.visc_beta = visc_beta
                 czm.gp_history_loading = nothing
                 if next_trial === nothing
-                    trial = arc_equilibrium_trial(czm_mesh, u, param; czm)
+                    trial = arc_equilibrium_trial(czm_mesh, u, param; czm, increment, lambda=load_progress)
                     costs[:assemblies] += 1
                 else
                     # No assembly or history update intervenes after an accepted
@@ -1503,65 +1653,50 @@ end
                 direction_u = delta_u_pred
                 direction_ok = cylindrical_arc_forward(delta_u, direction_u)
                 direction_ok || (endpoint_action = :continue)
-                K_bc, R_bc = apply_bc_czm(K_total, R; bc_dofs=bc_dofs, bc_vals=bc_vals)
-                precision_correction = nothing
-                # Overshoot supplies only a displacement guess; the fixed-load
-                # target solver checks its precision before any state publication.
-                if endpoint_action == :accept
-                    # The augmented correction remains meaningful at a fold,
-                    # where a separate K\R precision solve need not exist.
-                    if all(iszero,R_bc) && iszero(arc_constraint)
-                        precision_correction = (delta_u=zeros(ndof),delta_lambda=0.0)
-                    else
-                        costs[:linear_solves] += 1
-                        precision_correction = cylindrical_arc_bordered_correction(K_bc,R_bc,
-                            F_load_bc,delta_u,arc_target_sq;bc_dofs, bordered_cache)
-                    end
-                    if precision_correction === nothing
-                        stop_reason = :invalid_arc_precision_correction
-                        break
-                    end
-                    opening_error = arc_gp_correction_error(czm_mesh,precision_correction.delta_u,param;
-                        czm_workspace=czm_workspace)
-                    if !(opening_error < tol && abs(precision_correction.delta_lambda) < tol)
-                        endpoint_action = :continue
-                        # Reject history advancement without changing the current
-                        # corrector; split keeps its circle-preserving path.
-                    end
-                end
-                if endpoint_action != :continue
+                K_bc, R_bc = apply_boundary(K_total, R)
+                if endpoint_action == :target
+                    # The overshoot supplies only a displacement guess. Fixed-load
+                    # correction checks its precision with history anchored at u_start.
                     last_residual = trial.residual_norm
-                    if endpoint_action == :accept
-                        damage_states = trial.damage_states
-                        gp_states = trial.gp_damage_states
-                        czm.gp_damage_states = gp_states
-                        empty!(target_seeds)
-                        opening_bridge_attempted = false
-                        converged_substep = true
-                        @debug "arc accepted" load_start load_progress u_norm=norm(u) damage_max=maximum(s.D for s in gp_states)
-                        previous_u_tangent = u - u_start
-                        previous_arc_control = (nominal_increment=delta_nom_current,
-                            radius=sqrt(delta_u_sq))
-                        step_size = 1.25 * requested_nominal
-                        break
-                    elseif endpoint_action == :target
-                        # The arc point is already equilibrated beyond the
-                        # prescribed load. Repeating Newton cannot bring it
-                        # back to λ=1; use only its displacement as the target
-                        # guess, with history still anchored at u_start.
-                        overshoot_u = copy(u)
-                        break
-                    end
+                    overshoot_u = copy(u)
+                    break
                 end
 
                 # A bordered correction may leave the circle. This attempt
                 # therefore never returns to split after entering that mode.
-                direction_u = delta_u_pred
                 phi = arc_merit(trial.residual_norm, arc_constraint, arc_target_sq, tol)
                 candidate_accepted = false
                 candidate_search_failed = false
                 evaluations = 0
+                precision_correction = nothing
                 while evaluations < 11
+                    if endpoint_action == :accept && precision_correction === nothing
+                        precision = cylindrical_arc_precision(czm_mesh, param, czm, K_bc, R_bc,
+                            F_load_bc, delta_u, arc_target_sq, arc_constraint, corrector_mode,
+                            bordered_cache, costs)
+                        if precision === nothing
+                            stop_reason = :invalid_arc_precision_correction
+                            break
+                        end
+                        if precision.passed
+                            last_residual = trial.residual_norm
+                            damage_states = trial.damage_states
+                            gp_states = trial.gp_damage_states
+                            czm.gp_damage_states = gp_states
+                            empty!(target_seeds)
+                            opening_bridge_attempted = false
+                            converged_substep = true
+                            @debug "arc accepted" load_start load_progress u_norm=norm(u) damage_max=maximum(s.D for s in gp_states)
+                            previous_u_tangent = u - u_start
+                            previous_arc_control = (nominal_increment=delta_nom_current,
+                                radius=sqrt(delta_u_sq))
+                            step_size = 1.25 * requested_nominal
+                            break
+                        end
+                        # A rejected Schur test returns no update. If split fails,
+                        # repeat both tests with the direct solve before using it.
+                        precision_correction = precision.correction
+                    end
                     arc_wall_expired(wall_started_ns, wall_time_limit_seconds) && break
                     correction = nothing
                     split_path = nothing
@@ -1632,7 +1767,8 @@ end
                         czm.rhs = f_int_ref + candidate.lambda * F_delta
                         czm.visc_beta = visc_beta
                         czm.gp_history_loading = nothing
-                        candidate_trial = arc_equilibrium_trial(czm_mesh, candidate.u, param; czm)
+                        candidate_trial = arc_equilibrium_trial(czm_mesh, candidate.u, param;
+                            czm, increment, lambda=candidate.lambda)
                         costs[:assemblies] += 1
                         costs[:candidates] += 1
                         evaluations += 1
@@ -1670,6 +1806,7 @@ end
                     corrector_mode == :bordered && break
                     corrector_mode = :bordered
                 end
+                converged_substep && break
                 candidate_accepted || break
             end
 
@@ -1721,13 +1858,12 @@ end
         czm.gp_history_loading = nothing
         czm.visc_beta = 0.0
         czm.rhs = F_target
-        K_total, f_int_total, separations, tractions =
-            assemble_czm_solver_system!(czm_mesh, u, param; czm)
+        _, R, separations, tractions = assemble_arc_force_system(czm_mesh, u, param;
+            czm, gp_trial_states=nothing, gp_capture=czm.gp_capture, increment, lambda=1.0)
         costs[:assemblies] += 1
 
         # On failure report the residual against the requested target load;
         # the accepted continuation point may itself be perfectly balanced.
-        R = F_target - f_int_total
         set_czm_residual!(R, u, bc_dofs, bc_vals)
         R_norm = norm(R)
 

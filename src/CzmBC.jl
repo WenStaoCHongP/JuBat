@@ -237,12 +237,17 @@ function mechanical_boundary_dofs(bc::MechanicalBoundary)
     return dofs, zeros(length(ids))
 end
 
-function apply_mechanical_bc(K::SparseMatrixCSC{Float64,Int64}, F::Vector{Float64},
-                             d::MechanicalBCDOFs, vals)
+function check_mechanical_bc_inputs(K, F, d::MechanicalBCDOFs, vals)
     size(K,1) == size(K,2) == length(F) == size(d.projector,1) ||
         throw(DimensionMismatch("directional BC matrix/load/mesh dimensions differ"))
     length(vals) == length(d) && all(iszero, vals) || throw(ArgumentError(
         "directional mechanical support requires homogeneous prescribed values"))
+    return nothing
+end
+
+function apply_mechanical_bc(K::SparseMatrixCSC{Float64,Int64}, F::Vector{Float64},
+                             d::MechanicalBCDOFs, vals)
+    check_mechanical_bc_inputs(K, F, d, vals)
     scale = maximum(abs,diag(K))
     isfinite(scale) && scale > 0 || throw(ArgumentError("invalid directional stiffness scale"))
     P = d.projector

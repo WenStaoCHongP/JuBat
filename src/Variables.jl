@@ -317,10 +317,13 @@ function create_element_workspace(case::Case)
     return ws
 end
 
-function Variable_update!(variables_hist::Dict{String, Union{Array{Float64},Float64}}, variables::Dict{String, Union{Array{Float64},Float64}}, v::Int64; debug_coupling::Bool=false)
+function Variable_update!(variables_hist::Dict{String, Union{Array{Float64},Float64}}, variables::Dict{String, Union{Array{Float64},Float64}}, v::Int64;
+        debug_coupling::Bool=false, geometric_growth::Bool=false)
     # Resolve a complete column and all growth before touching any existing history.
     # StandardVariables creates matrix histories; Solve appends consecutive columns.
+    geometric_growth && v < 1 && throw(BoundsError(variables_hist, v))
     updates = Tuple{String,Union{Matrix{Float64},Float64},Union{Vector{Float64},Float64}}[]
+    grown_fields = 0
     for (k,hist_val) in variables_hist
         val = variables[k]
         if hist_val isa Array{Float64}
@@ -330,17 +333,27 @@ function Variable_update!(variables_hist::Dict{String, Union{Array{Float64},Floa
             else
                 [val]
             end
+            geometric_growth && length(column) != nrows && throw(DimensionMismatch(
+                "history field $k expects $nrows values, got $(length(column))"))
             target = hist_val
             if v > ncols
-                expansion = max(1000,ncols÷2)
-                @warn "时间步 $(v) 超过预分配 $(ncols)，扩展 $(expansion) 步（变量: $(k)）"
-                target = hcat(hist_val,zeros(nrows,expansion))
+                if geometric_growth
+                    capacity = max(v,ncols + max(1,ncols÷2))
+                    target = zeros(Float64,nrows,capacity)
+                    copyto!(target,hist_val)
+                    grown_fields += 1
+                else
+                    expansion = max(1000,ncols÷2)
+                    @warn "时间步 $(v) 超过预分配 $(ncols)，扩展 $(expansion) 步（变量: $(k)）"
+                    target = hcat(hist_val,zeros(nrows,expansion))
+                end
             end
             push!(updates,(k,target,column))
         else
             push!(updates,(k,hist_val,val))
         end
     end
+    grown_fields > 0 && @warn "历史容量已扩展以保存第 $(v) 列（变量数: $(grown_fields)）"
     # Publish the prepared columns and growth after preparation is complete.
     for (k,target,column) in updates
         if target isa Matrix{Float64}

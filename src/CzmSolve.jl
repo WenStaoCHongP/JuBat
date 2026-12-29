@@ -29,6 +29,7 @@ function solve_czm_step(czm_mesh::CohesiveMesh, param::Params, ms::MechState;
         separator_constraint_search::Bool=false, predict_separator_reclosure::Bool=false)
     czm_opt, czm_workspace = czm.options, czm.workspace
     prestress, boundary = czm.prestress, czm.boundary
+    validate_czm_arc_force_form(czm_opt; prestress)
     validate_separator_options(czm_opt)
     check_separator_mesh(czm_mesh, czm_opt)
     if (exact_separator_restart || predict_separator_active_set || separator_constraint_search || predict_separator_reclosure) && (czm_mesh.separator_interface !== :frictional ||
@@ -142,7 +143,7 @@ function _solve_czm_step_impl(czm_mesh::CohesiveMesh, param::Params, ms::MechSta
     prestress, boundary = czm.prestress, czm.boundary
     bc_dofs, bc_vals = czm.bc_dofs, czm.bc_vals
     method = lowercase(czm_opt.iter_method)
-    arc_length = method in ("arc_length", "arclength", "arc-length")
+    arc_length = is_czm_arc_length(method)
     spherical_arc = arc_length && bulk_embeds_eigenstrain(czm_opt)
     cylindrical_arc = arc_length && !spherical_arc
     if cylindrical_arc && ms.gp_damage_states !== nothing &&

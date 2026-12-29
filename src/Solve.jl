@@ -40,9 +40,10 @@ function Solve(case::Case; output::Symbol=:full, kwargs...)
         throw(ArgumentError("Solve output must be :full or :collector_hoop"))
     case.opt.model == "thermal" &&
         throw(ArgumentError("Use solve_thermal for pure thermal cases."))
+    options = case.opt.czm
+    validate_czm_arc_force_form(options; active=options.enabled)
     validate_case_separator_options(case.opt)
     validate_electrical_contact_options(case.opt)
-    options = case.opt.czm
     if options.separator_interface === :frictional && !haskey(case.mesh, "czm")
         throw(ArgumentError("frictional separator contact requires a frictional CZM mesh"))
     end
@@ -425,6 +426,7 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
 
     # 判断是否启用多SPMe模式：与 CallModel 保持一致，由 per_element_spme 控制
     multi_spme_enabled = case.opt.per_element_spme
+    compact_history = retain_history && multi_spme_enabled && case.opt.model == "SPMe" && case.opt.dtType == "auto"
 
     all(isfinite,y0) || throw(ArgumentError("restored chemistry is non-finite"))
     isfinite(phase_origin_s) || throw(ArgumentError("non-finite restored global time"))
@@ -441,12 +443,15 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
 
     dt = dt_min
     history = if full_output
-        num_estimated = retain_history ? round(Int64, (t_end - t0)/dt * 1.5) : 0
+        history_step = compact_history ? dt_max : dt_min
+        num_estimated = retain_history ? round(Int64, (t_end - t0)/history_step * 1.5) : 0
         max_steps = multi_spme_enabled ? 50000 : 100000
         num = min(num_estimated+2, max_steps) # initial column and real BE interval
         if num_estimated > max_steps
             @warn "预期时间步数 $(num_estimated) 超过最大限制 $(max_steps)，将使用动态扩展策略"
-            @warn "这可能导致性能下降。建议增大时间步长 dt_min = $(dt*case.param.scale.t0) 秒"
+            if !compact_history
+                @warn "这可能导致性能下降。建议增大时间步长 dt_min = $(dt*case.param.scale.t0) 秒"
+            end
         end
         StandardVariables(case, num)
     else
@@ -606,7 +611,7 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
         nothing
     end
     if full_output
-        Variable_update!(history,step_variables,v;debug_coupling=case.opt.debug_coupling)
+        Variable_update!(history,step_variables,v;debug_coupling=case.opt.debug_coupling,geometric_growth=compact_history)
         variables["history"]=history
     end
     if sample_initial
@@ -960,7 +965,7 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
             end
             if record_history
                 v_next = retain_history ? v+1 : 2
-                Variable_update!(history,output_variables,v_next;debug_coupling=case.opt.debug_coupling)
+                Variable_update!(history,output_variables,v_next;debug_coupling=case.opt.debug_coupling,geometric_growth=compact_history)
                 v = v_next
             end
             if summarize_phase && record_point
