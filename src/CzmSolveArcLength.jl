@@ -775,11 +775,28 @@ end
         return bordered.delta_u,bordered.delta_lambda,g
     end
 
-    struct ArcIncrementalForce
-        u0::Vector{Float64}
-        K_bulk::SparseMatrixCSC{Float64,Int64}
-        f_coh0::Union{Nothing,Vector{Float64}}
-        F_delta::Vector{Float64}
+    mutable struct ArcIncrementalForce
+        const u0::Vector{Float64}
+        const K_bulk::SparseMatrixCSC{Float64,Int64}
+        const f_coh0::Union{Nothing,Vector{Float64}}
+        const F_delta::Vector{Float64}
+        tangent_cache::Union{Nothing,Tuple{SparseMatrixCSC{Float64,Int64},SparseMatrixCSC{Float64,Int64}}}
+
+        ArcIncrementalForce(u0, K_bulk, f_coh0, F_delta) =
+            new(u0, K_bulk, f_coh0, F_delta, nothing)
+    end
+
+    # K_bulk is fixed during this elastic physical step; internal callers borrow
+    # the owned total tangent read-only. Preserve earlier trial tangents on a miss.
+    function incremental_arc_tangent(increment::ArcIncrementalForce, K_coh)
+        cached = increment.tangent_cache
+        if cached !== nothing && same_csc_contents(cached[1], K_coh)
+            return cached[2]
+        end
+        K_total = increment.K_bulk + K_coh
+        # The assembly workspace rewrites K_coh at the very next trial.
+        increment.tangent_cache = (copy(K_coh), K_total)
+        return K_total
     end
 
     function arc_incremental_residual(increment::ArcIncrementalForce, u, f_coh, lambda::Float64)
@@ -805,7 +822,7 @@ end
         end
         K_coh, f_coh, separations, tractions = assemble_czm_system(mesh, u, param; czm=linear)
         R = arc_incremental_residual(increment, u, f_coh, lambda)
-        return increment.K_bulk + K_coh, R, separations, tractions
+        return incremental_arc_tangent(increment, K_coh), R, separations, tractions
     end
 
     # Each Newton candidate derives its damage from the last accepted substep.
