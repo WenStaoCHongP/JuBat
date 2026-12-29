@@ -7,6 +7,13 @@ function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Noth
         I_app = charge_current_A === nothing ? nothing : Float64(charge_current_A) / case.param.scale.I_typ
         variables = SPMe_variables(case, yt, t; I_app, hold_voltage_V)
     end
+    M, K, F = assemble_spme_operators!(case, variables, jacobi, e, hold_voltage_V)
+    # Direct callers own their mass matrix, even when the assembly borrows a cached block.
+    return (thermal_distributed ? copy(M) : M), K, F, variables
+end
+
+function assemble_spme_operators!(case, variables, jacobi, e, hold_voltage_V)
+    thermal_distributed = case.opt.thermalmodel == "distributed2D"
     mesh_np = case.mesh["negative particle"]
     mesh_pp = case.mesh["positive particle"]
     if case.opt.mechanicalmodel == "full"
@@ -26,8 +33,6 @@ function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Noth
     csn_gs = variables["negative particle concentration at gauss point"]
     csp_gs = variables["positive particle concentration at gauss point"]
     if thermal_distributed
-        M_np = case.mesh["SPMe M_np"]
-        M_pp = case.mesh["SPMe M_pp"]
         K_np = ElectrodeDiffusion_stiffness(param.NE, mesh_np, mesh_np.nlen, csn_gs, theta_Mn, T)
         K_pp = ElectrodeDiffusion_stiffness(param.PE, mesh_pp, mesh_pp.nlen, csp_gs, theta_Mp, T)
     elseif jacobi == "constant" && case.opt.mechanicalmodel != "full" &&
@@ -46,19 +51,19 @@ function SPMe(case::Case, yt, t::Float64; jacobi::String="update", e::Union{Noth
     end
     mesh_el = case.mesh["electrolyte"]
     if thermal_distributed
-        M_el = case.mesh["SPMe M_el"]
+        M = case.mesh["SPMe element mass"]
         K_el = ElectrolyteDiffusion_stiffness(param, mesh_el, mesh_el.nlen, variables)
     else
         M_el, K_el = ElectrolyteDiffusion(param, mesh_el, mesh_el.nlen, variables)
         M_el = M_el .* param.scale.te / case.param_dim.scale.t0
+        M = blockdiag(M_np, M_pp, M_el)
     end
     F = SPMe_BC(case, variables)
-    M = blockdiag(M_np, M_pp, M_el)
     K = blockdiag(K_np, K_pp, K_el)
     if thermal_distributed
         variables["element index"] = Float64(e)
     end
-    return M, K, F, variables
+    return M, K, F
 end
 
 function initialize_spme_matrices!(case::Case)
@@ -67,12 +72,13 @@ function initialize_spme_matrices!(case::Case)
     mesh_np = case.mesh["negative particle"]
     mesh_pp = case.mesh["positive particle"]
     mesh_el = case.mesh["electrolyte"]
-    case.mesh["SPMe M_np"] = ElectrodeDiffusion_mass(mesh_np, mesh_np.nlen) .* param.scale.ts_n / case.param_dim.scale.t0
-    case.mesh["SPMe M_pp"] = ElectrodeDiffusion_mass(mesh_pp, mesh_pp.nlen) .* param.scale.ts_p / case.param_dim.scale.t0
+    M_np = ElectrodeDiffusion_mass(mesh_np, mesh_np.nlen) .* param.scale.ts_n / case.param_dim.scale.t0
+    M_pp = ElectrodeDiffusion_mass(mesh_pp, mesh_pp.nlen) .* param.scale.ts_p / case.param_dim.scale.t0
     shape_ne = (length(case.mesh["negative electrode"].gs.ele), 1)
     shape_sp = (length(case.mesh["separator"].gs.ele), 1)
     shape_pe = (length(case.mesh["positive electrode"].gs.ele), 1)
-    case.mesh["SPMe M_el"] = ElectrolyteDiffusion_mass(param, mesh_el, mesh_el.nlen, shape_ne, shape_sp, shape_pe) .* param.scale.te / case.param_dim.scale.t0
+    M_el = ElectrolyteDiffusion_mass(param, mesh_el, mesh_el.nlen, shape_ne, shape_sp, shape_pe) .* param.scale.te / case.param_dim.scale.t0
+    case.mesh["SPMe element mass"] = blockdiag(M_np, M_pp, M_el)
     return case
 end
 
@@ -122,13 +128,30 @@ I_app 和 T_e 分别注入无量纲电流与单元温度；未注入温度时，
 """
 function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_app::Union{Nothing,Float64}=nothing, T_e::Union{Nothing,Float64}=nothing, workspace::Union{Nothing,Dict{String,Union{Array{Float64},Float64}}}=nothing,
         hold_voltage_V::Union{Nothing,Real}=nothing)
-    param = case.param
     thermal_distributed = case.opt.thermalmodel == "distributed2D"
     if thermal_distributed
         variables = workspace
     else
         variables = StandardVariables(case, 1)
     end
+    set_spme_concentrations!(case, variables, yt)
+    # 温度：单元温度注入优先；未注入时热模型关闭取环境初温、启用取唯一温度状态
+    if T_e !== nothing
+        T = T_e
+    elseif case.opt.thermalmodel == "none"
+        T = case.param.cell.T0
+    else
+        T = only(yt[case.index["temperature"]])
+    end
+    ce = (variables["electrolyte lithium concentration in negative electrode"],
+        variables["electrolyte lithium concentration in separator"],
+        variables["electrolyte lithium concentration in positive electrode"])
+    data = spme_voltage_data(case, T, variables["negative particle surface lithium concentration"],
+        variables["positive particle surface lithium concentration"], ce)
+    return update_spme_voltage!(case, variables, t, data, I_app, hold_voltage_V)
+end
+
+function set_spme_concentrations!(case, variables, yt)
     for i in ("negative particle lithium concentration",
         "positive particle lithium concentration",
         "negative particle surface lithium concentration",
@@ -139,25 +162,23 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
         "electrolyte lithium concentration in separator")
         variables[i] = yt[case.index[i]]
     end
-    # 温度：单元温度注入优先；未注入时热模型关闭取环境初温、启用取唯一温度状态
-    if T_e !== nothing
-        T = T_e
-    elseif case.opt.thermalmodel == "none"
-        T = case.param.cell.T0
-    else
-        T = only(yt[case.index["temperature"]])
-    end
-    csn_surf = variables["negative particle surface lithium concentration"]
-    csp_surf = variables["positive particle surface lithium concentration"]
+    return variables
+end
+
+function multispme_variables!(case, variables, yt, t, I_e, data)
+    set_spme_concentrations!(case, variables, yt)
+    return update_spme_voltage!(case, variables, t, data, I_e, nothing)
+end
+
+# Terms shared by the branch law and the local SPMe voltage at the solved current.
+function spme_voltage_data(case, T, csn_surf, csp_surf, ce)
+    param = case.param
     isfinite(T) && T > 0.0 || throw(DomainError(T, "invalid SPMe absolute temperature"))
     ne, pe = param.NE, param.PE
     mesh_ne = case.mesh["negative electrode"]
     mesh_sp = case.mesh["separator"]
     mesh_pe = case.mesh["positive electrode"]
     meshes = (mesh_ne, mesh_sp, mesh_pe)
-    ce = (variables["electrolyte lithium concentration in negative electrode"],
-        variables["electrolyte lithium concentration in separator"],
-        variables["electrolyte lithium concentration in positive electrode"])
     ce_gs = map((mesh, c) -> sum(mesh.gs.Ni .* c[mesh.element[mesh.gs.ele, :]], dims=2), meshes, ce)
     ce_n_gs = ce_gs[1]
     all(x -> isfinite(x) && x > 0.0, ce_n_gs) ||
@@ -199,6 +220,14 @@ function SPMe_variables(case::Case, yt::AbstractVector{Float64}, t::Float64; I_a
     solid_ohmic = ne.thickness / (ne.sig(T) * ne.eps_s^ne.brugg_s) +
         pe.thickness / (pe.sig(T) * pe.eps_s^pe.brugg_s)
     electrolyte_offset = 2.0 * T * (1 - tplus) * (ce_p_av - ce_n_av) / param.EL.ce0
+    return (; T, ce_gs, j0_n_av, j0_p_av, u_n, u_p, R_EL, solid_ohmic, electrolyte_offset)
+end
+
+function update_spme_voltage!(case, variables, t, data, I_app, hold_voltage_V)
+    (; T, ce_gs, j0_n_av, j0_p_av, u_n, u_p, R_EL, solid_ohmic, electrolyte_offset) = data
+    param = case.param
+    ne, pe = param.NE, param.PE
+    thermal_distributed = case.opt.thermalmodel == "distributed2D"
     variables["temperature"] = T
     shift_n, shift_p = if hold_voltage_V !== nothing && case.opt.mechanicalmodel == "full"
         single_particle_stress!(case, variables)

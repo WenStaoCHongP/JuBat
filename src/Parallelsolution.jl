@@ -4,62 +4,26 @@
 
 """Branch voltage coefficients evaluated on the same state as the local SPMe."""
 function compute_element_coefficients(case::Case, yt, T)
-    param = case.param
-    isfinite(T) && T > 0.0 || throw(DomainError(T, "invalid SPMe absolute temperature"))
-    ne, pe = param.NE, param.PE
-    mesh_ne = case.mesh["negative electrode"]
-    mesh_sp = case.mesh["separator"]
-    mesh_pe = case.mesh["positive electrode"]
-    meshes = (mesh_ne, mesh_sp, mesh_pe)
+    data = branch_spme_voltage_data(case, yt, T)
+    return branch_voltage_coefficients(case.param, data)
+end
+
+function branch_spme_voltage_data(case, yt, T)
     csn_surf = yt[case.index["negative particle surface lithium concentration"]]
     csp_surf = yt[case.index["positive particle surface lithium concentration"]]
     ce = (yt[case.index["electrolyte lithium concentration in negative electrode"]],
         yt[case.index["electrolyte lithium concentration in separator"]],
         yt[case.index["electrolyte lithium concentration in positive electrode"]])
-    ce_gs = map((mesh, c) -> sum(mesh.gs.Ni .* c[mesh.element[mesh.gs.ele, :]], dims=2), meshes, ce)
-    ce_n_gs = ce_gs[1]
-    all(x -> isfinite(x) && x > 0.0, ce_n_gs) ||
-        throw(DomainError(ce_n_gs, "exchange current requires positive electrolyte concentration"))
-    all(x -> 0.0 < x < 1.0, csn_surf) ||
-        throw(DomainError(csn_surf, "inverse Butler–Volmer requires interior surface stoichiometry"))
-    j0_n_gs = if ne.i0 === nothing
-        ne.k * Arrhenius(ne.Eac_k, T, param.cell.T0) .* sqrt.(csn_surf .* (1 .- csn_surf) .* ce_n_gs)
-    else
-        ne.i0(ce_n_gs, csn_surf, T)
-    end
-    j0_n_av = IntV(j0_n_gs, meshes[1]) / ne.thickness
+    return spme_voltage_data(case, T, csn_surf, csp_surf, ce)
+end
 
-    ce_p_gs = ce_gs[3]
-    all(x -> isfinite(x) && x > 0.0, ce_p_gs) ||
-        throw(DomainError(ce_p_gs, "exchange current requires positive electrolyte concentration"))
-    all(x -> 0.0 < x < 1.0, csp_surf) ||
-        throw(DomainError(csp_surf, "inverse Butler–Volmer requires interior surface stoichiometry"))
-    j0_p_gs = if pe.i0 === nothing
-        pe.k * Arrhenius(pe.Eac_k, T, param.cell.T0) .* sqrt.(csp_surf .* (1 .- csp_surf) .* ce_p_gs)
-    else
-        pe.i0(ce_p_gs, csp_surf, T)
-    end
-    j0_p_av = IntV(j0_p_gs, meshes[3]) / pe.thickness
-    all(x -> isfinite(x) && x > 0.0, (j0_n_av, j0_p_av)) ||
-        throw(DomainError((j0_n_av, j0_p_av), "invalid electrode-average exchange current density"))
-    u_n = ne.U(csn_surf) + (T - param.cell.T0) * ne.dUdT(csn_surf)
-    u_p = pe.U(csp_surf) + (T - param.cell.T0) * pe.dUdT(csp_surf)
-    layers = (ne, param.SP, pe)
-    kappa_ne_av, kappa_sp_av, kappa_pe_av = map(layers, meshes, ce_gs) do layer, mesh, c
-        kappa_gs = param.EL.kappa(c, T) * layer.eps^layer.brugg
-        IntV(kappa_gs, mesh) / layer.thickness
-    end
-    ce_n_av = IntV(ce_n_gs, mesh_ne) / ne.thickness
-    ce_p_av = IntV(ce_p_gs, mesh_pe) / pe.thickness
-    tplus = param.EL.tplus(param.EL.ce0, T)
-    C1 = u_p - u_n + 2.0 * T * (1 - tplus) * (ce_p_av - ce_n_av) / param.EL.ce0
+function branch_voltage_coefficients(param, data)
+    (; T, j0_n_av, j0_p_av, u_n, u_p, R_EL, solid_ohmic, electrolyte_offset) = data
+    C1 = u_p - u_n + electrolyte_offset
     C2 = 2T
     alpha_p = -1.0 / (2.0 * j0_p_av * param.PE.as * param.PE.thickness)
     alpha_n = 1.0 / (2.0 * j0_n_av * param.NE.as * param.NE.thickness)
-    C5 = ne.thickness / (3.0 * kappa_ne_av) + param.SP.thickness / kappa_sp_av +
-        pe.thickness / (3.0 * kappa_pe_av) +
-        (ne.thickness / (ne.sig(T) * ne.eps_s^ne.brugg_s) +
-        pe.thickness / (pe.sig(T) * pe.eps_s^pe.brugg_s)) / 3
+    C5 = R_EL + solid_ohmic / 3
     return (; C1, C2, alpha_p, alpha_n, C5)
 end
 
@@ -282,6 +246,14 @@ end
 - `V_cell`: 有效公共端电压；全断路零流时 NaN。
 """
 function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Float64},Float64}}, t::Float64, I_total::Union{Nothing,Float64}, areas::Vector{Float64}, T_e::Vector{Float64}, I_e_prev::Union{Nothing,Vector{Float64}}=nothing; yt_chem, electrical, hold_voltage::Union{Nothing,Float64}=nothing)
+    variables, I_e, V_cell = solve_branch_currents_with_voltage_data(case, variables,
+        I_total, areas, T_e, I_e_prev; yt_chem, electrical, hold_voltage)
+    return variables, I_e, V_cell
+end
+
+function solve_branch_currents_with_voltage_data(case::Case, variables::Dict{String,Union{Array{Float64},Float64}},
+        I_total::Union{Nothing,Float64}, areas::Vector{Float64}, T_e::Vector{Float64},
+        I_e_prev::Union{Nothing,Vector{Float64}}; yt_chem, electrical, hold_voltage::Union{Nothing,Float64})
 	(I_total === nothing) != (hold_voltage === nothing) ||
 		throw(ArgumentError("branch solve requires either a total current or a held voltage"))
 	if hold_voltage === nothing
@@ -334,12 +306,13 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 	# 伏特/phi_scale = 无量纲，单位一致；不引入第二套阈值。
 	v_l, v_h = case.param.cell.v_l / phi_scale, case.param.cell.v_h / phi_scale
 
-	# 沿用现有系数函数；生产路径逐支路消费与 SPMe 分布式单元装配相同的状态、温度。
+	# The branch solve and local SPMe assembly use these same state-dependent terms.
 	length(yt_chem) == ne || throw(DimensionMismatch("local chemistry branch count"))
 	coeffs = Vector{NamedTuple{(:C1,:C2,:alpha_p,:alpha_n,:C5)}}(undef, ne)
-	for e in 1:ne
+	voltage_data = map(1:ne) do e
 		yt_e = yt_chem[e]
-		coeffs[e] = compute_element_coefficients(case, yt_e, T_e[e])
+		data = branch_spme_voltage_data(case, yt_e, T_e[e])
+		coeffs[e] = branch_voltage_coefficients(case.param, data)
 		if case.opt.mechanicalmodel == "full"
 			# Same fixed-state particle-stress voltage as Mechanical.
 			# It is independent of trial current, so dV/dI is unchanged.
@@ -350,6 +323,7 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 			C1 = coeffs[e].C1 - (2/3)*stress_theta_p_surf*case.param.PE.Omega + (2/3)*stress_theta_n_surf*case.param.NE.Omega
 			coeffs[e] = merge(coeffs[e], (; C1))
 		end
+		return data
 	end
 
 	# 仅真实电子断路移出分流方程；C1 不决定支路能否承载电流。
@@ -448,5 +422,5 @@ function solve_branch_currents(case::Case, variables::Dict{String,Union{Array{Fl
 	end
 	variables["thermal2D cutoff_type_global"] = Float64(cutoff_type_global)
 	variables["thermal2D element zero-current voltage"] = V_zero_current
-	return variables, I_e, V_cell
+	return variables, I_e, V_cell, voltage_data
 end

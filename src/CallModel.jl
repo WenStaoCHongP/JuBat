@@ -102,8 +102,8 @@ function solve_multispme_branches!(case, variables, yt, t, mech;
 
     t_branch_ns = time_ns()
     electrical = electrical_resistance_data(case, mech)
-    variables, I_e, V_cell = solve_branch_currents(case, variables, t, I_total, areas, T_e, nothing;
-        yt_chem, electrical, hold_voltage)
+    variables, I_e, V_cell, voltage_data = solve_branch_currents_with_voltage_data(case, variables,
+        I_total, areas, T_e, nothing; yt_chem, electrical, hold_voltage)
     t_branch_s = (time_ns() - t_branch_ns) * 1e-9
     if hold_voltage !== nothing
         I_total = sum(variables["thermal2D element branch current"])
@@ -113,7 +113,7 @@ function solve_multispme_branches!(case, variables, yt, t, mech;
     # 结果使用 I1C 尺度；极耳热边界使用分流方程的 I_typ 尺度。
     variables["cell current"] = I_app_A / case.param_dim.cell.I1C
     variables["cell voltage"] = V_cell
-    return (; T_nodes, yt_chem, T_e, areas, I_e, I_total, V_cell, electrical, t_branch_s)
+    return (; T_nodes, yt_chem, T_e, areas, I_e, I_total, V_cell, electrical, t_branch_s, voltage_data)
 end
 
 function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64;
@@ -126,38 +126,37 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64;
     else
         allocate_thermal_source_components!(Dict{String,Union{Array{Float64},Float64}}(), ne, 1)
     end
-    (; T_nodes, yt_chem, T_e, areas, I_e, I_total, V_cell, electrical, t_branch_s) =
+    (; T_nodes, yt_chem, T_e, areas, I_e, I_total, V_cell, electrical, t_branch_s, voltage_data) =
         solve_multispme_branches!(case, variables, yt, t, mech; charge_current_A, hold_voltage_V)
 
     # active_elements：电子连接且实际参与分流的支路索引。
     active_idx = findall(==(1.0), variables["thermal2D active_mask"])
     variables["active_elements"] = Float64.(active_idx)
     
-    # 4) 并行求解每个单元的SPMe（使用线程本地精简工作区）
-    M_elems = Vector{SparseMatrixCSC{Float64,Int64}}(undef, ne)
+    # 4) 并行求解每个单元的 SPMe
     K_elems = Vector{SparseMatrixCSC{Float64,Int64}}(undef, ne)
     F_elems = Vector{Vector{Float64}}(undef, ne)
     variables_elems = Vector{Dict{String,Union{Array{Float64},Float64}}}(undef, ne)
 
-    # 预分配线程本地工作区
-    nthreads_avail = Threads.nthreads()
-    ws_pool = [create_element_workspace(case) for _ in 1:nthreads_avail]
+    # Each partition owns a workspace even when its task migrates between threads.
+    nworkers = min(ne, Threads.nthreads())
+    workspaces = [create_element_workspace(case) for _ in 1:nworkers]
 
     # 可选：并行化（如果Julia配置了多线程）
     t_spme_ns = time_ns()
-    Threads.@threads for e in 1:ne
-        tid = Threads.threadid()
-        ws_e = ws_pool[tid]
-        M_e, K_e, F_e, vars_e = SPMe(case, yt_chem[e], t; e=e, I_e=I_e[e], T_e=T_e[e],jacobi=jacobi, workspace=ws_e)
-        M_elems[e] = M_e
-        K_elems[e] = K_e
-        F_elems[e] = vec(F_e)
-        variables_elems[e] = copy_element_results(case, vars_e)
+    Threads.@threads for worker in 1:nworkers
+        ws_e = workspaces[worker]
+        for e in worker:nworkers:ne
+            multispme_variables!(case, ws_e, yt_chem[e], t, I_e[e], voltage_data[e])
+            _, K_e, F_e = assemble_spme_operators!(case, ws_e, jacobi, e, nothing)
+            K_elems[e] = K_e
+            F_elems[e] = vec(F_e)
+            variables_elems[e] = copy_element_results(case, ws_e)
+        end
     end
     t_spme_s = (time_ns() - t_spme_ns) * 1e-9
     
     # 5) 装配电化学全局矩阵
-    M_chem = blockdiag(M_elems...)
     K_chem = blockdiag(K_elems...)
     F_chem = vcat(F_elems...)
     
@@ -192,13 +191,13 @@ function CallModel_MultiSPMe(case::Case, yt::Array{Float64}, t::Float64;
     end
 
     # 7) 装配热学矩阵
-    MT, KT, FT = ThermalDistributed2D(case, variables)
+    _, KT, FT = ThermalDistributed2D(case, variables)
     # 统一时间尺度：电化学和热模型使用相同时间尺度 t0，时间比为 1
     KT, FT = ThermalDistributed2D_BC(KT, FT, case, t; I_total)
     t_thermal_s = (time_ns() - t_thermal_ns) * 1e-9
 
     # 8) 全局拼装
-    M = blockdiag(M_chem, MT)
+    M = copy(case.mesh["MultiSPMe mass"])
     K = blockdiag(K_chem, KT)
     F = [F_chem; FT]
 
@@ -293,13 +292,12 @@ end
 
 function sample_multispme_endpoint(case, yt, t, mech)
     variables = Dict{String,Union{Array{Float64},Float64}}()
-    (; yt_chem, T_e, I_e, V_cell) = solve_multispme_branches!(case, variables, yt, t, mech)
-    # SPMe_variables and the optional particle mechanics produce the same
-    # local voltage used in assembly, before either diffusion operator is built.
+    (; yt_chem, I_e, V_cell, voltage_data) = solve_multispme_branches!(case, variables, yt, t, mech)
+    # Evaluate the local SPMe voltage at the solved current, before diffusion assembly.
     local_variables = empty(variables)
     V_electrochemical = Vector{Float64}(undef, length(yt_chem))
     for e in eachindex(yt_chem)
-        SPMe_variables(case, yt_chem[e], t; I_app=I_e[e], T_e=T_e[e], workspace=local_variables)
+        multispme_variables!(case, local_variables, yt_chem[e], t, I_e[e], voltage_data[e])
         if case.opt.mechanicalmodel == "full"
             Mechanical(case, local_variables)
         end

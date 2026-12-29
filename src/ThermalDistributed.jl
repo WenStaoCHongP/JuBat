@@ -38,6 +38,10 @@ function initialize_thermal_matrices!(case::Case)
     # 参数和最终热网格冻结后缓存于 mesh 并只读；边界处理复制 KT 后再修改。
     case.mesh["thermal2D MT"] = MT
     case.mesh["thermal2D KT"] = KT
+    if case.opt.model == "SPMe" && case.opt.per_element_spme && case.opt.thermalmodel == "distributed2D"
+        M_element = case.mesh["SPMe element mass"]
+        case.mesh["MultiSPMe mass"] = blockdiag(fill(M_element, ne)..., MT)
+    end
     return case
 end
 
