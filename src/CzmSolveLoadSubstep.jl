@@ -46,9 +46,6 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, param::Params,
     step_size_min = step_size / 128.0
     step_size_max = step_size
 
-    last_R_norm = Inf
-    converged_substep = false
-
     while load_progress < 1.0 - 1e-12
         load_step += 1
         target_progress = min(1.0, load_progress + step_size)
@@ -65,10 +62,10 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, param::Params,
             iter <= czm.options.max_iter && (total_iter += 1)
 
             if cached_assembly === nothing
-                K_total, f_int_total, separations, tractions =
+                K_total, f_int_total, _, _ =
                     assemble_czm_solver_system!(czm_mesh, u, param; czm)
             else
-                K_total, f_int_total, separations, tractions = cached_assembly
+                K_total, f_int_total = cached_assembly
                 cached_assembly = nothing
             end
 
@@ -103,7 +100,7 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, param::Params,
                 u_trial = u + α * Δu
                 apply_czm_dirichlet!(u_trial, czm.bc_dofs, czm.bc_vals)
 
-                K_trial, f_int_trial, sep_trial, trac_trial =
+                K_trial, f_int_trial, _, _ =
                     assemble_czm_solver_system!(czm_mesh, u_trial, param; czm)
 
                 R_trial = czm.rhs - f_int_trial
@@ -114,7 +111,7 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, param::Params,
                     # 同一子步内输入不变；下一轮在任何新装配前消费响应。
                     # GP/塑性 trial 缓冲也保留在此接受点，不提交为历史。
                     u = u_trial
-                    cached_assembly = (K_trial, f_int_trial, sep_trial, trac_trial)
+                    cached_assembly = (K_trial, f_int_trial)
                     ls_accepted = true
                     break
                 end
@@ -141,7 +138,7 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, param::Params,
         end
     end
 
-    K_total, f_int_total, separations, tractions =
+    _, f_int_total, separations, tractions =
         assemble_czm_solver_system!(czm_mesh, u, param; czm)
 
     F_applied_final = f_int_ref + load_progress * F_delta
@@ -153,7 +150,6 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, param::Params,
     result.converged = load_progress >= 1.0 - 1e-12 && R_norm < czm.options.tol
     result.iterations = total_iter
     result.residual_norm = R_norm
-    result.displacement = u
 
     # 子步仅推进位移；所有试算固定目标本征应变并使用同一接受历史，只提交最终端点。
     if result.converged
@@ -183,7 +179,6 @@ function newton_raphson_czm(czm_mesh::CohesiveMesh, param::Params,
         czm.visc_beta = 0.0
         _, _, separations, tractions =
             assemble_czm_solver_system!(czm_mesh, u, param; czm)
-        result.displacement = u
     end
 
     fill_czm_result!(result, u, damage_states, separations, tractions)

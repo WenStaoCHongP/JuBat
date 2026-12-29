@@ -309,11 +309,6 @@ function sample_multispme_endpoint(case, yt, t, mech)
     return variables
 end
 
-function sample_multispme_terminal_voltage(case, yt, t, mech)
-    variables = sample_multispme_endpoint(case, yt, t, mech)
-    return variables["cell voltage"], require_terminal_voltage(case, variables)
-end
-
 function record_multispme_element_output!(case, variables, variables_elems)
     param = case.param
     soc_parameters_n = electrode_soc_parameters(param.NE, :negative)

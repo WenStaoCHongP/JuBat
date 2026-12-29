@@ -1126,14 +1126,13 @@ end
         czm.options.arc_force_form === :incremental && increment === nothing && throw(ArgumentError(
             "the incremental arc endpoint requires the physical-step reference from solve_czm_step"))
         u, u_start = initial.u, initial.u_start
-        weights, damage_start, result = initial.weights, initial.damage_start, initial.result
+        damage_start, result = initial.damage_start, initial.result
         gp_damage_start = czm.gp_damage_states
         max_iter, tol = czm.options.max_iter, czm.options.tol
         visc_beta, czm_model = czm.visc_beta, czm.options.model
         wall_time_limit_seconds = czm.options.wall_time_limit_seconds
         bc_dofs, bc_vals, czm_workspace = czm.bc_dofs, czm.bc_vals, czm.workspace
 
-        last_residual = Inf
         corrections = 0
         next_trial = nothing
 
@@ -1292,10 +1291,10 @@ end
         bulk_embeds_eigenstrain(czm.options) && throw(ArgumentError(
             "the cylindrical arc solver requires linear elasticity; use solve_czm_step for arc_length"))
         u, damage_states = initial.u, initial.damage_states
-        weights, result = initial.weights, initial.result
+        result = initial.result
         wall_started_ns = initial.wall_started_ns
         gp_states = czm.gp_damage_states
-        ndof, n_coh = length(u), length(czm_mesh.cohesive_elements)
+        ndof = length(u)
         load, boundary = czm.load, czm.boundary
         bc_dofs, bc_vals, czm_workspace = czm.bc_dofs, czm.bc_vals, czm.workspace
         apply_boundary = arc_step_boundary(bc_dofs, bc_vals)
@@ -1344,15 +1343,11 @@ end
         step_size = initial_increment
         step_size_min = initial_increment / 128.0
         target_neighborhood = initial_increment
-        last_residual = Inf
-        converged_substep = false
         previous_u_tangent = nothing
         previous_arc_control = nothing
         target_seeds = Vector{Float64}[]
         opening_bridge_attempted = false
         stop_reason = :none
-        separations = Vector{Tuple{Float64, Float64}}(undef, n_coh)
-        tractions = Vector{Tuple{Float64, Float64}}(undef, n_coh)
 
         function attempt_target_step(u0, damage0, gp0, target_max_iter; initial_u=nothing)
             seed = copy(initial_u === nothing ? u0 : initial_u)
@@ -1412,10 +1407,9 @@ end
             czm.gp_history_loading = nothing
             start_trial = arc_equilibrium_trial(czm_mesh, u, param; czm, increment, lambda=load_start)
             K_total, R = start_trial.K_total, start_trial.R
-            separations, tractions = start_trial.separations, start_trial.tractions
             costs[:assemblies] += 1
 
-            K_bc, R_bc = apply_boundary(K_total, R)
+            K_bc, _ = apply_boundary(K_total, R)
 
             branch = arc_gp_history_boundary(start_trial.gp_separations,
                 czm_mesh, param, gp_start, czm_model)
@@ -1480,7 +1474,7 @@ end
                     pending = BitMatrix[copy(loading)]
                     radius = sqrt(predictor.radius_sq)
                     predictor = nothing
-                    for branch_iter in 1:max_iter
+                    for _ in 1:max_iter
                         if arc_wall_expired(wall_started_ns, wall_time_limit_seconds)
                             stop_reason = :wall_time_limit
                             break
@@ -1612,7 +1606,7 @@ end
             load_progress = predictor.lambda
             next_trial = nothing
 
-            for iter in 1:(max_iter - predictor_iterations)
+            for _ in 1:(max_iter - predictor_iterations)
                 if arc_wall_expired(wall_started_ns, wall_time_limit_seconds)
                     stop_reason = :wall_time_limit
                     break
@@ -1639,7 +1633,6 @@ end
                     next_trial = nothing
                 end
                 K_total, R = trial.K_total, trial.R
-                separations, tractions = trial.separations, trial.tractions
 
                 delta_u = u - u_start
                 delta_u_sq = dot(delta_u, delta_u)
@@ -1679,7 +1672,6 @@ end
                             break
                         end
                         if precision.passed
-                            last_residual = trial.residual_norm
                             damage_states = trial.damage_states
                             gp_states = trial.gp_damage_states
                             czm.gp_damage_states = gp_states
@@ -1687,7 +1679,7 @@ end
                             opening_bridge_attempted = false
                             converged_substep = true
                             @debug "arc accepted" load_start load_progress u_norm=norm(u) damage_max=maximum(s.D for s in gp_states)
-                            previous_u_tangent = u - u_start
+                            previous_u_tangent = delta_u
                             previous_arc_control = (nominal_increment=delta_nom_current,
                                 radius=sqrt(delta_u_sq))
                             step_size = 1.25 * requested_nominal
@@ -1698,10 +1690,9 @@ end
                         precision_correction = precision.correction
                     end
                     arc_wall_expired(wall_started_ns, wall_time_limit_seconds) && break
-                    correction = nothing
-                    split_path = nothing
                     split_data = nothing
                     if corrector_mode == :split
+                        split_path = nothing
                         split = try
                             costs[:linear_solves] += 1
                             q_R = czm_linear_solve(K_bc, R_bc, bc_dofs; czm_workspace=czm_workspace)
@@ -1870,7 +1861,6 @@ end
         result.converged = false
         result.iterations = total_iter
         result.residual_norm = R_norm
-        result.displacement = u
 
         fill_czm_result!(result, u, damage_states, separations, tractions)
         if load_progress >= 1.0 - target_neighborhood &&
@@ -1972,7 +1962,7 @@ Crisfield 球面弧长（几何非线性或小变形 J2；λ 缩放本征应变�
 function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, param::Params,
         ms::MechState, initial; czm::CZMVariables)
     u, result = initial.u, initial.result
-    gp_weights, damage_states = initial.gp_weights, initial.damage_states
+    gp_weights = initial.gp_weights
     zero_bc_vals, eigenstrain_ref = initial.zero_bc_vals, initial.eigenstrain_ref
     gp_start, gp_trial_states = czm.gp_damage_states, czm.gp_trial_states
     committed_plastic_states, trial_plastic_states = czm.committed_plastic_states, czm.trial_plastic_states
@@ -1983,7 +1973,7 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, param::Params,
     geo_nl = czm.options.geo_nonlinear
     arc_mode = geo_nl ? "geometric" : "small-strain J2"
     bc_dofs, bc_vals = czm.bc_dofs, czm.bc_vals
-    ndof, n_coh = length(u), length(czm_mesh.cohesive_elements)
+    ndof = length(u)
     mix(lam) = (dT=eigenstrain_ref.dT .+ lam .* (eigenstrain.dT .- eigenstrain_ref.dT),
                 Δsn=eigenstrain_ref.Δsn .+ lam .* (eigenstrain.Δsn .- eigenstrain_ref.Δsn),
                 Δsp=eigenstrain_ref.Δsp .+ lam .* (eigenstrain.Δsp .- eigenstrain_ref.Δsp))
@@ -2023,9 +2013,7 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, param::Params,
 
     # λ=0 参考态可能含卷绕预应力；自由芯部下通常需要多次非线性 Newton，
     # 不能只做一次修正后就判失败。损伤/塑性在此仍为 trial，不提交历史状态。
-    K0 = spzeros(Float64, ndof, ndof)
-    f0 = zeros(Float64, ndof)
-    R0 = fill(Inf, ndof)
+    local K0, R0
     reference_iter = 0
     reference_converged = false
     if ms.mechanics_initialized
@@ -2078,7 +2066,7 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, param::Params,
         reference_iter += 1
     end
     if !reference_converged
-        K0, f0, _, _ = assemble_at(u, 0.0)
+        _, f0, _, _ = assemble_at(u, 0.0)
         R0 = residual_at(f0, u)
         reference_converged = norm(R0) <= tol
     end
@@ -2098,7 +2086,6 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, param::Params,
             "solve_czm_arc_geo_step: committed fresh reference is not in equilibrium (residual=$(norm(R0)))")
         gp_start = reference_gp
         committed_plastic_states = reference_plastic
-        damage_states = aggregate_gp_damage_states(gp_start,gp_weights)
     end
     f_hat0 = load_direction_at(u, 0.0)
     K0_bc, _ = apply_bc_czm(K0, zeros(Float64, ndof);
@@ -2200,7 +2187,6 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, param::Params,
             if last_residual <= arc_step_tol
                 gp_start = candidate_gp
                 committed_plastic_states = candidate_plastic
-                damage_states = aggregate_gp_damage_states(gp_start,gp_weights)
             else
                 step_ok = false
                 last_step_error = "committed substep is not in equilibrium"
@@ -2233,11 +2219,9 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, param::Params,
     # 精确落到 λ=1，并以固定 λ Newton 复算最终平衡；不能用弧长预测残差代替。
     λ = 1.0
     final_residual = Inf
-    separations = Vector{Tuple{Float64,Float64}}(undef, n_coh)
-    tractions = Vector{Tuple{Float64,Float64}}(undef, n_coh)
     for iter in 1:(max_iter + 1)
         iter <= max_iter && (total_iter += 1)
-        K, f_int, separations, tractions = assemble_at(u, λ)
+        K, f_int, _, _ = assemble_at(u, λ)
         R = residual_at(f_int, u)
         final_residual = norm(R)
         push!(residual_history, final_residual)
@@ -2256,7 +2240,7 @@ function solve_czm_arc_geo_step(czm_mesh::CohesiveMesh, param::Params,
         "(residual=$final_residual, λ_history=$lambda_history, " *
         "step_history=$step_history, residual_history=$residual_history)")
 
-    _, f_final, separations, tractions = assemble_at(u, 1.0)
+    _, f_final, _, _ = assemble_at(u, 1.0)
     final_residual = norm(residual_at(f_final, u))
     final_residual <= tol || error(
         "solve_czm_arc_geo_step: final residual recomputation failed (residual=$final_residual)")

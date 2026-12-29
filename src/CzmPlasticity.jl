@@ -89,8 +89,7 @@ function return_mapping_plane_stress(e_mech, C::Matrix{Float64}, sigma_y::Float6
     x = [sigma_trial[1], sigma_trial[2], sigma_trial[3], Δγ0]
     J = zeros(4, 4)
     converged = false
-    final_residual = Inf
-    iterations = 0
+    local iterations
     for iter in 1:max_iter
         iterations = iter
         sigma_xx, sigma_yy, sigma_xy, Δγ = x

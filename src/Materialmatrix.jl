@@ -194,12 +194,8 @@ function cohesive_response(law::BilinearCohesiveLaw, gap::NTuple{2,Float64},
 	0.0 <= visc_beta <= 1.0 || throw(ArgumentError("CZM visc_beta must be in [0, 1]"))
 	envelope = bilinear_opening_envelope(δ_n, δ_t, ip, czm_model)
 	new_state = DamageState()
-	new_state.D = damage_state.D
-	new_state.D_visc = damage_state.D_visc
 	new_state.δ_max_n = damage_state.δ_max_n
 	new_state.δ_max_t = damage_state.δ_max_t
-	new_state.δ_max_eff = damage_state.δ_max_eff
-	new_state.fractured = damage_state.fractured
 	new_state.accumulated_damage = damage_state.accumulated_damage
 	# Component envelopes record geometry independently of the damage driver.
 	δ_n_pos = max(0.0, δ_n)
@@ -308,7 +304,7 @@ The heat transfer across the interface has two parallel paths:
 
 Effective conductance: h_eff = h_contact + h_gap
 
-单位契约（重设计 v2）：δ_n / δ_0 / δ_c 以 scale.δ_czm 归一（分离空间），
+单位契约（重设计 v2）：δ_n / δ_0 以 scale.δ_czm 归一（分离空间），
 而 h_c0 / k_air / lambda_m / threshold 以 scale.L 归一（热模型长度空间）。
 入口处将分离量 ÷Λ（= ×δ_czm/L）转换到 L 空间后再运算；Λ 使用点内联
 `param.scale.L / param.scale.δ_czm`（2026-08-30 重构，不再存字段）。
@@ -318,7 +314,6 @@ function compute_gap_conductance(D::Float64, δ_n::Float64, ip::CurrentCollector
 	# 分离空间（δ_czm 归一）→ 热模型长度空间（L 归一）
 	inv_Λ = param.scale.δ_czm / param.scale.L
 	delta0 = ip.δ_0 * inv_Λ
-	delta_c = ip.δ_c * inv_Λ
 	delta = max(δ_n, 0.0) * inv_Λ
 	D_clamped = clamp(D, 0.0, 0.9999)
 	two_beta_lambda = 2.0 * ip.beta * ip.lambda_m

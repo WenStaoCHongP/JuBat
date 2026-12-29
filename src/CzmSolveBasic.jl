@@ -22,16 +22,11 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
             assemble_czm_solver_system!(czm_mesh, u_trial, param; czm, separator_active, defer_stiffness)
 
         total_iter = 0
-        R_norm = Inf
         failure_R_norm = Inf
         converged = false
-        converged_R_norm = Inf
-        separations = Vector{Tuple{Float64, Float64}}(undef, n_coh)
-        tractions = Vector{Tuple{Float64, Float64}}(undef, n_coh)
+        local converged_R_norm, separations, tractions
         cached_K = nothing
         cached_f_int = nothing
-        cached_separations = nothing
-        cached_tractions = nothing
         contact = czm.separator_contact
         contact === nothing || (contact.smoothing_force = 0.0)
         initial_smoothing = 0.0
@@ -53,16 +48,12 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
             # 线搜索最后一次装配属于被接受的试探点。分块矩阵借用该次装配
             # 的缓冲，下一轮判断是否需要方向，然后在任何重新装配前合并。
             if cached_K === nothing
-                K_assembly, f_int_total, separations, tractions = evaluate(u)
+                K_assembly, f_int_total, _, _ = evaluate(u)
             else
                 K_assembly = cached_K
                 f_int_total = cached_f_int
-                separations = cached_separations
-                tractions = cached_tractions
                 cached_K = nothing
                 cached_f_int = nothing
-                cached_separations = nothing
-                cached_tractions = nothing
             end
 
             R = czm.rhs - f_int_total
@@ -202,23 +193,17 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
                 end
                 break
             end
-            cached_K, cached_f_int, cached_separations, cached_tractions = ls_assembly
+            cached_K, cached_f_int, _, _ = ls_assembly
         end
 
         if !converged
             u = u_start
             damage_states = clone_damage_states(ms.damage_states)   # 未收敛不触碰 ms（试探态丢弃）
-        end
-
-        if !converged
             contact === nothing || (contact.smoothing_force = 0.0)
             czm.gp_damage_states = gp_states
             czm.gp_trial_states = nothing
             czm.visc_beta = 0.0
-            _, f_int_total, separations, tractions = evaluate(u)
-            R = czm.rhs - f_int_total
-            set_czm_residual!(R, u, czm.bc_dofs, czm.bc_vals)
-            R_norm = norm(R)
+            _, _, separations, tractions = evaluate(u)
         end
 
         # 失败时位移/历史回滚，但报告最后试算残差；回滚态可能恰好
@@ -228,7 +213,6 @@ function solve_czm_basic_step(czm_mesh::CohesiveMesh, param::Params,
         result.converged = converged
         result.iterations = total_iter
         result.residual_norm = final_R_norm
-        result.displacement = u
         fill_czm_result!(result, u, damage_states, separations, tractions)
         if converged
             commit_czm_state!(commit_to,czm.workspace,u,damage_states,gp_states,czm.eigenstrain;
