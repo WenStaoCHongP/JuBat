@@ -15,9 +15,9 @@ function Assemble(Vi::Array{Int64}, Vj::Array{Int64}, Ni::Array{Float64}, Nj::Ar
     v = 0
     for i = 1 : gslen1
         for j = 1 : gslen2
-            KI[v+1:v+gslen] = Vi[:, i]
-            KJ[v+1:v+gslen] = Vj[:, j]
-            KV[v+1:v+gslen] = Ni[:,i] .* Nj[:,j] .* coeff 
+            KI[v+1:v+gslen] = @view(Vi[:, i])
+            KJ[v+1:v+gslen] = @view(Vj[:, j])
+            KV[v+1:v+gslen] = @view(Ni[:,i]) .* @view(Nj[:,j]) .* coeff
             v = v + gslen
         end
     end
@@ -35,7 +35,7 @@ function Assemble1D(Vi::Array{Int64}, Ni::Array{Float64}, coeff::Array{Float64},
     gslen1 = size(Ni, 1)
     F = zeros(Float64, mlen1)
     for i = 1 : gslen1
-            F[Vi[i, :]] += Ni[i,:] * coeff[i]
+            F[@view(Vi[i, :])] += @view(Ni[i,:]) * coeff[i]
     end
     return F
 end
