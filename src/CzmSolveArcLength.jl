@@ -555,11 +555,40 @@ end
         constraint_row_scale = 2.0 * max(norm(delta_u),
             arc_length_alpha^2 * abs(delta_lambda))
         if isfinite(constraint_row_scale) && constraint_row_scale > 0.0
-            A[size(A, 1), :] .*= inv(constraint_row_scale)
+            multiplier = inv(constraint_row_scale)
+            if isfinite(multiplier)
+                scale_arc_constraint_row!(A, multiplier)
+            else
+                A[size(A, 1), :] .*= multiplier
+            end
         end
         rhs = vcat(rhs_u, rhs_constraint *
             (constraint_row_scale > 0.0 ? inv(constraint_row_scale) : 1.0))
         return A, rhs
+    end
+
+    function scale_arc_constraint_row!(A, multiplier)
+        n = size(A, 1)
+        for j in axes(A, 2)
+            p = A.colptr[j + 1] - 1
+            # Stored rows in a CSC column are ordered; the last row is its tail.
+            if p >= A.colptr[j] && A.rowval[p] == n
+                A.nzval[p] *= multiplier
+            end
+        end
+        return A
+    end
+
+    function arc_constraint_row(A)
+        n = size(A, 1)
+        row = zeros(Float64, n - 1)
+        for j in eachindex(row)
+            p = A.colptr[j + 1] - 1
+            if p >= A.colptr[j] && A.rowval[p] == n
+                row[j] = A.nzval[p]
+            end
+        end
+        return row
     end
 
     function arc_bordered_backward_error(A, rhs, solution)
@@ -654,7 +683,7 @@ end
         end
         A, rhs = arc_scaled_bordered_system(K_bc, F_load_bc, delta_u, 0.0, 0.0,
             R_bc, -arc_constraint)
-        c = Vector(A[end, 1:end-1])
+        c = arc_constraint_row(A)
         denominator = dot(c, q)
         cosine = abs(denominator) / (norm(c) * norm(q))
         # UMFPACK reports the pivot ratio, not an error bound. Use it and
