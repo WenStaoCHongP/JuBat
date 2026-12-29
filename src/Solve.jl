@@ -648,6 +648,7 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
     no_stress_elements = Int[]
 
     # run the model
+    cn_factor = nothing
     while t < t_end && termination_reason == "time_limit"
         # 电化学步
         y_old=accepted.y
@@ -694,7 +695,14 @@ function solve_coupled_steps(case, y0, mech, phase_origin_s, step_inputs,
             Mt = M_new - theta_used * K_new * dt_used
             Kt = (1 - theta_used) * K_old * dt_used + M_new
             Ft = theta_used * F_new * dt_used + (1 - theta_used) * F_old * dt_used
-            y_c = convert(SparseMatrixCSC{Float64,Int}, Mt) \ (Kt * y_old[vc] + Ft)
+            A = convert(SparseMatrixCSC{Float64,Int}, Mt)
+            rhs = Kt * y_old[vc] + Ft
+            y_c = if multi_spme_enabled
+                solution, cn_factor = solve_coupled_theta_system(A, rhs, cn_factor)
+                solution
+            else
+                A \ rhs
+            end
             vcat(y_c, y_phi)
         end
         all(isfinite,y_new) || error("non-finite numerical state")
@@ -1164,6 +1172,20 @@ function discharge_half_step(t_start, t_candidate, t0, time_scale, phase_origin_
     t_start < midpoint < t_candidate &&
         phase_origin_s + (midpoint - t0) * time_scale > accepted_s || return nothing
     return midpoint - t_start
+end
+
+function solve_coupled_theta_system(A::SparseMatrixCSC{Float64,Int}, rhs, previous)
+    # Preserve SparseArrays' triangular, Hermitian and rectangular backends.
+    if size(A,1) != size(A,2) || istril(A) || istriu(A) || ishermitian(A)
+        return A \ rhs, nothing
+    end
+    factor = if previous !== nothing && size(A) == size(previous.matrix) &&
+            A.colptr == previous.matrix.colptr && A.rowval == previous.matrix.rowval
+        lu!(previous.factor, A; reuse_symbolic=true)
+    else
+        lu(A)
+    end
+    return factor \ rhs, (; matrix=A, factor)
 end
 
 function initial_be_state(y, y_phi, M, K, F, dt)
